@@ -50,7 +50,10 @@ data class SessionEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("sessionId")]
+    indices = [
+        Index("sessionId"),
+        Index(value = ["sessionId", "createdAt"], name = "index_messages_sessionId_createdAt")
+    ]
 )
 data class MessageEntity(
     @PrimaryKey val id: String,
@@ -114,25 +117,12 @@ data class MessageMatch(
     val createdAt: Long
 )
 
-/** Лёгкая проекция путей к файлам сообщения для безопасной очистки при удалении сессии. */
-data class MessageMediaPaths(
-    val imageUris: String?,
-    val attachmentsJson: String?
-)
-
 @Dao
 interface ChatDao {
 
-    // Не тянем многомегабайтный contextJson в CursorWindow ради списка чатов:
-    // иначе единственная длинная сессия роняет старт с SQLiteBlobTooBigException.
-    // Признак Live-сессии («"ui_») вычисляем прямо в SQLite.
     @Query("""
-        SELECT s.id, s.title, s.createdAt, s.updatedAt, s.isPinned,
-               CASE WHEN instr(s.contextJson, '"ui_') > 0 THEN '"ui_' ELSE '' END AS contextJson,
-               s.lastModel,
-               NULL AS compactSummary
-        FROM sessions s
-        WHERE (SELECT COUNT(*) FROM messages m WHERE m.sessionId = s.id) > 0
+        SELECT s.* FROM sessions s
+        WHERE EXISTS (SELECT 1 FROM messages m WHERE m.sessionId = s.id)
         ORDER BY s.isPinned DESC, s.updatedAt DESC
     """)
     fun observeSessions(): Flow<List<SessionEntity>>
@@ -151,12 +141,8 @@ interface ChatDao {
      * попадает сюда.
      */
     @Query("""
-        SELECT s.id, s.title, s.createdAt, s.updatedAt, s.isPinned,
-               CASE WHEN instr(s.contextJson, '"ui_') > 0 THEN '"ui_' ELSE '' END AS contextJson,
-               s.lastModel,
-               NULL AS compactSummary
-        FROM sessions s
-        WHERE (SELECT COUNT(*) FROM messages m WHERE m.sessionId = s.id) > 0
+        SELECT s.* FROM sessions s
+        WHERE EXISTS (SELECT 1 FROM messages m WHERE m.sessionId = s.id)
           AND (
             s.title LIKE '%' || :query || '%' ESCAPE '\'
             OR EXISTS (
@@ -177,40 +163,9 @@ interface ChatDao {
     """)
     suspend fun findMessageMatches(query: String): List<MessageMatch>
 
-    /** Поиск вариантов регистра для не-ASCII (кириллица): SQLite LIKE регистронезависим только для ASCII. */
     @Query("""
-        SELECT sessionId, content, createdAt FROM messages
-        WHERE content LIKE '%' || :qLower || '%' ESCAPE '\'
-           OR content LIKE '%' || :qTitle || '%' ESCAPE '\'
-           OR content LIKE '%' || :qUpper || '%' ESCAPE '\'
-        ORDER BY createdAt DESC
-        LIMIT 400
-    """)
-    suspend fun findMessageMatchesCaseVariants(
-        qLower: String,
-        qTitle: String,
-        qUpper: String
-    ): List<MessageMatch>
-
-    /** Свежие сообщения для регистронезависимого Unicode-поиска на уровне Kotlin. */
-    @Query("""
-        SELECT sessionId, content, createdAt FROM messages
-        ORDER BY createdAt DESC
-        LIMIT 4000
-    """)
-    suspend fun loadRecentMessagesForSearch(): List<MessageMatch>
-
-    /** Все пути к изображениям, на которые ссылаются сохранённые чаты (для безопасной очистки кэша). */
-    @Query("SELECT DISTINCT imageUris FROM messages WHERE imageUris IS NOT NULL AND imageUris != ''")
-    suspend fun loadAllReferencedImageUris(): List<String>
-
-    @Query("""
-        SELECT s.id, s.title, s.createdAt, s.updatedAt, s.isPinned,
-               '' AS contextJson,
-               s.lastModel,
-               NULL AS compactSummary
-        FROM sessions s
-        WHERE (SELECT COUNT(*) FROM messages m WHERE m.sessionId = s.id) = 0
+        SELECT s.* FROM sessions s
+        WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.sessionId = s.id)
         ORDER BY s.updatedAt DESC LIMIT 1
     """)
     suspend fun getRecentEmptySession(): SessionEntity?
@@ -218,25 +173,17 @@ interface ChatDao {
     @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt ASC")
     suspend fun loadMessages(sessionId: String): List<MessageEntity>
 
-    @Query("""
-        SELECT imageUris, attachmentsJson FROM messages
-        WHERE sessionId = :sessionId
-          AND (imageUris IS NOT NULL OR attachmentsJson IS NOT NULL)
-    """)
-    suspend fun loadMessageMediaPaths(sessionId: String): List<MessageMediaPaths>
+    @Query("SELECT * FROM messages WHERE sessionId = :sessionId AND createdAt > :timestamp")
+    suspend fun loadMessagesAfter(sessionId: String, timestamp: Long): List<MessageEntity>
+
+    @Query("SELECT imageUris FROM messages WHERE imageUris IS NOT NULL AND imageUris != ''")
+    suspend fun loadAllImageUris(): List<String?>
+
+    @Query("SELECT attachmentsJson FROM messages WHERE attachmentsJson IS NOT NULL AND attachmentsJson != ''")
+    suspend fun loadAllAttachmentsJson(): List<String?>
 
     @Query("SELECT * FROM sessions WHERE id = :id LIMIT 1")
     suspend fun getSession(id: String): SessionEntity?
-
-    /** Резервное чтение метаданных без contextJson при SQLiteBlobTooBigException. */
-    @Query("""
-        SELECT id, title, createdAt, updatedAt, isPinned,
-               '' AS contextJson,
-               lastModel,
-               compactSummary
-        FROM sessions WHERE id = :id LIMIT 1
-    """)
-    suspend fun getSessionMetadata(id: String): SessionEntity?
 
     @Query("UPDATE sessions SET contextJson = :context WHERE id = :id")
     suspend fun updateContext(id: String, context: String)
@@ -249,17 +196,8 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: MessageEntity)
 
-    @Transaction
-    suspend fun insertMessageAndTouchSession(message: MessageEntity, updatedAt: Long) {
-        insertMessage(message)
-        touchSession(message.sessionId, updatedAt)
-    }
-
-    @Transaction
-    suspend fun insertForkedSession(session: SessionEntity, messages: List<MessageEntity>) {
-        insertSession(session)
-        messages.forEach { insertMessage(it) }
-    }
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessages(messages: List<MessageEntity>)
 
     @Query("UPDATE sessions SET title = :title, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateSessionTitle(id: String, title: String, updatedAt: Long)
@@ -287,9 +225,40 @@ interface ChatDao {
     suspend fun deleteSession(id: String)
 
     @Transaction
+    suspend fun saveMessageAndTouch(message: MessageEntity, updatedAt: Long): Boolean {
+        if (getSession(message.sessionId) == null) return false
+        insertMessage(message)
+        touchSession(message.sessionId, updatedAt)
+        return true
+    }
+
+    @Transaction
+    suspend fun insertSessionWithMessages(session: SessionEntity, messages: List<MessageEntity>) {
+        insertSession(session)
+        if (messages.isNotEmpty()) {
+            insertMessages(messages)
+        }
+    }
+
+    @Transaction
     suspend fun deleteSessionCascade(id: String) {
         deleteMessagesOf(id)
         deleteSession(id)
+    }
+
+    @Transaction
+    suspend fun deleteSessionReturningMessages(id: String): List<MessageEntity> {
+        val removed = loadMessages(id)
+        deleteMessagesOf(id)
+        deleteSession(id)
+        return removed
+    }
+
+    @Transaction
+    suspend fun deleteMessagesAfterReturning(sessionId: String, timestamp: Long): List<MessageEntity> {
+        val removed = loadMessagesAfter(sessionId, timestamp)
+        deleteMessagesAfter(sessionId, timestamp)
+        return removed
     }
 
     // --- Свои команды ---
@@ -312,7 +281,7 @@ interface ChatDao {
 
 @Database(
     entities = [SessionEntity::class, MessageEntity::class, CustomCommandEntity::class],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -405,6 +374,19 @@ abstract class ChatDatabase : RoomDatabase() {
         }
 
         /**
+         * v10 -> v11: составной индекс (sessionId, createdAt) для быстрой загрузки
+         * и обрезки хвоста сообщений сессии.
+         */
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_messages_sessionId_createdAt " +
+                            "ON messages (sessionId, createdAt)"
+                )
+            }
+        }
+
+        /**
          * v7 -> v8: свои команды. Таблица новая, история чатов не меняется.
          */
         private val MIGRATION_7_8 = object : Migration(7, 8) {
@@ -446,7 +428,8 @@ abstract class ChatDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
-                        MIGRATION_9_10
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
                     )
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()

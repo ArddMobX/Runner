@@ -9,6 +9,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -17,15 +18,13 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -44,10 +43,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Surface
-import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.delay
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -56,12 +51,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.core.content.FileProvider
 import java.io.File
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -101,9 +99,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -123,8 +121,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import com.runner.app.ui.theme.MotionSettings
 import com.runner.app.ui.theme.MotionTokens
-import kotlin.math.abs
-import kotlin.math.sin
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.Spacing
 import com.runner.app.ui.theme.TypeScale
@@ -133,8 +129,10 @@ import com.runner.app.ui.theme.accessibleTouchSize
 import com.runner.app.ui.theme.bounceClick
 import com.runner.app.util.DocumentExtractor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import com.runner.app.ui.components.RunnerIcons
+import kotlin.math.abs
+import kotlin.math.sin
 
 /**
  * Изолированное состояние поля ввода.
@@ -271,6 +269,11 @@ fun ChatInputBar(
     onCancelListening: (() -> Unit)? = null,
     placeholder: String? = null,
     isLiveMode: Boolean = false,
+    /** Внешнее состояние кнопки «Думать» (при синхронизации с Reasoning Effort модели). */
+    thinkActiveOverride: Boolean? = null,
+    onToggleThinkOverride: (() -> Unit)? = null,
+    onLongClickThink: (() -> Unit)? = null,
+    thinkMenu: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -295,6 +298,14 @@ fun ChatInputBar(
         isListening = isListening,
         allowQueue = allowInputWhileRunning
     )
+    val canSubmit = canSubmitOnEnter(
+        rawText = rawText,
+        hasContent = hasContent,
+        isRunning = isRunning,
+        isListening = isListening,
+        hasCommandHandler = onCommand != null,
+        commands = commands
+    ) || canQueue
     var isFocused by remember { mutableStateOf(false) }
     val isActive = isFocused || hasContent || isListening
     val paletteCommands = if (onCommand == null) {
@@ -325,9 +336,8 @@ fun ChatInputBar(
     val showMentionPalette = activeMention != null && (showClipboardMention || mentionFiles.isNotEmpty())
 
     var showAttachMenu by remember { mutableStateOf(false) }
-    // Сохраняем URI временного фото камеры через rememberSaveable: на устройствах
-    // с нехваткой RAM Activity может пересоздаться, пока открыта системная камера.
     var currentCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var currentCameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     val attachAction = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         showAttachMenu = true
@@ -348,7 +358,7 @@ fun ChatInputBar(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        val acceptedFiles = mutableListOf<SelectedFile>()
+        val accepted = mutableListOf<SelectedFile>()
         val acceptedImages = mutableListOf<Uri>()
         var rejected = 0
         uris.forEach { uri ->
@@ -365,14 +375,14 @@ fun ChatInputBar(
             if (tooBig || !DocumentExtractor.isSupported(file.name, file.mime)) {
                 rejected++
             } else {
-                acceptedFiles += file
+                accepted += file
             }
         }
         if (acceptedImages.isNotEmpty()) {
             inputState.addImages(acceptedImages)
         }
-        if (acceptedFiles.isNotEmpty()) {
-            inputState.addFiles(acceptedFiles)
+        if (accepted.isNotEmpty()) {
+            inputState.addFiles(accepted)
         }
         if (rejected > 0) {
             Toast.makeText(
@@ -387,25 +397,35 @@ fun ChatInputBar(
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        if (success) {
-            currentCameraUriString?.let { raw ->
-                runCatching { Uri.parse(raw) }.getOrNull()?.let { uri ->
-                    inputState.addImages(listOf(uri))
-                }
+        val savedUri = currentCameraUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val savedFile = currentCameraPath?.let { File(it) }
+        if (success && savedUri != null) {
+            if (savedFile == null || (savedFile.exists() && savedFile.length() > 0L)) {
+                inputState.addImages(listOf(savedUri))
+            } else {
+                savedFile.delete()
             }
+        } else {
+            savedFile?.delete()
         }
         currentCameraUriString = null
+        currentCameraPath = null
     }
 
     fun launchCamera() {
+        var photoFile: File? = null
         try {
             val cameraDir = File(context.cacheDir, "camera").apply { mkdirs() }
-            val photoFile = File(cameraDir, "photo_${System.currentTimeMillis()}.jpg")
+            photoFile = File(cameraDir, "photo_${System.currentTimeMillis()}.jpg")
             val authority = "${context.packageName}.fileprovider"
             val uri = FileProvider.getUriForFile(context, authority, photoFile)
             currentCameraUriString = uri.toString()
+            currentCameraPath = photoFile.absolutePath
             cameraLauncher.launch(uri)
         } catch (e: Exception) {
+            photoFile?.delete()
+            currentCameraUriString = null
+            currentCameraPath = null
             Toast.makeText(context, "Не удалось открыть камеру: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
         }
     }
@@ -454,7 +474,7 @@ fun ChatInputBar(
             isLiveMode -> MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
             else -> MaterialTheme.colorScheme.outlineVariant
         },
-        animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast),
+        animationSpec = MotionTokens.effectsFast(),
         label = "input_border"
     )
 
@@ -576,7 +596,6 @@ fun ChatInputBar(
         if (composedPrompt.isNotEmpty() || images.isNotEmpty() || files.isNotEmpty()) {
             if (!isRunning) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                // Очищаем черновик только если отправка принята (ключ и модель настроены).
                 if (onSend(composedPrompt, images, files)) {
                     inputState.clear()
                 }
@@ -653,7 +672,11 @@ fun ChatInputBar(
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp)
     ) {
         // Полоса выбранных изображений над полем ввода
-        if (selectedImages.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = selectedImages.isNotEmpty(),
+            enter = MotionTokens.expandSectionEnter(expandFrom = Alignment.Bottom),
+            exit = MotionTokens.expandSectionExit(shrinkTowards = Alignment.Bottom)
+        ) {
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -670,7 +693,11 @@ fun ChatInputBar(
             }
         }
 
-        if (selectedFiles.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = selectedFiles.isNotEmpty(),
+            enter = MotionTokens.expandSectionEnter(expandFrom = Alignment.Bottom),
+            exit = MotionTokens.expandSectionExit(shrinkTowards = Alignment.Bottom)
+        ) {
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -687,7 +714,11 @@ fun ChatInputBar(
             }
         }
 
-        if (clipboardSnippets.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = clipboardSnippets.isNotEmpty(),
+            enter = MotionTokens.expandSectionEnter(expandFrom = Alignment.Bottom),
+            exit = MotionTokens.expandSectionExit(shrinkTowards = Alignment.Bottom)
+        ) {
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -704,14 +735,28 @@ fun ChatInputBar(
             }
         }
 
+        var lastPaletteCommands by remember { mutableStateOf(paletteCommands) }
         if (paletteCommands.isNotEmpty()) {
+            lastPaletteCommands = paletteCommands
+        }
+        AnimatedVisibility(
+            visible = paletteCommands.isNotEmpty(),
+            enter = MotionTokens.expandSectionEnter(expandFrom = Alignment.Bottom),
+            exit = MotionTokens.expandSectionExit(shrinkTowards = Alignment.Bottom)
+        ) {
             SlashCommandPalette(
-                commands = paletteCommands,
+                commands = lastPaletteCommands,
                 isRunning = isRunning,
                 onPick = { pickPaletteCommand(it) },
                 modifier = Modifier.padding(bottom = 7.dp)
             )
-        } else if (showMentionPalette) {
+        }
+
+        AnimatedVisibility(
+            visible = paletteCommands.isEmpty() && showMentionPalette,
+            enter = MotionTokens.expandSectionEnter(expandFrom = Alignment.Bottom),
+            exit = MotionTokens.expandSectionExit(shrinkTowards = Alignment.Bottom)
+        ) {
             MentionPalette(
                 showClipboard = showClipboardMention,
                 entries = mentionFiles,
@@ -724,10 +769,8 @@ fun ChatInputBar(
 
         AnimatedVisibility(
             visible = isListening,
-            enter = expandVertically(animationSpec = MotionTokens.fluidSpring()) +
-                    fadeIn(animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast)),
-            exit = shrinkVertically(animationSpec = MotionTokens.fluidSpring()) +
-                    fadeOut(animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast))
+            enter = MotionTokens.expandSectionEnter(expandFrom = Alignment.Bottom),
+            exit = MotionTokens.expandSectionExit(shrinkTowards = Alignment.Bottom)
         ) {
             val cancelProgress = if (cancelThresholdPx > 0f) {
                 (-voiceDragX / cancelThresholdPx).coerceIn(0f, 1f)
@@ -764,10 +807,18 @@ fun ChatInputBar(
         ) {
             InputModeChips(
                 webSearch = inputState.webSearch,
-                think = inputState.think,
+                think = thinkActiveOverride ?: inputState.think,
                 enabled = controlsEnabled,
                 onToggleSearch = { inputState.webSearch = !inputState.webSearch },
-                onToggleThink = { inputState.think = !inputState.think }
+                onToggleThink = {
+                    if (onToggleThinkOverride != null) {
+                        onToggleThinkOverride()
+                    } else {
+                        inputState.think = !inputState.think
+                    }
+                },
+                onLongClickThink = onLongClickThink,
+                thinkMenu = thinkMenu
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -883,7 +934,7 @@ fun ChatInputBar(
                     .onFocusChanged { isFocused = it.isFocused }
                     .onKeyEvent { keyEvent ->
                         if (sendOnEnter && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.Enter && !keyEvent.isShiftPressed) {
-                            if (canSend || canQueue) {
+                            if (canSubmit) {
                                 handleSend()
                             }
                             true
@@ -906,7 +957,7 @@ fun ChatInputBar(
                 ),
                 keyboardActions = KeyboardActions(
                     onSend = {
-                        if (sendOnEnter && (canSend || canQueue)) {
+                        if (sendOnEnter && canSubmit) {
                             handleSend()
                         }
                     }
@@ -972,7 +1023,9 @@ private fun InputModeChips(
     think: Boolean,
     enabled: Boolean,
     onToggleSearch: () -> Unit,
-    onToggleThink: () -> Unit
+    onToggleThink: () -> Unit,
+    onLongClickThink: (() -> Unit)? = null,
+    thinkMenu: (@Composable () -> Unit)? = null
 ) {
     val haptic = LocalHapticFeedback.current
     Row(
@@ -991,26 +1044,37 @@ private fun InputModeChips(
                 onToggleSearch()
             }
         )
-        InputModeChip(
-            label = "Думать",
-            icon = RunnerIcons.Psychology,
-            active = think,
-            enabled = enabled,
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleThink()
-            }
-        )
+        Box {
+            InputModeChip(
+                label = "Думать",
+                icon = RunnerIcons.Lightbulb,
+                active = think,
+                enabled = enabled,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleThink()
+                },
+                onLongClick = onLongClickThink?.let { handler ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        handler()
+                    }
+                }
+            )
+            thinkMenu?.invoke()
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun InputModeChip(
     label: String,
     icon: ImageVector,
     active: Boolean,
     enabled: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val shape = RunnerShapes.medium
     val background by animateColorAsState(
@@ -1019,7 +1083,7 @@ private fun InputModeChip(
             active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
             else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
         },
-        animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast),
+        animationSpec = MotionTokens.effectsFast(),
         label = "mode_chip_background"
     )
     val contentColor by animateColorAsState(
@@ -1028,7 +1092,7 @@ private fun InputModeChip(
             active -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         },
-        animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast),
+        animationSpec = MotionTokens.effectsFast(),
         label = "mode_chip_content"
     )
     Row(
@@ -1048,7 +1112,17 @@ private fun InputModeChip(
                 shape
             )
             .semantics(mergeDescendants = true) { role = Role.Button }
-            .clickable(enabled = enabled, onClick = onClick)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        enabled = enabled,
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
+                } else {
+                    Modifier.clickable(enabled = enabled, onClick = onClick)
+                }
+            )
             .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1128,6 +1202,12 @@ private fun SelectedFileChip(
     }
 }
 
+private sealed interface SelectedImageLoadState {
+    data object Loading : SelectedImageLoadState
+    data class Ready(val bitmap: ImageBitmap) : SelectedImageLoadState
+    data object Failed : SelectedImageLoadState
+}
+
 /**
  * Превью прикреплённого изображения с кнопкой удаления.
  */
@@ -1137,11 +1217,37 @@ private fun SelectedImageThumbnail(
     onRemove: () -> Unit
 ) {
     val context = LocalContext.current
-    val loadState = produceState<Pair<Boolean, ImageBitmap?>>(initialValue = false to null, key1 = uri) {
-        val decoded = withContext(Dispatchers.IO) {
-            com.runner.app.util.ImageUtils.decodeOrientedBitmap(context, uri.toString(), 250)?.asImageBitmap()
+    val imageState = produceState<SelectedImageLoadState>(
+        initialValue = SelectedImageLoadState.Loading,
+        key1 = uri
+    ) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, options)
+                }
+                if (options.outWidth <= 0 || options.outHeight <= 0) {
+                    return@withContext SelectedImageLoadState.Failed
+                }
+                var sampleSize = 1
+                while (options.outWidth / sampleSize > 250 || options.outHeight / sampleSize > 250) {
+                    sampleSize *= 2
+                }
+                options.inJustDecodeBounds = false
+                options.inSampleSize = sampleSize
+                val decoded = context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, options)?.asImageBitmap()
+                }
+                if (decoded != null) {
+                    SelectedImageLoadState.Ready(decoded)
+                } else {
+                    SelectedImageLoadState.Failed
+                }
+            } catch (_: Exception) {
+                SelectedImageLoadState.Failed
+            }
         }
-        value = true to decoded
     }
 
     Box(
@@ -1150,31 +1256,37 @@ private fun SelectedImageThumbnail(
             .clip(RunnerShapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
-        val (loaded, bitmap) = loadState.value
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = "Прикрепленное фото",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!loaded) {
+        when (val state = imageState.value) {
+            is SelectedImageLoadState.Ready -> {
+                Image(
+                    bitmap = state.bitmap,
+                    contentDescription = "Прикрепленное фото",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            SelectedImageLoadState.Loading -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.primary
                     )
-                } else {
+                }
+            }
+            SelectedImageLoadState.Failed -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         imageVector = RunnerIcons.BrokenImage,
                         contentDescription = "Изображение недоступно",
                         tint = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -1229,6 +1341,34 @@ internal fun canQueueMessage(
     isListening: Boolean,
     allowQueue: Boolean
 ): Boolean = allowQueue && hasContent && isRunning && !isListening
+
+/**
+ * Определяет, можно ли выполнить действие по нажатию Enter / IME Send.
+ * Во время работы агента разрешаем slash-команды с [SlashCommand.availableWhileRunning]
+ * (например, `/stop` и `/help`), не разблокируя отправку обычных сообщений.
+ */
+internal fun canSubmitOnEnter(
+    rawText: String,
+    hasContent: Boolean,
+    isRunning: Boolean,
+    isListening: Boolean,
+    hasCommandHandler: Boolean,
+    commands: List<SlashCommand> = SlashCommands.all
+): Boolean {
+    if (canSendMessage(hasContent = hasContent, isRunning = isRunning, isListening = isListening)) {
+        return true
+    }
+    if (!isRunning || isListening || !hasCommandHandler) return false
+    val trimmed = rawText.trim()
+    if (!trimmed.startsWith("/")) return false
+    val parsed = SlashCommandParser.parse(trimmed, commands)
+    if (parsed != null) return parsed.command.availableWhileRunning
+    if (trimmed.none { it.isWhitespace() }) {
+        val matches = SlashCommandParser.paletteMatches(trimmed, commands)
+        return matches.size == 1 && matches.first().availableWhileRunning
+    }
+    return false
+}
 
 internal fun resolveActionButtonMode(
     isRunning: Boolean,
@@ -1517,7 +1657,7 @@ private fun SendMicStopButton(
             ActionButtonMode.SEND -> MaterialTheme.colorScheme.primary
             ActionButtonMode.MIC -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f)
         },
-        animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast),
+        animationSpec = MotionTokens.effectsFast(),
         label = "send_background"
     )
 
@@ -1527,7 +1667,7 @@ private fun SendMicStopButton(
             ActionButtonMode.SEND -> MaterialTheme.colorScheme.onPrimary
             ActionButtonMode.MIC -> MaterialTheme.colorScheme.primary
         },
-        animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast),
+        animationSpec = MotionTokens.effectsFast(),
         label = "send_tint"
     )
 
@@ -1539,7 +1679,7 @@ private fun SendMicStopButton(
 
     val buttonScale by animateFloatAsState(
         targetValue = baseScale,
-        animationSpec = MotionTokens.fluidSpring(),
+        animationSpec = MotionTokens.spatialFast(),
         label = "send_scale"
     )
 
@@ -1660,22 +1800,26 @@ private fun SendMicStopButton(
             .then(interactionModifier),
         contentAlignment = Alignment.Center
     ) {
-        val icon = when (mode) {
-            ActionButtonMode.STOP -> RunnerIcons.StopFilled
-            ActionButtonMode.RECORDING -> if (voiceLocked) RunnerIcons.StopFilled else RunnerIcons.Mic
-            ActionButtonMode.MIC -> RunnerIcons.Mic
-            ActionButtonMode.SEND -> RunnerIcons.ArrowUpward
+        AnimatedContent(
+            targetState = mode to voiceLocked,
+            transitionSpec = { MotionTokens.iconSwapTransition() },
+            label = "send_action_icon"
+        ) { (targetMode, locked) ->
+            val icon = when (targetMode) {
+                ActionButtonMode.STOP -> RunnerIcons.StopFilled
+                ActionButtonMode.RECORDING -> if (locked) RunnerIcons.StopFilled else RunnerIcons.Mic
+                ActionButtonMode.MIC -> RunnerIcons.Mic
+                ActionButtonMode.SEND -> RunnerIcons.ArrowUpward
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = actionLabel,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp)
+            )
         }
-
-        Icon(
-            imageVector = icon,
-            contentDescription = actionLabel,
-            tint = iconTint,
-            modifier = Modifier.size(19.dp)
-        )
     }
 }
-
 
 @Composable
 private fun QueueSendButton(onClick: () -> Unit) {

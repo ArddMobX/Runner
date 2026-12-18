@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit
  * настройках задан ключ Tavily, используется он: результаты чище, а текст
  * страниц уже приходит в LLM-ready виде.
  *
- * Чтение страниц: только http/https, только внешние адреса, лимит размера,
+ * Чтение страниц: только http/https, только внешние адреса (проверка IP
+ * прямо внутри кастомного OkHttp Dns — защита от DNS Rebinding), лимит размера,
  * ручные редиректы с повторной проверкой. Всё, что вернулось, считается
  * недоверенным текстом и оборачивается вызывающим кодом.
  */
@@ -36,7 +37,6 @@ object WebTools {
     private const val MAX_TEXT_CHARS = 9_000
     private const val SEARCH_TTL_MS = 5 * 60 * 1000L
     private const val FETCH_TTL_MS = 10 * 60 * 1000L
-    private const val MAX_CACHE_ENTRIES = 64
     private const val MAX_REDIRECTS = 4
 
     private const val USER_AGENT =
@@ -44,19 +44,28 @@ object WebTools {
                 "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
     /**
-     * Проверяет IP прямо в момент подключения сокета: исключает TOCTOU-окно
-     * DNS rebinding между validateFetchUrl() и реальным соединением OkHttp.
+     * Защита от DNS Rebinding (TOCTOU): OkHttp подключается ровно к тем
+     * [java.net.InetAddress], которые прошли проверку [WebPageParser.isPrivateAddress],
+     * без повторного резолва DNS между проверкой и соединением.
      */
     private val safeDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
+            val normalized = hostname.trim().trimEnd('.').lowercase(Locale.ROOT)
+            if (normalized.isEmpty() ||
+                normalized == "localhost" ||
+                normalized.endsWith(".localhost") ||
+                normalized.endsWith(".local") ||
+                normalized.endsWith(".internal") ||
+                normalized.endsWith(".home")
+            ) {
+                throw UnknownHostException("локальные адреса не открываются")
+            }
             val addresses = Dns.SYSTEM.lookup(hostname)
             if (addresses.isEmpty()) {
-                throw UnknownHostException("Не удалось найти сайт $hostname")
+                throw UnknownHostException("не удалось найти сайт $normalized")
             }
-            for (address in addresses) {
-                if (WebPageParser.isPrivateAddress(address)) {
-                    throw UnknownHostException("адрес ведёт во внутреннюю сеть")
-                }
+            if (addresses.any { WebPageParser.isPrivateAddress(it) }) {
+                throw UnknownHostException("адрес ведёт во внутреннюю сеть")
             }
             return addresses
         }
@@ -76,23 +85,6 @@ object WebTools {
 
     private val searchCache = ConcurrentHashMap<String, CacheEntry<List<WebSource>>>()
     private val fetchCache = ConcurrentHashMap<String, CacheEntry<WebToolResult>>()
-
-    private fun <T> putBounded(
-        cache: ConcurrentHashMap<String, CacheEntry<T>>,
-        key: String,
-        value: T,
-        ttlMs: Long
-    ) {
-        val now = System.currentTimeMillis()
-        if (cache.size >= MAX_CACHE_ENTRIES) {
-            cache.entries.removeIf { now - it.value.storedAt >= ttlMs }
-        }
-        if (cache.size >= MAX_CACHE_ENTRIES) {
-            val oldestKey = cache.entries.minByOrNull { it.value.storedAt }?.key
-            if (oldestKey != null) cache.remove(oldestKey)
-        }
-        cache[key] = CacheEntry(now, value)
-    }
 
     data class WebToolResult(
         val text: String,
@@ -135,7 +127,7 @@ object WebTools {
             )
         }
 
-        putBounded(searchCache, cacheKey, results, SEARCH_TTL_MS)
+        searchCache[cacheKey] = CacheEntry(System.currentTimeMillis(), results)
         return formatSearch(cleanQuery, results)
     }
 
@@ -144,7 +136,7 @@ object WebTools {
      */
     fun fetch(rawUrl: String): WebToolResult {
         val url = try {
-            WebPageParser.validateFetchUrl(rawUrl)
+            WebPageParser.validateFetchUrlSyntax(rawUrl)
         } catch (e: IllegalArgumentException) {
             return WebToolResult("Не удалось открыть страницу: ${e.message}.")
         }
@@ -163,7 +155,7 @@ object WebTools {
 
         if (!isTextual(page.contentType)) {
             return WebToolResult(
-                "По адресу $url не текстовая страница (${page.contentType ?: "неизвестный тип"}). " +
+                "По адресу $url не текстовая страница (${page.contentType.ifBlank { "неизвестный тип" }}). " +
                         "Скачивать файлы этим инструментом нельзя."
             )
         }
@@ -210,7 +202,7 @@ object WebTools {
         }
 
         return WebToolResult(output, listOf(source)).also {
-            putBounded(fetchCache, url, it, FETCH_TTL_MS)
+            fetchCache[url] = CacheEntry(System.currentTimeMillis(), it)
         }
     }
 
@@ -317,9 +309,11 @@ object WebTools {
             val out = mutableListOf<WebSource>()
             for (index in 0 until array.length()) {
                 val item = array.optJSONObject(index) ?: continue
-                val url = item.optString("url").trim()
-                if (url.isEmpty()) continue
-                val title = item.optString("title").trim().ifBlank { WebSource.domainOf(url) }
+                val url = (item.opt("url") as? String)?.trim().orEmpty()
+                if (url.isEmpty() || (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true))) {
+                    continue
+                }
+                val title = (item.opt("title") as? String)?.trim().orEmpty().ifBlank { WebSource.domainOf(url) }
                 val domain = WebSource.domainOf(url)
                 if (domain.isBlank()) continue
                 out.add(
@@ -327,7 +321,7 @@ object WebTools {
                         url = url,
                         title = title,
                         domain = domain,
-                        snippet = item.optString("content").trim()
+                        snippet = (item.opt("content") as? String)?.trim().orEmpty()
                     )
                 )
                 if (out.size >= limit) break
@@ -367,9 +361,9 @@ object WebTools {
                         throw IllegalStateException("слишком много перенаправлений")
                     }
                     currentUrl = resolveRedirect(currentUrl, location)
-                    // Каждый редирект снова проверяем: публичный сайт мог
-                    // перенаправить на localhost или в домашнюю сеть.
-                    currentUrl = WebPageParser.validateFetchUrl(currentUrl)
+                    // Каждый редирект снова проверяем по синтаксису/схеме/порту;
+                    // IP-адрес на новом хосте проверит safeDns при подключении.
+                    currentUrl = WebPageParser.validateFetchUrlSyntax(currentUrl)
                     return@use
                 }
 

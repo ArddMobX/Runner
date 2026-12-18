@@ -214,7 +214,12 @@ data class AppSettings(
     /** Полный доступ в Live-режиме: выполнять действия без подтверждения на карточке. */
     val liveFullAccess: Boolean = false,
     /** Live: подтверждать каждое действие, а не только рискованные. */
-    val liveConfirmEveryStep: Boolean = false
+    val liveConfirmEveryStep: Boolean = false,
+    /**
+     * Уровень размышлений (Reasoning Effort) для моделей с его поддержкой.
+     * Пусто = автоматический выбор по умолчанию модели; иначе apiValue (none/minimal/low/medium/high/xhigh/max).
+     */
+    val reasoningEffort: String = ""
 ) {
     /** Для обратной совместимости старых вызовов. */
     val timeoutSeconds: Int get() = responseTimeoutSeconds
@@ -280,8 +285,8 @@ data class AppSettings(
         val TRASH_RETENTION_PRESETS = listOf(1, 3, 7, 30, 0)
 
         val TEMPERATURE_RANGE = 0f..1.5f
-        val STEPS_RANGE = 0..100
-        val STEPS_PRESETS = listOf(0, 10, 25, 50, 100)
+        val STEPS_RANGE = 1..100
+        val STEPS_PRESETS = listOf(10, 25, 50, 100)
         val TEXT_SCALES = listOf(0.9f, 1f, 1.15f)
         val CONNECT_TIMEOUT_PRESETS = listOf(10, 15, 30)
         val RESPONSE_TIMEOUT_PRESETS = listOf(60, 120, 180)
@@ -298,7 +303,7 @@ data class AppSettings(
         @Deprecated("Используйте RESPONSE_TIMEOUT_PRESETS")
         val TIMEOUT_PRESETS = RESPONSE_TIMEOUT_PRESETS
 
-        const val MANDATORY_PROMPT_SUFFIX = "Обычные числа, проценты и единицы пиши простым текстом (51.6 GB, 89%), без LaTeX; LaTeX (\$...\$ / \$\$...\$\$) используй только для настоящих математических формул. Не используй эмодзи и не заканчивай ответ фразой 'При необходимости могу...'."
+        const val MANDATORY_PROMPT_SUFFIX = "Числа и единицы пиши обычным текстом: 51.6 GB, 89%. Не используй LaTeX, формулы и эмодзи. Не заканчивай ответ фразой 'При необходимости могу...'."
 
         /** Дописывается в промпт, когда включён режим «только чтение». */
         const val READ_ONLY_NOTE =
@@ -486,7 +491,17 @@ class SettingsStore(context: Context) {
         .getSharedPreferences("runner_prefs", Context.MODE_PRIVATE)
 
     fun load(): AppSettings {
-        val migratedProxy = legacyPrefs.getString("api_reverse_proxy_url", null).orEmpty()
+        val storedProxy = prefs.getString(KEY_PROXY, null)
+        val effectiveProxy = if (storedProxy != null) {
+            storedProxy
+        } else {
+            val migratedProxy = legacyPrefs.getString("api_reverse_proxy_url", null).orEmpty()
+            if (migratedProxy.isNotBlank()) {
+                prefs.edit().putString(KEY_PROXY, migratedProxy).apply()
+                legacyPrefs.edit().remove("api_reverse_proxy_url").apply()
+            }
+            migratedProxy
+        }
 
         // Миграция таймаутов
         val legacyTimeout = prefs.getInt(KEY_TIMEOUT, -1)
@@ -501,7 +516,14 @@ class SettingsStore(context: Context) {
 
         // Миграция старого дефолта maxSteps (5 -> 10)
         val rawSteps = prefs.getInt(KEY_MAX_STEPS, AppSettings.DEFAULT_MAX_STEPS)
-        val effectiveSteps = if (rawSteps == 5) AppSettings.DEFAULT_MAX_STEPS else rawSteps
+        val maxStepsMigrated = prefs.getBoolean(KEY_MIGRATED_MAX_STEPS_V2, false)
+        val effectiveSteps = resolveMaxStepsMigration(rawSteps, maxStepsMigrated)
+        if (!maxStepsMigrated) {
+            prefs.edit().apply {
+                if (effectiveSteps != rawSteps) putInt(KEY_MAX_STEPS, effectiveSteps)
+                putBoolean(KEY_MIGRATED_MAX_STEPS_V2, true)
+            }.apply()
+        }
 
         // Безопасная загрузка кастомных заголовков
         val encryptedHeaders = prefs.getString(KEY_CUSTOM_HEADERS_ENCRYPTED, null)
@@ -533,7 +555,7 @@ class SettingsStore(context: Context) {
                         InstructionProfile(
                             id = obj.getString("id"),
                             title = obj.getString("title"),
-                            instructions = obj.optString("instructions", ""),
+                            instructions = (obj.opt("instructions") as? String).orEmpty(),
                             isBuiltIn = obj.optBoolean("isBuiltIn", false)
                         )
                     )
@@ -572,7 +594,7 @@ class SettingsStore(context: Context) {
             userInstructions = effectiveUserInstructions,
             temperature = prefs.getFloat(KEY_TEMPERATURE, 0.2f),
             maxSteps = effectiveSteps,
-            reverseProxyUrl = prefs.getString(KEY_PROXY, null) ?: migratedProxy,
+            reverseProxyUrl = effectiveProxy,
             connectTimeoutSeconds = connectTimeout,
             responseTimeoutSeconds = responseTimeout,
             customHeaders = customHeaders,
@@ -634,12 +656,17 @@ class SettingsStore(context: Context) {
             liveModeEnabled = prefs.getBoolean(KEY_LIVE_MODE_ENABLED, false),
             liveMaxSteps = prefs.getInt(KEY_LIVE_MAX_STEPS, 0).coerceAtLeast(0),
             liveFullAccess = prefs.getBoolean(KEY_LIVE_FULL_ACCESS, false),
-            liveConfirmEveryStep = prefs.getBoolean(KEY_LIVE_CONFIRM_EVERY_STEP, false)
+            liveConfirmEveryStep = prefs.getBoolean(KEY_LIVE_CONFIRM_EVERY_STEP, false),
+            reasoningEffort = prefs.getString(KEY_REASONING_EFFORT, "").orEmpty()
         )
     }
 
     fun save(settings: AppSettings) {
-        val encryptedHeaders = SecureStore.encrypt(settings.customHeaders)
+        val encryptedHeaders = if (settings.customHeaders.isBlank()) {
+            null
+        } else {
+            SecureStore.encrypt(settings.customHeaders)
+        }
         val profilesArray = JSONArray()
         for (profile in settings.instructionProfiles) {
             val obj = JSONObject().apply {
@@ -657,6 +684,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_PROMPT, settings.effectiveInstructions)
             .putFloat(KEY_TEMPERATURE, settings.temperature)
             .putInt(KEY_MAX_STEPS, settings.maxSteps)
+            .putBoolean(KEY_MIGRATED_MAX_STEPS_V2, true)
             .putString(KEY_PROXY, settings.reverseProxyUrl)
             .putInt(KEY_CONNECT_TIMEOUT, settings.connectTimeoutSeconds)
             .putInt(KEY_RESPONSE_TIMEOUT, settings.responseTimeoutSeconds)
@@ -675,7 +703,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_READ_ONLY_MODE, settings.readOnlyMode)
             .putBoolean(KEY_DRY_RUN_FIRST, settings.dryRunFirst)
             .putBoolean(KEY_PRUNE_TOOLS, settings.pruneTools)
-            .putStringSet(KEY_APPROVED_SIGNATURES, settings.approvedOperationSignatures)
+            .putStringSet(KEY_APPROVED_SIGNATURES, HashSet(settings.approvedOperationSignatures))
             .putBoolean(KEY_SHELL_OUTSIDE_STORAGE, settings.shellOutsideStorage)
             .putBoolean(KEY_SHELL_NO_CONFIRM, settings.shellNoConfirm)
             .putBoolean(KEY_TERMUX_ENABLED, settings.termuxEnabled)
@@ -711,16 +739,19 @@ class SettingsStore(context: Context) {
             .putInt(KEY_LIVE_MAX_STEPS, settings.liveMaxSteps)
             .putBoolean(KEY_LIVE_FULL_ACCESS, settings.liveFullAccess)
             .putBoolean(KEY_LIVE_CONFIRM_EVERY_STEP, settings.liveConfirmEveryStep)
+            .putString(KEY_REASONING_EFFORT, settings.reasoningEffort)
 
-        if (settings.customHeaders.isBlank()) {
-            editor.remove(KEY_CUSTOM_HEADERS_ENCRYPTED)
-            editor.remove(KEY_CUSTOM_HEADERS)
-        } else if (encryptedHeaders != null) {
+        if (encryptedHeaders != null) {
             editor.putString(KEY_CUSTOM_HEADERS_ENCRYPTED, encryptedHeaders)
             editor.remove(KEY_CUSTOM_HEADERS) // Очищаем plain text
         } else {
-            editor.putString(KEY_CUSTOM_HEADERS, settings.customHeaders)
-            editor.remove(KEY_CUSTOM_HEADERS_ENCRYPTED)
+            if (settings.customHeaders.isBlank()) {
+                editor.remove(KEY_CUSTOM_HEADERS)
+                editor.remove(KEY_CUSTOM_HEADERS_ENCRYPTED)
+            } else {
+                editor.putString(KEY_CUSTOM_HEADERS, settings.customHeaders)
+                editor.remove(KEY_CUSTOM_HEADERS_ENCRYPTED)
+            }
         }
 
         if (settings.webSearchApiKey.isBlank()) {
@@ -740,13 +771,21 @@ class SettingsStore(context: Context) {
         editor.apply()
     }
 
-    private companion object {
+    internal companion object {
+        /**
+         * Одноразовая миграция старого дефолта maxSteps (5 -> 10).
+         * После выставления флага миграции выбор 5 шагов пользователем сохраняется.
+         */
+        fun resolveMaxStepsMigration(rawSteps: Int, alreadyMigrated: Boolean): Int =
+            if (!alreadyMigrated && rawSteps == 5) AppSettings.DEFAULT_MAX_STEPS else rawSteps
+
         const val PREFS_NAME = "runner_settings"
         const val KEY_PROMPT = "system_prompt"
         const val KEY_ACTIVE_PROFILE_ID = "active_instruction_profile_id"
         const val KEY_INSTRUCTION_PROFILES = "instruction_profiles_json"
         const val KEY_TEMPERATURE = "temperature"
         const val KEY_MAX_STEPS = "max_steps"
+        const val KEY_MIGRATED_MAX_STEPS_V2 = "migrated_max_steps_v2"
         const val KEY_PROXY = "reverse_proxy_url"
         const val KEY_TIMEOUT = "timeout_seconds" // legacy
         const val KEY_CONNECT_TIMEOUT = "connect_timeout_seconds"
@@ -805,6 +844,7 @@ class SettingsStore(context: Context) {
         const val KEY_LIVE_MAX_STEPS = "live_max_steps"
         const val KEY_LIVE_FULL_ACCESS = "live_full_access"
         const val KEY_LIVE_CONFIRM_EVERY_STEP = "live_confirm_every_step"
+        const val KEY_REASONING_EFFORT = "reasoning_effort"
 
         private fun parseCustomSuggestions(json: String?): List<String> {
             if (json.isNullOrBlank()) return emptyList()
@@ -812,7 +852,7 @@ class SettingsStore(context: Context) {
                 val arr = JSONArray(json)
                 val list = mutableListOf<String>()
                 for (i in 0 until arr.length()) {
-                    val str = arr.optString(i)
+                    val str = (arr.opt(i) as? String).orEmpty()
                     if (str.isNotBlank()) list.add(str)
                 }
                 list

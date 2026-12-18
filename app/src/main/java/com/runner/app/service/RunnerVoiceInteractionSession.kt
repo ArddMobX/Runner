@@ -27,7 +27,7 @@ class RunnerVoiceInteractionSession(context: Context) : VoiceInteractionSession(
         var activeSession: RunnerVoiceInteractionSession? = null
     }
 
-    private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
         super.onCreate()
@@ -36,10 +36,10 @@ class RunnerVoiceInteractionSession(context: Context) : VoiceInteractionSession(
 
     override fun onDestroy() {
         sessionScope.cancel()
-        super.onDestroy()
         if (activeSession == this) {
             activeSession = null
         }
+        super.onDestroy()
     }
 
     override fun onPrepareShow(args: Bundle?, showFlags: Int) {
@@ -61,39 +61,51 @@ class RunnerVoiceInteractionSession(context: Context) : VoiceInteractionSession(
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         // Сразу открываем оверлей для мгновенного отклика на жест пользователя.
-        // Скриншот от системы придёт асинхронно в onHandleScreenshot — не просим
-        // лишний MediaProjection-диалог и не сбрасываем сессию повторно.
-        launchOverlay(screenshotUriString = null, screenshotOnly = false)
+        // EXTRA_AUTO_SCREENSHOT = false: не открываем лишний системный диалог
+        // MediaProjection, так как ОС сама передаст бесплатный снимок в onHandleScreenshot.
+        launchOverlay(null)
     }
 
     override fun onHandleScreenshot(screenshot: Bitmap?) {
         super.onHandleScreenshot(screenshot)
-        if (screenshot == null) return
-        // Сжимаем полноэкранный bitmap в фоне (не на Main-потоке, без ANR) и передаём
-        // уже открытому OverlayActivity с флагом screenshotOnly = true, чтобы не сбрасывать чат.
+        if (screenshot == null || screenshot.isRecycled) return
+        // Копируем Bitmap до возврата из колбэка (система может освободить оригинал)
+        // и сохраняем JPEG на Dispatchers.IO, не блокируя Main-поток.
+        val bitmapCopy = try {
+            screenshot.copy(screenshot.config ?: Bitmap.Config.ARGB_8888, false)
+        } catch (_: Exception) {
+            null
+        } ?: return
+
         sessionScope.launch {
             val uri = try {
-                ScreenCaptureManager.saveBitmap(context, screenshot)
+                withContext(Dispatchers.IO) {
+                    try {
+                        ScreenCaptureManager.saveBitmap(context, bitmapCopy)
+                    } finally {
+                        if (!bitmapCopy.isRecycled) bitmapCopy.recycle()
+                    }
+                }
             } catch (_: Exception) {
+                if (!bitmapCopy.isRecycled) bitmapCopy.recycle()
                 null
             }
             if (uri != null) {
-                withContext(Dispatchers.Main) {
-                    launchOverlay(screenshotUriString = uri.toString(), screenshotOnly = true)
-                }
+                launchOverlay(uri.toString())
             }
         }
     }
 
-    private fun launchOverlay(screenshotUriString: String?, screenshotOnly: Boolean) {
+    private fun launchOverlay(screenshotUriString: String?) {
         val intent = Intent(context, OverlayActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             action = Intent.ACTION_ASSIST
-            putExtra(OverlayActivity.EXTRA_SCREENSHOT_ONLY, screenshotOnly)
+            putExtra(OverlayActivity.EXTRA_AUTO_SCREENSHOT, false)
             if (!screenshotUriString.isNullOrBlank()) {
                 putExtra(OverlayActivity.EXTRA_SCREENSHOT_URI, screenshotUriString)
             }
         }
+        OverlayActivity.markInternalIntent(intent)
 
         val optionsBundle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ActivityOptions.makeBasic().apply {

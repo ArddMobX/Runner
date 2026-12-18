@@ -1,6 +1,5 @@
 package com.runner.app.util
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,18 +8,17 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
-import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
+import com.runner.app.service.RunnerRecognitionService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Описание системного голоса для озвучки.
@@ -39,6 +37,9 @@ class VoiceManager(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    @Volatile
+    private var isDestroyed = false
+
     // --- Speech To Text (STT) ---
 
     private var speechRecognizer: SpeechRecognizer? = null
@@ -51,10 +52,9 @@ class VoiceManager(private val context: Context) {
     private val _rmsLevel = MutableStateFlow(0f)
     val rmsLevel: StateFlow<Float> = _rmsLevel.asStateFlow()
 
-    fun isRecognitionAvailable(): Boolean {
-        if (findExternalRecognitionComponent(context) != null) return true
-        return SpeechRecognizer.isRecognitionAvailable(context)
-    }
+    fun isRecognitionAvailable(): Boolean =
+        RunnerRecognitionService.findExternalRecognitionService(context) != null ||
+                SpeechRecognizer.isRecognitionAvailable(context)
 
     fun startListening(
         onPartialResult: (String) -> Unit = {},
@@ -62,8 +62,8 @@ class VoiceManager(private val context: Context) {
         onError: (String) -> Unit
     ) {
         mainHandler.post {
-            val externalComponent = findExternalRecognitionComponent(context)
-            if (externalComponent == null && !SpeechRecognizer.isRecognitionAvailable(context)) {
+            if (isDestroyed) return@post
+            if (!isRecognitionAvailable()) {
                 onError("Голосовой ввод недоступен на этом устройстве")
                 return@post
             }
@@ -72,80 +72,78 @@ class VoiceManager(private val context: Context) {
             val token = ++listeningToken
 
             try {
-                // Явно выбираем внешний системный распознаватель, чтобы не замкнуться
-                // на собственный RunnerRecognitionService, когда Runner назначен ассистентом.
-                val recognizer = (if (externalComponent != null) {
-                    SpeechRecognizer.createSpeechRecognizer(context, externalComponent)
+                // Явно выбираем внешнюю системную службу распознавания, чтобы
+                // при назначении Runner ассистентом по умолчанию не привязываться
+                // к собственному RunnerRecognitionService.
+                val externalService = RunnerRecognitionService.findExternalRecognitionService(context)
+                val recognizer = if (externalService != null) {
+                    SpeechRecognizer.createSpeechRecognizer(context, externalService)
                 } else {
                     SpeechRecognizer.createSpeechRecognizer(context)
-                }).apply {
-                    setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {
-                            if (token != listeningToken) return
-                            _isListening.value = true
-                        }
-
-                        override fun onBeginningOfSpeech() {}
-
-                        override fun onRmsChanged(rmsdB: Float) {
-                            if (token != listeningToken) return
-                            _rmsLevel.value = rmsdB.coerceIn(0f, 10f)
-                        }
-
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-
-                        override fun onEndOfSpeech() {
-                            if (token != listeningToken) return
-                            _isListening.value = false
-                        }
-
-                        override fun onError(error: Int) {
-                            if (token != listeningToken) return
-                            clearFinishTimeout()
-                            _isListening.value = false
-                            _rmsLevel.value = 0f
-                            val message = when (error) {
-                                SpeechRecognizer.ERROR_AUDIO -> "Ошибка аудио"
-                                SpeechRecognizer.ERROR_CLIENT -> "Ошибка клиента"
-                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Требуется разрешение на запись аудио"
-                                SpeechRecognizer.ERROR_NETWORK -> "Ошибка сети"
-                                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Таймаут сети"
-                                SpeechRecognizer.ERROR_NO_MATCH -> "Речь не распознана"
-                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Служба распознавания занята"
-                                SpeechRecognizer.ERROR_SERVER -> "Ошибка сервера"
-                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Время ожидания речи истекло"
-                                else -> "Ошибка распознавания ($error)"
-                            }
-                            if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                                onError(message)
-                            }
-                        }
-
-                        override fun onResults(results: Bundle?) {
-                            if (token != listeningToken) return
-                            clearFinishTimeout()
-                            _isListening.value = false
-                            _rmsLevel.value = 0f
-                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val text = matches?.firstOrNull()?.trim().orEmpty()
-                            if (text.isNotBlank()) {
-                                onFinalResult(text)
-                            }
-                            destroyRecognizerOnly()
-                        }
-
-                        override fun onPartialResults(partialResults: Bundle?) {
-                            if (token != listeningToken) return
-                            val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val text = matches?.firstOrNull()?.trim().orEmpty()
-                            if (text.isNotBlank()) {
-                                onPartialResult(text)
-                            }
-                        }
-
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                    })
                 }
+
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        if (token != listeningToken || speechRecognizer !== recognizer) return
+                        _isListening.value = true
+                    }
+
+                    override fun onBeginningOfSpeech() {}
+
+                    override fun onRmsChanged(rmsdB: Float) {
+                        if (token != listeningToken || speechRecognizer !== recognizer) return
+                        _rmsLevel.value = rmsdB.coerceIn(0f, 10f)
+                    }
+
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+
+                    override fun onEndOfSpeech() {
+                        if (token != listeningToken || speechRecognizer !== recognizer) return
+                        _isListening.value = false
+                        _rmsLevel.value = 0f
+                    }
+
+                    override fun onError(error: Int) {
+                        if (token != listeningToken || speechRecognizer !== recognizer) return
+                        cleanupRecognizer(recognizer)
+                        val message = when (error) {
+                            SpeechRecognizer.ERROR_AUDIO -> "Ошибка аудио"
+                            SpeechRecognizer.ERROR_CLIENT -> "Ошибка клиента"
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Требуется разрешение на запись аудио"
+                            SpeechRecognizer.ERROR_NETWORK -> "Ошибка сети"
+                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Таймаут сети"
+                            SpeechRecognizer.ERROR_NO_MATCH -> "Речь не распознана"
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Служба распознавания занята"
+                            SpeechRecognizer.ERROR_SERVER -> "Ошибка сервера"
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Время ожидания речи истекло"
+                            else -> "Ошибка распознавания ($error)"
+                        }
+                        if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                            onError(message)
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        if (token != listeningToken || speechRecognizer !== recognizer) return
+                        cleanupRecognizer(recognizer)
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = matches?.firstOrNull()?.trim().orEmpty()
+                        if (text.isNotBlank()) {
+                            onFinalResult(text)
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (token != listeningToken || speechRecognizer !== recognizer) return
+                        val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = matches?.firstOrNull()?.trim().orEmpty()
+                        if (text.isNotBlank()) {
+                            onPartialResult(text)
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -158,8 +156,7 @@ class VoiceManager(private val context: Context) {
                 recognizer.startListening(intent)
                 _isListening.value = true
             } catch (e: Exception) {
-                _isListening.value = false
-                _rmsLevel.value = 0f
+                stopListeningInternal()
                 onError("Не удалось запустить распознавание: ${e.message}")
             }
         }
@@ -173,17 +170,18 @@ class VoiceManager(private val context: Context) {
         mainHandler.post {
             _isListening.value = false
             _rmsLevel.value = 0f
+            val current = speechRecognizer ?: return@post
             val activeToken = listeningToken
             try {
-                speechRecognizer?.stopListening()
+                current.stopListening()
             } catch (_: Exception) {
                 stopListeningInternal()
                 return@post
             }
             clearFinishTimeout()
             val cleanup = Runnable {
-                if (activeToken == listeningToken) {
-                    destroyRecognizerOnly()
+                if (activeToken == listeningToken && speechRecognizer === current) {
+                    cleanupRecognizer(current)
                 }
             }
             finishCleanupRunnable = cleanup
@@ -204,21 +202,24 @@ class VoiceManager(private val context: Context) {
         finishCleanupRunnable = null
     }
 
-    private fun destroyRecognizerOnly() {
+    private fun cleanupRecognizer(target: SpeechRecognizer) {
         clearFinishTimeout()
-        try {
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {}
-        speechRecognizer = null
+        if (speechRecognizer === target) {
+            speechRecognizer = null
+        }
+        runCatching { target.destroy() }
+        _isListening.value = false
+        _rmsLevel.value = 0f
     }
 
     private fun stopListeningInternal() {
         clearFinishTimeout()
-        try {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {}
+        val current = speechRecognizer
         speechRecognizer = null
+        if (current != null) {
+            runCatching { current.cancel() }
+            runCatching { current.destroy() }
+        }
         _isListening.value = false
         _rmsLevel.value = 0f
     }
@@ -242,12 +243,9 @@ class VoiceManager(private val context: Context) {
     private var currentVoiceName: String = ""
 
     private var onSpeechDoneCallback: (() -> Unit)? = null
-
-    /** Токен текущей активной сессии озвучки (защита от гонок устаревших Binder-колбэков). */
-    private var currentSpeechPrefix: String? = null
-    private var currentFinalChunkId: String? = null
-    private var currentPublicUtteranceId: String? = null
-    private val speechSeq = AtomicLong(0L)
+    private var activeSessionLogicalId: String? = null
+    private var activeSessionChunkIds: Set<String> = emptySet()
+    private var activeSessionLastChunkId: String? = null
 
     /**
      * Фраза, которую попросили произнести до готовности движка.
@@ -268,7 +266,9 @@ class VoiceManager(private val context: Context) {
 
     init {
         mainHandler.post {
-            initTts()
+            if (!isDestroyed) {
+                initTts()
+            }
         }
     }
 
@@ -277,7 +277,9 @@ class VoiceManager(private val context: Context) {
         currentPitch = pitch
         currentVoiceName = voiceName
         mainHandler.post {
-            applyTtsParameters()
+            if (!isDestroyed) {
+                applyTtsParameters()
+            }
         }
     }
 
@@ -412,7 +414,7 @@ class VoiceManager(private val context: Context) {
     private fun initTts() {
         // Повторный вход запрещён: инициализация асинхронная, а каждый новый
         // TextToSpeech — это ещё одна привязка к службе синтеза.
-        if (isTtsInitializing) return
+        if (isDestroyed || isTtsInitializing) return
         isTtsInitializing = true
 
         // Старый движок гасим обязательно. Без shutdown объекты копились при
@@ -423,17 +425,25 @@ class VoiceManager(private val context: Context) {
         tts = null
         isTtsReady = false
 
+        var createdEngine: TextToSpeech? = null
         val onInit = TextToSpeech.OnInitListener { status ->
             mainHandler.post {
+                val engine = createdEngine
+                // Если destroy() уже вызван или запущен другой экземпляр TTS —
+                // гасим устаревший движок, чтобы не оставлять висящую привязку.
+                if (isDestroyed || engine == null || engine !== tts) {
+                    runCatching { engine?.shutdown() }
+                    return@post
+                }
                 isTtsInitializing = false
                 if (status == TextToSpeech.SUCCESS) {
                     isTtsReady = true
-                    val result = tts?.setLanguage(Locale.getDefault())
+                    val result = engine.setLanguage(Locale.getDefault())
                     if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        tts?.language = Locale.US
+                        engine.language = Locale.US
                     }
                     applyTtsParameters()
-                    setupUtteranceListener()
+                    setupUtteranceListener(engine)
                     loadAvailableVoices()
                     // Текст, который просили озвучить до готовности движка,
                     // произносим сейчас — с уже применёнными скоростью и голосом.
@@ -447,71 +457,74 @@ class VoiceManager(private val context: Context) {
             }
         }
 
-        tts = if (isGoogleTtsInstalled()) {
+        createdEngine = if (isGoogleTtsInstalled()) {
             TextToSpeech(context.applicationContext, onInit, GOOGLE_TTS_PACKAGE)
         } else {
             TextToSpeech(context.applicationContext, onInit)
         }
+        tts = createdEngine
     }
 
-    private fun setupUtteranceListener() {
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+    private fun setupUtteranceListener(engine: TextToSpeech) {
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
+                // Колбэки TTS приходят на Binder-потоке: синхронизируемся на Main
+                // и отбрасываем события устаревших фраз.
                 mainHandler.post {
-                    val prefix = currentSpeechPrefix ?: return@post
-                    if (utteranceId == null || !utteranceId.startsWith(prefix)) return@post
+                    if (isDestroyed || utteranceId == null || utteranceId !in activeSessionChunkIds) return@post
                     _isSpeaking.value = true
-                    _activeUtteranceId.value = currentPublicUtteranceId
+                    _activeUtteranceId.value = activeSessionLogicalId
                 }
             }
 
             override fun onDone(utteranceId: String?) {
                 mainHandler.post {
-                    if (utteranceId == null || utteranceId != currentFinalChunkId) return@post
-                    val done = onSpeechDoneCallback
-                    clearSpeechState()
-                    done?.invoke()
-                }
-            }
-
-            override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                mainHandler.post {
-                    val prefix = currentSpeechPrefix ?: return@post
-                    if (utteranceId == null || !utteranceId.startsWith(prefix)) return@post
-                    clearSpeechState()
+                    if (isDestroyed || utteranceId == null || utteranceId !in activeSessionChunkIds) return@post
+                    if (utteranceId == activeSessionLastChunkId) {
+                        val callback = onSpeechDoneCallback
+                        clearActiveSpeechState()
+                        callback?.invoke()
+                    }
                 }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
                 mainHandler.post {
-                    val prefix = currentSpeechPrefix ?: return@post
-                    if (utteranceId == null || !utteranceId.startsWith(prefix)) return@post
-                    clearSpeechState()
+                    if (isDestroyed || utteranceId == null || utteranceId !in activeSessionChunkIds) return@post
+                    clearActiveSpeechState()
                 }
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
                 mainHandler.post {
-                    val prefix = currentSpeechPrefix ?: return@post
-                    if (utteranceId == null || !utteranceId.startsWith(prefix)) return@post
-                    clearSpeechState()
+                    if (isDestroyed || utteranceId == null || utteranceId !in activeSessionChunkIds) return@post
+                    Log.w(TAG, "ошибка синтеза речи: code=$errorCode")
+                    clearActiveSpeechState()
+                }
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                mainHandler.post {
+                    if (isDestroyed || utteranceId == null || utteranceId !in activeSessionChunkIds) return@post
+                    clearActiveSpeechState()
                 }
             }
         })
     }
 
-    private fun clearSpeechState() {
-        currentSpeechPrefix = null
-        currentFinalChunkId = null
-        currentPublicUtteranceId = null
+    private fun clearActiveSpeechState() {
         _isSpeaking.value = false
         _activeUtteranceId.value = null
+        activeSessionLogicalId = null
+        activeSessionChunkIds = emptySet()
+        activeSessionLastChunkId = null
         onSpeechDoneCallback = null
     }
 
     fun speak(text: String, utteranceId: String, onDone: () -> Unit = {}) {
         mainHandler.post {
+            if (isDestroyed) return@post
             if (!isTtsReady || tts == null) {
                 // Движок ещё поднимается: запоминаем фразу и произнесём её
                 // сразу после OnInit. Выбрасывать нельзя — это первый ответ.
@@ -524,50 +537,60 @@ class VoiceManager(private val context: Context) {
     }
 
     private fun speakInternal(text: String, utteranceId: String, onDone: () -> Unit) {
+        val engine = tts ?: return
         // stopSpeakingInternal сбрасывает onSpeechDoneCallback, поэтому порядок
         // важен: сначала останавливаем прошлую фразу, потом ставим новый колбэк.
         stopSpeakingInternal()
 
-        val engine = tts ?: return
         val clean = cleanTextForSpeech(text)
         if (clean.isBlank()) return
 
-        // Android TTS молча отклоняет строки длиннее getMaxSpeechInputLength() (~4000 символов)
-        // без вызова onDone/onError, навсегда оставляя _isSpeaking = true. Режем на безопасные чанки.
-        val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtLeast(1_000).coerceAtMost(3_600)
-        val chunks = splitForSpeech(clean, maxLen)
+        // TextToSpeech.speak отклоняет строки длиннее getMaxSpeechInputLength() (~4000),
+        // возвращая ERROR без вызова UtteranceProgressListener — без разбивки на куски
+        // _isSpeaking навсегда залипал в true.
+        val maxLen = try {
+            TextToSpeech.getMaxSpeechInputLength().coerceIn(500, DEFAULT_TTS_CHUNK_LIMIT)
+        } catch (_: Exception) {
+            DEFAULT_TTS_CHUNK_LIMIT
+        }
+        val chunks = splitTextForTts(clean, maxLen)
         if (chunks.isEmpty()) return
 
-        val seq = speechSeq.incrementAndGet()
-        val prefix = "utt_${seq}_"
-        currentSpeechPrefix = prefix
-        currentFinalChunkId = "${prefix}${chunks.lastIndex}"
-        currentPublicUtteranceId = utteranceId
+        val chunkIds = chunks.indices.map { idx ->
+            if (chunks.size == 1) utteranceId else "$utteranceId#chunk$idx"
+        }
+
         onSpeechDoneCallback = onDone
+        activeSessionLogicalId = utteranceId
+        activeSessionChunkIds = chunkIds.toSet()
+        activeSessionLastChunkId = chunkIds.last()
         _activeUtteranceId.value = utteranceId
         _isSpeaking.value = true
 
-        var enqueuedAny = false
-        chunks.forEachIndexed { index, chunk ->
-            val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            val chunkId = "${prefix}$index"
-            val res = try {
-                engine.speak(chunk, mode, null, chunkId)
+        val queuedIds = mutableSetOf<String>()
+        var lastQueuedId: String? = null
+        for (i in chunks.indices) {
+            val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val cid = chunkIds[i]
+            val result = try {
+                engine.speak(chunks[i], mode, null, cid)
             } catch (e: Exception) {
-                Log.w(TAG, "ошибка постановки фразы в TTS", e)
+                Log.w(TAG, "исключение в TextToSpeech.speak", e)
                 TextToSpeech.ERROR
             }
-            if (res == TextToSpeech.SUCCESS) {
-                enqueuedAny = true
-            } else {
-                Log.w(TAG, "TTS отклонил чанк $index/${chunks.size} (код $res)")
-                if (index == chunks.lastIndex && enqueuedAny) {
-                    currentFinalChunkId = "${prefix}${index - 1}"
-                }
+            if (result == TextToSpeech.ERROR) {
+                Log.w(TAG, "TextToSpeech.speak вернул ERROR на фрагменте $i/${chunks.size}")
+                break
             }
+            queuedIds += cid
+            lastQueuedId = cid
         }
-        if (!enqueuedAny) {
-            clearSpeechState()
+
+        if (lastQueuedId == null) {
+            clearActiveSpeechState()
+        } else {
+            activeSessionChunkIds = queuedIds
+            activeSessionLastChunkId = lastQueuedId
         }
     }
 
@@ -595,10 +618,11 @@ class VoiceManager(private val context: Context) {
         try {
             tts?.stop()
         } catch (_: Exception) {}
-        clearSpeechState()
+        clearActiveSpeechState()
     }
 
     fun destroy() {
+        isDestroyed = true
         mainHandler.post {
             stopListeningInternal()
             stopSpeakingInternal()
@@ -618,72 +642,66 @@ class VoiceManager(private val context: Context) {
         /** Метка для logcat: без неё молчаливые отказы движка не найти. */
         const val TAG = "RunnerVoice"
 
-        private val PREFERRED_RECOGNIZER_PACKAGES = listOf(
-            "com.google.android.tts",
-            "com.google.android.googlequicksearchbox",
-            "com.google.android.as",
-            "com.samsung.android.bixby.agent",
-            "com.yandex.speechkit"
-        )
+        private const val DEFAULT_TTS_CHUNK_LIMIT = 3_800
 
         /**
-         * Находит системный или сторонний [RecognitionService], отличный от самого Runner.
-         * Нужен потому, что при назначении Runner системным ассистентом стандартный
-         * `SpeechRecognizer.createSpeechRecognizer(context)` привязывается к нашему же
-         * [com.runner.app.service.RunnerRecognitionService].
+         * Разбивает длинный текст на фрагменты не длиннее [maxChunkLength],
+         * стараясь резать по границе предложения или слова.
          */
-        fun findExternalRecognitionComponent(context: Context): ComponentName? {
-            val intent = Intent(RecognitionService.SERVICE_INTERFACE)
-            val services = try {
-                val pm = context.packageManager
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(0))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.queryIntentServices(intent, 0)
-                }
-            } catch (_: Exception) {
-                emptyList()
-            }
-            val external = services
-                .mapNotNull { it.serviceInfo }
-                .filter { it.packageName != context.packageName && it.enabled }
-            if (external.isEmpty()) return null
-
-            val preferred = PREFERRED_RECOGNIZER_PACKAGES.firstNotNullOfOrNull { pkg ->
-                external.firstOrNull { it.packageName == pkg }
-            } ?: external.first()
-            return ComponentName(preferred.packageName, preferred.name)
-        }
-
-        /** Режет длинный текст на куски не длиннее [maxChars] по границам предложений или пробелов. */
-        internal fun splitForSpeech(text: String, maxChars: Int): List<String> {
+        internal fun splitTextForTts(
+            text: String,
+            maxChunkLength: Int = DEFAULT_TTS_CHUNK_LIMIT
+        ): List<String> {
             val trimmed = text.trim()
             if (trimmed.isEmpty()) return emptyList()
-            if (trimmed.length <= maxChars) return listOf(trimmed)
+            val limit = maxChunkLength.coerceAtLeast(1)
+            if (trimmed.length <= limit) return listOf(trimmed)
 
             val chunks = mutableListOf<String>()
-            var pos = 0
-            while (pos < trimmed.length) {
-                val end = (pos + maxChars).coerceAtMost(trimmed.length)
-                if (end == trimmed.length) {
-                    val tail = trimmed.substring(pos).trim()
-                    if (tail.isNotEmpty()) chunks += tail
+            var start = 0
+            while (start < trimmed.length) {
+                while (start < trimmed.length && trimmed[start].isWhitespace()) start++
+                if (start >= trimmed.length) break
+                val remaining = trimmed.length - start
+                if (remaining <= limit) {
+                    chunks += trimmed.substring(start).trim()
                     break
                 }
-                val window = trimmed.substring(pos, end)
-                val splitAt = listOf(
-                    window.lastIndexOf(". "),
-                    window.lastIndexOf("! "),
-                    window.lastIndexOf("? "),
-                    window.lastIndexOf("; ")
-                ).maxOrNull()?.takeIf { it > maxChars / 3 }?.plus(1)
-                    ?: window.lastIndexOf(' ').takeIf { it > maxChars / 3 }
-                    ?: window.length
-                val part = trimmed.substring(pos, pos + splitAt).trim()
-                if (part.isNotEmpty()) chunks += part
-                pos += splitAt
-                while (pos < trimmed.length && trimmed[pos].isWhitespace()) pos++
+                val hardEnd = start + limit
+                val minPreferred = start + (limit / 2)
+                var splitAt = -1
+                // 1. Сначала граница предложения (. ! ?)
+                for (i in hardEnd - 1 downTo minPreferred) {
+                    val ch = trimmed[i]
+                    if (ch == '.' || ch == '!' || ch == '?' || ch == '…') {
+                        splitAt = i + 1
+                        break
+                    }
+                }
+                // 2. Затем запятая/точка с запятой/пробел
+                if (splitAt == -1) {
+                    for (i in hardEnd - 1 downTo minPreferred) {
+                        val ch = trimmed[i]
+                        if (ch == ';' || ch == ',' || ch == ':') {
+                            splitAt = i + 1
+                            break
+                        }
+                    }
+                }
+                if (splitAt == -1) {
+                    for (i in hardEnd - 1 downTo start + 1) {
+                        if (trimmed[i].isWhitespace()) {
+                            splitAt = i
+                            break
+                        }
+                    }
+                }
+                if (splitAt <= start) {
+                    splitAt = hardEnd
+                }
+                val piece = trimmed.substring(start, splitAt).trim()
+                if (piece.isNotEmpty()) chunks += piece
+                start = splitAt
             }
             return chunks
         }

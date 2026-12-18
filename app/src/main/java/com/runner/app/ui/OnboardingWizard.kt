@@ -3,6 +3,7 @@ package com.runner.app.ui
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,10 +42,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,10 +64,12 @@ import com.runner.app.data.ModelInfo
 import com.runner.app.data.ModelRecommendations
 import com.runner.app.data.Provider
 import com.runner.app.data.ProviderStore
+import com.runner.app.ui.components.BrandLogoOrMonogram
 import com.runner.app.ui.components.ProviderLogos
 import com.runner.app.ui.components.RunnerIcons
 import com.runner.app.ui.components.openExternalUrl
 import com.runner.app.ui.theme.GoogleSansDisplay
+import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.SecondaryMint
 import com.runner.app.ui.theme.Spacing
@@ -152,27 +153,36 @@ fun OnboardingWizard(
         )
     )
 
-    var step by rememberSaveable { mutableStateOf(OnboardingStep.WELCOME) }
-    var providerId by rememberSaveable { mutableStateOf<String?>(null) }
-    var providerName by rememberSaveable { mutableStateOf("") }
-    var baseUrl by rememberSaveable { mutableStateOf("") }
-    var apiKey by rememberSaveable { mutableStateOf("") }
-    var isCustom by rememberSaveable { mutableStateOf(false) }
-    var showBaseUrl by rememberSaveable { mutableStateOf(false) }
+    var step by remember { mutableStateOf(OnboardingStep.WELCOME) }
+    var providerId by remember { mutableStateOf<String?>(null) }
+    var providerName by remember { mutableStateOf("") }
+    var baseUrl by remember { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf("") }
+    var isCustom by remember { mutableStateOf(false) }
+    var showBaseUrl by remember { mutableStateOf(false) }
     var isChecking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var selectedModel by rememberSaveable { mutableStateOf("") }
+    var selectedModel by remember { mutableStateOf("") }
     var isTestingModel by remember { mutableStateOf(false) }
     var modelError by remember { mutableStateOf<String?>(null) }
-    var requestGeneration by remember { mutableIntStateOf(0) }
+    var requestGeneration by remember { mutableStateOf(0) }
 
     val currentOption = providerOptions.firstOrNull { it.id == providerId }
     val currentProvider = providers.firstOrNull { it.id == providerId }
 
-    fun goBack() {
+    fun cancelPendingRequests() {
         requestGeneration++
         isChecking = false
         isTestingModel = false
+    }
+
+    fun finishWizard() {
+        cancelPendingRequests()
+        onDone()
+    }
+
+    fun goBack() {
+        cancelPendingRequests()
         error = null
         modelError = null
         if (step == OnboardingStep.WELCOME) {
@@ -183,9 +193,7 @@ fun OnboardingWizard(
     }
 
     fun chooseProvider(option: OnboardingProviderOption) {
-        requestGeneration++
-        isChecking = false
-        isTestingModel = false
+        cancelPendingRequests()
         providerId = option.id
         providerName = option.title
         isCustom = option.custom
@@ -215,10 +223,20 @@ fun OnboardingWizard(
             WizardHeader(
                 step = step,
                 onBack = ::goBack,
-                onSkip = onDone
+                onSkip = ::finishWizard
             )
 
-            when (step) {
+            AnimatedContent(
+                targetState = step,
+                transitionSpec = {
+                    MotionTokens.sharedAxisXTransition(
+                        forward = targetState.ordinal >= initialState.ordinal
+                    )
+                },
+                modifier = Modifier.weight(1f),
+                label = "onboarding_step"
+            ) { currentStep ->
+            when (currentStep) {
                 OnboardingStep.WELCOME -> WizardWelcome(
                     onNext = { step = OnboardingStep.PROVIDER }
                 )
@@ -247,21 +265,24 @@ fun OnboardingWizard(
                         }
                     },
                     onCheck = {
+                        if (isChecking) return@WizardKeyStep
                         val id = providerId ?: return@WizardKeyStep
                         val provider = currentProvider ?: Provider(
                             id = id,
                             name = providerName.ifBlank { "Провайдер" },
                             baseUrl = baseUrl.trim()
                         )
+                        val reqGen = ++requestGeneration
                         isChecking = true
                         error = null
-                        val gen = ++requestGeneration
                         viewModel.connectProviderForOnboarding(
                             provider = provider,
                             baseUrl = baseUrl,
                             apiKey = apiKey
                         ) { ok, message ->
-                            if (gen != requestGeneration) return@connectProviderForOnboarding
+                            if (reqGen != requestGeneration || step != OnboardingStep.KEY) {
+                                return@connectProviderForOnboarding
+                            }
                             isChecking = false
                             if (!ok) {
                                 error = message
@@ -290,6 +311,7 @@ fun OnboardingWizard(
                     isChecking = isTestingModel,
                     error = modelError,
                     onOpenChat = {
+                        if (isTestingModel) return@WizardModelStep
                         val id = providerId
                         val provider = currentProvider
                         val model = selectedModel.ifBlank {
@@ -298,11 +320,13 @@ fun OnboardingWizard(
                                 .orEmpty()
                         }
                         if (id != null && provider != null && model.isNotBlank()) {
+                            val reqGen = ++requestGeneration
                             isTestingModel = true
                             modelError = null
-                            val gen = ++requestGeneration
                             viewModel.testOnboardingModel(provider, model) { ok, message ->
-                                if (gen != requestGeneration) return@testOnboardingModel
+                                if (reqGen != requestGeneration || step != OnboardingStep.MODEL) {
+                                    return@testOnboardingModel
+                                }
                                 isTestingModel = false
                                 if (ok) {
                                     viewModel.selectModel(id, model)
@@ -312,18 +336,9 @@ fun OnboardingWizard(
                                 }
                             }
                         }
-                    },
-                    onOpenChatWithoutCheck = {
-                        val id = providerId
-                        val model = selectedModel.trim()
-                        if (id != null && model.isNotBlank()) {
-                            requestGeneration++
-                            isTestingModel = false
-                            viewModel.selectModel(id, model)
-                            onDone()
-                        }
                     }
                 )
+            }
             }
         }
     }
@@ -798,8 +813,7 @@ private fun WizardModelStep(
     onSelectModel: (String) -> Unit,
     isChecking: Boolean,
     error: String?,
-    onOpenChat: () -> Unit,
-    onOpenChatWithoutCheck: () -> Unit
+    onOpenChat: () -> Unit
 ) {
     val models = remember(provider?.models) {
         val all = provider?.models.orEmpty()
@@ -811,6 +825,7 @@ private fun WizardModelStep(
     }
     val providerId = provider?.id.orEmpty()
     val providerName = provider?.name.orEmpty()
+    val providerBaseUrl = provider?.baseUrl.orEmpty()
 
     var query by remember(providerId) { mutableStateOf("") }
     var showAll by remember(providerId) { mutableStateOf(false) }
@@ -909,34 +924,17 @@ private fun WizardModelStep(
         }
 
         if (models.isEmpty()) {
-            Column(
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.Center
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Провайдер не вернул список моделей. Введите ID модели вручную или вернитесь назад и проверьте ключ.",
+                    text = "Провайдер не вернул ни одной модели. Вернитесь назад и проверьте ключ.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = TypeScale.label,
-                    lineHeight = 18.sp
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = selectedModel,
-                    onValueChange = onSelectModel,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("ID модели", fontSize = TypeScale.label) },
-                    placeholder = {
-                        Text(
-                            text = "Например: gpt-4o-mini или llama-3.3-70b",
-                            fontSize = TypeScale.label
-                        )
-                    },
-                    singleLine = true,
-                    shape = RunnerShapes.medium,
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = TypeScale.label)
+                    fontSize = TypeScale.label
                 )
             }
         } else {
@@ -959,6 +957,7 @@ private fun WizardModelStep(
                             model = model,
                             providerId = providerId,
                             providerName = providerName,
+                            providerBaseUrl = providerBaseUrl,
                             isSelected = model.id == selectedModel,
                             isRecommended = model.id == recommended,
                             onSelect = { onSelectModel(model.id) }
@@ -978,6 +977,7 @@ private fun WizardModelStep(
                             model = model,
                             providerId = providerId,
                             providerName = providerName,
+                            providerBaseUrl = providerBaseUrl,
                             isSelected = model.id == selectedModel,
                             isRecommended = model.id == recommended,
                             onSelect = { onSelectModel(model.id) }
@@ -987,33 +987,15 @@ private fun WizardModelStep(
 
                 if (freeResults.isEmpty() && paidResults.isEmpty()) {
                     item(key = "empty_search") {
-                        Column(
+                        Text(
+                            text = "Ничего не нашлось. Попробуйте другое название или ID.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = TypeScale.label,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "Ничего не нашлось. Попробуйте другое название или используйте введённый ID вручную.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = TypeScale.label,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                            val candidate = query.trim()
-                            if (candidate.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                TextButton(onClick = { onSelectModel(candidate) }) {
-                                    Text(
-                                        text = if (selectedModel == candidate) {
-                                            "Выбрана модель «$candidate»"
-                                        } else {
-                                            "Использовать «$candidate»"
-                                        },
-                                        fontSize = TypeScale.label
-                                    )
-                                }
-                            }
-                        }
+                                .padding(vertical = 24.dp)
+                        )
                     }
                 }
 
@@ -1079,22 +1061,6 @@ private fun WizardModelStep(
                 Text("Проверить и открыть", fontSize = TypeScale.body, fontWeight = FontWeight.Medium)
             }
         }
-
-        if (error != null && selectedModel.isNotBlank() && !isChecking) {
-            TextButton(
-                onClick = onOpenChatWithoutCheck,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-            ) {
-                Text(
-                    text = "Продолжить без проверки",
-                    fontSize = TypeScale.label,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-        }
     }
 }
 
@@ -1143,15 +1109,17 @@ private fun WizardModelRow(
     model: ModelInfo,
     providerId: String,
     providerName: String,
+    providerBaseUrl: String = "",
     isSelected: Boolean,
     isRecommended: Boolean,
     onSelect: () -> Unit
 ) {
-    val modelLogo = remember(model.id, providerId, providerName) {
+    val modelLogo = remember(model.id, providerId, providerName, providerBaseUrl) {
         ProviderLogos.forModelOrProvider(
             modelId = model.id,
             providerId = providerId,
-            providerName = providerName
+            providerName = providerName,
+            baseUrl = providerBaseUrl
         )
     }
 
@@ -1179,7 +1147,8 @@ private fun WizardModelRow(
         ) {
             ModelAvatar(
                 modelId = model.id,
-                label = model.label,
+                providerName = providerName,
+                providerBaseUrl = providerBaseUrl,
                 logo = modelLogo
             )
             Spacer(modifier = Modifier.width(10.dp))
@@ -1283,12 +1252,17 @@ private fun WizardModelRow(
 @Composable
 private fun ModelAvatar(
     modelId: String,
-    label: String,
+    providerName: String,
+    providerBaseUrl: String,
     logo: ImageVector?
 ) {
     val tint = modelAvatarColor(modelId)
-    val initial = remember(label) {
-        label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
+    val monogram = remember(modelId, providerName, providerBaseUrl) {
+        ProviderLogos.monogramFor(
+            modelId = modelId,
+            providerName = providerName,
+            baseUrl = providerBaseUrl
+        )
     }
 
     Box(
@@ -1299,21 +1273,13 @@ private fun ModelAvatar(
             .border(1.dp, tint.copy(alpha = 0.28f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        if (logo != null) {
-            Icon(
-                imageVector = logo,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(18.dp)
-            )
-        } else {
-            Text(
-                text = initial,
-                color = tint,
-                fontSize = TypeScale.body,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
+        BrandLogoOrMonogram(
+            logo = logo,
+            monogram = monogram,
+            tint = tint,
+            iconSize = 18.dp,
+            fontSize = 11.sp
+        )
     }
 }
 

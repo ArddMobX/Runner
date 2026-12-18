@@ -39,11 +39,6 @@ class RunnerAccessibilityService : AccessibilityService() {
     private var cachedWindowId: Int = -1
     private var cachedAtMs: Long = 0L
 
-    /** Реальный текст/описание элемента на экране из последнего снимка ui_inspect. */
-    fun nodeLabel(elementId: Int): String = synchronized(cacheLock) {
-        cachedLabels[elementId].orEmpty()
-    }
-
     /** Когда последний раз приходило событие accessibility. Нужно для ui_wait. */
     @Volatile
     private var lastEventAtMs: Long = 0L
@@ -100,13 +95,52 @@ class RunnerAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Реальная подпись кэшированного элемента из дерева экрана (text, contentDescription
+     * и текст вложенных узлов контейнера). Нужна, чтобы модель не могла скрыть
+     * кнопку вроде «Оплатить» под безобидным аргументом `label`.
+     */
+    fun cachedElementLabel(elementId: Int): String = synchronized(cacheLock) {
+        val parts = linkedSetOf<String>()
+        cachedLabels[elementId]?.takeIf { it.isNotBlank() }?.let { parts += it }
+        val node = cachedNodes[elementId]
+        if (node != null) {
+            collectNodeLabels(node, parts, depth = 0, maxDepth = 3)
+        }
+        parts.joinToString(" ").trim()
+    }
+
+    private fun collectNodeLabels(
+        node: AccessibilityNodeInfo,
+        out: MutableSet<String>,
+        depth: Int,
+        maxDepth: Int
+    ) {
+        normalizeUiText(node.text?.toString()).takeIf { it.isNotBlank() }?.let { out += it }
+        normalizeUiText(node.contentDescription?.toString()).takeIf { it.isNotBlank() }?.let { out += it }
+        if (depth >= maxDepth) return
+        val count = try {
+            node.childCount
+        } catch (_: Exception) {
+            0
+        }
+        for (i in 0 until count) {
+            val child = try {
+                node.getChild(i)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            try {
+                collectNodeLabels(child, out, depth + 1, maxDepth)
+            } finally {
+                runCatching { child.recycle() }
+            }
+        }
+    }
+
+    /**
      * Проверяет безопасность текущего экрана и извлекает компактную иерархию элементов.
      */
     fun dumpScreenHierarchy(): ScreenInspectionResult {
-        val newNodes = mutableMapOf<Int, AccessibilityNodeInfo>()
-        val newBounds = mutableMapOf<Int, Rect>()
-        val newLabels = mutableMapOf<Int, String>()
-        var committed = false
         return try {
             clearNodeCache()
 
@@ -118,13 +152,12 @@ class RunnerAccessibilityService : AccessibilityService() {
 
             val root = rootInActiveWindow ?: return ScreenInspectionResult.Error("Экран недоступен или заблокирован")
             val pkg = root.packageName?.toString().orEmpty()
-            val windowId = root.windowId
             lastExtractedPackage = pkg
             CrashReportManager.setLastActivePackage(pkg)
 
             // Проверка черного списка безопасности
             if (sensitivePackage != null || isSensitivePackage(pkg)) {
-                runCatching { root.recycle() }
+                root.recycle()
                 return ScreenInspectionResult.SecurityBlocked(
                     "Блокировка безопасности: обнаружено чувствительное приложение " +
                             "(${sensitivePackage ?: pkg}). В целях защиты данных Live-режим остановлен."
@@ -133,11 +166,19 @@ class RunnerAccessibilityService : AccessibilityService() {
 
             // Проверка наличия полей ввода пароля
             if (hasPasswordFields(root)) {
-                runCatching { root.recycle() }
+                root.recycle()
                 return ScreenInspectionResult.SecurityBlocked(
                     "Блокировка безопасности: на экране обнаружено поле ввода пароля. " +
                             "В целях защиты конфиденциальности Live-режим остановлен."
                 )
+            }
+
+            // С этого момента кэш #id привязан к конкретному окну. Перед
+            // кликом проверим, что экран не сменился и кэш не устарел.
+            synchronized(cacheLock) {
+                cachedPackage = pkg
+                cachedWindowId = root.windowId
+                cachedAtMs = SystemClock.uptimeMillis()
             }
 
             val displayMetrics = resources.displayMetrics
@@ -177,7 +218,7 @@ class RunnerAccessibilityService : AccessibilityService() {
                 // Одиночные неинтерактивные символы вроде «•» только
                 // раздувают дерево. Кнопки при этом остаются: у них есть флаг.
                 val isMeaningful = isActionable || text.length >= 2 || desc.length >= 2
-                var addedToCache = false
+                var storedInCache = false
 
                 if (isMeaningful) {
                     val typeLabel = simplifyClassName(node.className?.toString())
@@ -191,13 +232,15 @@ class RunnerAccessibilityService : AccessibilityService() {
                     }
                     if (seenKeys.add(key)) {
                         val elementId = nextId++
-                        newNodes[elementId] = node
-                        newBounds[elementId] = bounds
-                        newLabels[elementId] = listOf(text, desc)
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                            .joinToString(" ")
-                        addedToCache = true
+                        synchronized(cacheLock) {
+                            cachedNodes[elementId] = node
+                            cachedBounds[elementId] = bounds
+                            cachedLabels[elementId] = listOf(text, desc)
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                                .joinToString(" ")
+                        }
+                        storedInCache = true
                         visibleNodes.add(
                             NodeEntry(
                                 id = elementId,
@@ -218,30 +261,14 @@ class RunnerAccessibilityService : AccessibilityService() {
                 for (i in 0 until childCount) {
                     traverse(node.getChild(i))
                 }
-                // Освобождаем каждый узел, который не попал в кэш (включая
-                // дедуплицированные), иначе AccessibilityNodeInfo течёт.
-                if (!addedToCache) {
+                // Все узлы, не попавшие в cachedNodes (неинтерактивные И дубликаты),
+                // освобождаем сразу после обхода детей, чтобы не течь AccessibilityNodeInfo.
+                if (!storedInCache) {
                     runCatching { node.recycle() }
                 }
             }
 
             traverse(root)
-
-            // С этого момента кэш #id привязан к конкретному окну. Перед
-            // кликом проверим, что экран не сменился и кэш не устарел.
-            synchronized(cacheLock) {
-                cachedNodes.values.forEach { runCatching { it.recycle() } }
-                cachedNodes.clear()
-                cachedBounds.clear()
-                cachedLabels.clear()
-                cachedNodes.putAll(newNodes)
-                cachedBounds.putAll(newBounds)
-                cachedLabels.putAll(newLabels)
-                cachedPackage = pkg
-                cachedWindowId = windowId
-                cachedAtMs = SystemClock.uptimeMillis()
-                committed = true
-            }
 
             // Сначала интерактивные элементы: модель чаще ищет кнопку, а не
             // подпись. Текстовые узлы идут следом как контекст, но не больше
@@ -301,9 +328,6 @@ class RunnerAccessibilityService : AccessibilityService() {
                 nodes = visibleNodes
             )
         } catch (t: Throwable) {
-            if (!committed) {
-                newNodes.values.forEach { runCatching { it.recycle() } }
-            }
             ScreenInspectionResult.Error("Ошибка анализа экрана: ${t.localizedMessage ?: t.javaClass.simpleName}")
         }
     }
@@ -400,6 +424,40 @@ class RunnerAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Проверяет, нет ли на текущем экране чувствительного приложения (включая
+     * соседние окна в split-screen) или видимого поля пароля. При срабатывании
+     * останавливает Live-режим и возвращает текст отказа.
+     */
+    fun activeScreenSecurityBlockReason(stopLiveOnBlock: Boolean = true): String? {
+        val sensitiveWindow = sensitiveWindowPackage()
+        if (sensitiveWindow != null) {
+            val reason = "Блокировка безопасности: обнаружено чувствительное приложение " +
+                    "($sensitiveWindow). В целях защиты данных Live-режим остановлен."
+            if (stopLiveOnBlock) LiveAgentManager.stop(reason, isError = true)
+            return reason
+        }
+        val root = rootInActiveWindow ?: return null
+        return try {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (isSensitivePackage(pkg)) {
+                val reason = "Блокировка безопасности: обнаружено чувствительное приложение " +
+                        "($pkg). В целях защиты данных Live-режим остановлен."
+                if (stopLiveOnBlock) LiveAgentManager.stop(reason, isError = true)
+                return reason
+            }
+            if (hasPasswordFields(root)) {
+                val reason = "Блокировка безопасности: на экране обнаружено поле ввода пароля. " +
+                        "В целях защиты конфиденциальности Live-режим остановлен."
+                if (stopLiveOnBlock) LiveAgentManager.stop(reason, isError = true)
+                return reason
+            }
+            null
+        } finally {
+            runCatching { root.recycle() }
+        }
+    }
+
+    /**
      * Пакет относится к чувствительному приложению?
      *
      * Сверяем по сегментам имени пакета: `ru.vtb24.mobilebanking` состоит из
@@ -408,45 +466,8 @@ class RunnerAccessibilityService : AccessibilityService() {
      * всему имени находило «vtb» где угодно; заодно убран allowlist браузеров,
      * который мог скрыть банк, открытый под именем браузера.
      */
-    private fun isSensitivePackage(packageName: String): Boolean {
-        if (packageName.isBlank()) return false
-        val segments = packageName.lowercase().split('.')
-        return SENSITIVE_PACKAGES.any { entry ->
-            segments.any { segment -> segment == entry || segment.startsWith(entry) }
-        }
-    }
-
-    /**
-     * Проверяет, нет ли на экране чувствительного приложения (включая split-screen)
-     * или поля ввода пароля. Вызывается перед любым действием на экране, а не только
-     * в ui_inspect: иначе прямой клик по координатам или ввод текста обходил бы защиту.
-     */
-    fun screenSecurityBlockReason(): String? {
-        val sensitivePackage = sensitiveWindowPackage()
-        val root = rootInActiveWindow
-        val pkg = root?.packageName?.toString().orEmpty().ifBlank { lastEventPackage }
-        if (sensitivePackage != null || isSensitivePackage(pkg)) {
-            runCatching { root?.recycle() }
-            val reason = "Блокировка безопасности: обнаружено чувствительное приложение " +
-                    "(${sensitivePackage ?: pkg}). В целях защиты данных Live-режим остановлен."
-            LiveAgentManager.stop(reason, isError = true)
-            return reason
-        }
-        if (root != null) {
-            val hasPass = try {
-                hasPasswordFields(root)
-            } finally {
-                runCatching { root.recycle() }
-            }
-            if (hasPass) {
-                val reason = "Блокировка безопасности: на экране обнаружено поле ввода пароля. " +
-                        "В целях защиты конфиденциальности Live-режим остановлен."
-                LiveAgentManager.stop(reason, isError = true)
-                return reason
-            }
-        }
-        return null
-    }
+    private fun isSensitivePackage(packageName: String): Boolean =
+        isSensitivePackageName(packageName)
 
     /** Пакет активного окна. */
     fun currentPackageName(): String {
@@ -479,23 +500,23 @@ class RunnerAccessibilityService : AccessibilityService() {
                 "вызови ui_target('$current')."
     }
 
-    private fun isTargetLockExempt(packageName: String): Boolean {
-        val pkg = packageName.lowercase()
-        return pkg == "android" ||
-                TARGET_LOCK_EXEMPT_PREFIXES.any { pkg == it || pkg.startsWith("$it.") } ||
-                pkg.contains("inputmethod") ||
-                pkg.contains("keyboard")
-    }
+    private fun isTargetLockExempt(packageName: String): Boolean =
+        isTargetLockExemptPackage(packageName)
 
     /**
      * Проверяет, что кэш #id построен для текущего окна и не устарел.
      * Иначе старый номер может указывать на другой элемент.
      */
     private fun cacheFreshnessError(): String? {
-        val (snapAtMs, snapPkg, snapWindowId) = synchronized(cacheLock) {
-            Triple(cachedAtMs, cachedPackage, cachedWindowId)
+        val snapshotAtMs: Long
+        val snapshotPkg: String
+        val snapshotWindowId: Int
+        synchronized(cacheLock) {
+            snapshotAtMs = cachedAtMs
+            snapshotPkg = cachedPackage
+            snapshotWindowId = cachedWindowId
         }
-        if (snapAtMs == 0L) {
+        if (snapshotAtMs == 0L) {
             return "Сначала вызови ui_inspect: список элементов ещё не построен."
         }
         val root = rootInActiveWindow ?: return "Экран недоступен. Повтори ui_inspect."
@@ -503,9 +524,9 @@ class RunnerAccessibilityService : AccessibilityService() {
             val pkg = root.packageName?.toString().orEmpty()
             val windowId = root.windowId
             when {
-                pkg != snapPkg || windowId != snapWindowId ->
+                pkg != snapshotPkg || windowId != snapshotWindowId ->
                     "Экран изменился после ui_inspect. Вызови ui_inspect заново: старые #id могли устареть."
-                SystemClock.uptimeMillis() - snapAtMs > CACHE_TTL_MS ->
+                SystemClock.uptimeMillis() - snapshotAtMs > CACHE_TTL_MS ->
                     "Список элементов устарел. Вызови ui_inspect заново."
                 else -> null
             }
@@ -518,15 +539,10 @@ class RunnerAccessibilityService : AccessibilityService() {
     fun screenContainsText(query: String): Boolean {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return false
-        if (sensitiveWindowPackage() != null) return false
+        if (activeScreenSecurityBlockReason(stopLiveOnBlock = true) != null) return false
         val root = rootInActiveWindow ?: return false
         return try {
-            val pkg = root.packageName?.toString().orEmpty()
-            if (isSensitivePackage(pkg) || hasPasswordFields(root)) {
-                false
-            } else {
-                nodeContainsText(root, needle)
-            }
+            nodeContainsText(root, needle)
         } finally {
             runCatching { root.recycle() }
         }
@@ -553,45 +569,44 @@ class RunnerAccessibilityService : AccessibilityService() {
      * Выполняет клик по элементу с заданным ID.
      */
     suspend fun clickElement(elementId: Int): ActionResult {
-        screenSecurityBlockReason()?.let { return ActionResult.Error(it) }
+        activeScreenSecurityBlockReason()?.let { return ActionResult.Error(it) }
         cacheFreshnessError()?.let { return ActionResult.Error(it) }
         targetMismatchReason()?.let { return ActionResult.Error(it) }
 
-        val (bounds, node) = synchronized(cacheLock) {
-            val b = cachedBounds[elementId]?.let { Rect(it) }
-            val n = cachedNodes[elementId]?.let { runCatching { AccessibilityNodeInfo.obtain(it) }.getOrNull() }
-            b to n
-        }
-
-        if (bounds == null && node == null) {
-            return ActionResult.Error("Элемент с ID #$elementId не найден на экране. Вызовите ui_inspect для обновления дерева.")
-        }
-
-        return try {
-            val targetBounds = bounds ?: Rect().also { node?.getBoundsInScreen(it) }
-            val cx = targetBounds.centerX().toFloat()
-            val cy = targetBounds.centerY().toFloat()
-
-            // Визуализируем тач и подсветку элемента
-            TouchVisualizerOverlay.showTouchRipple(cx, cy, targetBounds)
-
-            // Сначала ACTION_CLICK: он не зависит от того, перекрыт ли центр
-            // элемента другим view. Жест оставляем как резерв.
-            if (node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
-                return ActionResult.Success("Клик по элементу #$elementId выполнен через Accessibility ACTION_CLICK")
-            }
-            if (clickClickableParent(node)) {
-                return ActionResult.Success("Клик по элементу #$elementId выполнен через родительский кликабельный элемент")
-            }
-
-            val gestureSuccess = tapAtCoordinates(cx, cy)
-            if (gestureSuccess) {
-                ActionResult.Success("Успешный клик по элементу #$elementId в точке ($cx, $cy)")
+        val (targetBounds, immediateResult) = synchronized(cacheLock) {
+            val bounds = cachedBounds[elementId]
+            val node = cachedNodes[elementId]
+            if (bounds == null && node == null) {
+                null to ActionResult.Error("Элемент с ID #$elementId не найден на экране. Вызовите ui_inspect для обновления дерева.")
             } else {
-                ActionResult.Error("Не удалось выполнить клик по элементу #$elementId")
+                val rect = bounds?.let { Rect(it) } ?: Rect().also { node?.getBoundsInScreen(it) }
+                val cx = rect.centerX().toFloat()
+                val cy = rect.centerY().toFloat()
+                TouchVisualizerOverlay.showTouchRipple(cx, cy, rect)
+
+                // Сначала ACTION_CLICK: он не зависит от того, перекрыт ли центр
+                // элемента другим view. Жест оставляем как резерв.
+                val result = when {
+                    node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true ->
+                        ActionResult.Success("Клик по элементу #$elementId выполнен через Accessibility ACTION_CLICK")
+                    clickClickableParent(node) ->
+                        ActionResult.Success("Клик по элементу #$elementId выполнен через родительский кликабельный элемент")
+                    else -> null
+                }
+                rect to result
             }
-        } finally {
-            runCatching { node?.recycle() }
+        }
+        if (immediateResult != null) return immediateResult
+        val rect = targetBounds
+            ?: return ActionResult.Error("Элемент с ID #$elementId не найден на экране. Вызовите ui_inspect для обновления дерева.")
+
+        val cx = rect.centerX().toFloat()
+        val cy = rect.centerY().toFloat()
+        val gestureSuccess = tapAtCoordinates(cx, cy)
+        return if (gestureSuccess) {
+            ActionResult.Success("Успешный клик по элементу #$elementId в точке ($cx, $cy)")
+        } else {
+            ActionResult.Error("Не удалось выполнить клик по элементу #$elementId")
         }
     }
 
@@ -618,7 +633,7 @@ class RunnerAccessibilityService : AccessibilityService() {
      * Выполняет клик по прямым координатам на экране.
      */
     suspend fun clickCoordinates(x: Float, y: Float): ActionResult {
-        screenSecurityBlockReason()?.let { return ActionResult.Error(it) }
+        activeScreenSecurityBlockReason()?.let { return ActionResult.Error(it) }
         targetMismatchReason()?.let { return ActionResult.Error(it) }
         TouchVisualizerOverlay.showTouchRipple(x, y, null)
         val success = tapAtCoordinates(x, y)
@@ -634,39 +649,41 @@ class RunnerAccessibilityService : AccessibilityService() {
      * и перетаскивания, где обычный тап бесполезен.
      */
     suspend fun longClickElement(elementId: Int): ActionResult {
-        screenSecurityBlockReason()?.let { return ActionResult.Error(it) }
+        activeScreenSecurityBlockReason()?.let { return ActionResult.Error(it) }
         cacheFreshnessError()?.let { return ActionResult.Error(it) }
         targetMismatchReason()?.let { return ActionResult.Error(it) }
 
-        val (bounds, node) = synchronized(cacheLock) {
-            val b = cachedBounds[elementId]?.let { Rect(it) }
-            val n = cachedNodes[elementId]?.let { runCatching { AccessibilityNodeInfo.obtain(it) }.getOrNull() }
-            b to n
-        }
-        if (bounds == null && node == null) {
-            return ActionResult.Error("Элемент с ID #$elementId не найден. Вызови ui_inspect.")
-        }
-
-        return try {
-            val targetBounds = bounds ?: Rect().also { node?.getBoundsInScreen(it) }
-            val cx = targetBounds.centerX().toFloat()
-            val cy = targetBounds.centerY().toFloat()
-            TouchVisualizerOverlay.showTouchRipple(cx, cy, targetBounds)
-
-            if (node?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true) {
-                return ActionResult.Success("Долгое нажатие на элемент #$elementId выполнено через Accessibility")
-            }
-            if (longClickClickableParent(node)) {
-                return ActionResult.Success("Долгое нажатие на элемент #$elementId выполнено через родителя")
-            }
-
-            if (longPressAtCoordinates(cx, cy)) {
-                ActionResult.Success("Долгое нажатие на элемент #$elementId выполнено в точке ($cx, $cy)")
+        val (targetBounds, immediateResult) = synchronized(cacheLock) {
+            val bounds = cachedBounds[elementId]
+            val node = cachedNodes[elementId]
+            if (bounds == null && node == null) {
+                null to ActionResult.Error("Элемент с ID #$elementId не найден. Вызови ui_inspect.")
             } else {
-                ActionResult.Error("Не удалось выполнить долгое нажатие на #$elementId")
+                val rect = bounds?.let { Rect(it) } ?: Rect().also { node?.getBoundsInScreen(it) }
+                val cx = rect.centerX().toFloat()
+                val cy = rect.centerY().toFloat()
+                TouchVisualizerOverlay.showTouchRipple(cx, cy, rect)
+
+                val result = when {
+                    node?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true ->
+                        ActionResult.Success("Долгое нажатие на элемент #$elementId выполнено через Accessibility")
+                    longClickClickableParent(node) ->
+                        ActionResult.Success("Долгое нажатие на элемент #$elementId выполнено через родителя")
+                    else -> null
+                }
+                rect to result
             }
-        } finally {
-            runCatching { node?.recycle() }
+        }
+        if (immediateResult != null) return immediateResult
+        val rect = targetBounds
+            ?: return ActionResult.Error("Элемент с ID #$elementId не найден. Вызови ui_inspect.")
+
+        val cx = rect.centerX().toFloat()
+        val cy = rect.centerY().toFloat()
+        return if (longPressAtCoordinates(cx, cy)) {
+            ActionResult.Success("Долгое нажатие на элемент #$elementId выполнено в точке ($cx, $cy)")
+        } else {
+            ActionResult.Error("Не удалось выполнить долгое нажатие на #$elementId")
         }
     }
 
@@ -690,7 +707,7 @@ class RunnerAccessibilityService : AccessibilityService() {
     }
 
     suspend fun longClickCoordinates(x: Float, y: Float): ActionResult {
-        screenSecurityBlockReason()?.let { return ActionResult.Error(it) }
+        activeScreenSecurityBlockReason()?.let { return ActionResult.Error(it) }
         targetMismatchReason()?.let { return ActionResult.Error(it) }
         TouchVisualizerOverlay.showTouchRipple(x, y, null)
         return if (longPressAtCoordinates(x, y)) {
@@ -709,32 +726,35 @@ class RunnerAccessibilityService : AccessibilityService() {
         clearFirst: Boolean = false,
         submit: Boolean = false
     ): ActionResult {
-        screenSecurityBlockReason()?.let { return ActionResult.Error(it) }
+        activeScreenSecurityBlockReason()?.let { return ActionResult.Error(it) }
         targetMismatchReason()?.let { return ActionResult.Error(it) }
         if (elementId != null) {
             cacheFreshnessError()?.let { return ActionResult.Error(it) }
         }
 
-        val rawNode = if (elementId != null) {
-            synchronized(cacheLock) {
-                cachedNodes[elementId]?.let { runCatching { AccessibilityNodeInfo.obtain(it) }.getOrNull() }
+        return synchronized(cacheLock) {
+            val cachedRef = if (elementId != null) cachedNodes[elementId] else null
+            val rootNode = if (elementId == null) rootInActiveWindow else null
+            val rawNode = if (elementId != null) {
+                cachedRef
+            } else {
+                findFocusedEditText(rootNode)
             }
-        } else {
-            val root = rootInActiveWindow
-            val found = findFocusedEditText(root)
-            if (root != null && found !== root) runCatching { root.recycle() }
-            found
-        }
-        if (rawNode == null) {
-            return ActionResult.Error("Поле ввода не найдено. Укажи element_id или сфокусируй поле.")
-        }
+            if (rootNode != null && rootNode !== rawNode) {
+                runCatching { rootNode.recycle() }
+            }
+            if (rawNode == null) {
+                return@synchronized ActionResult.Error("Поле ввода не найдено. Укажи element_id или сфокусируй поле.")
+            }
 
-        return try {
             // Иногда текст лежит не на самом EditText, а на контейнере или
             // вложенном узле. Ищем редактируемый узел вниз и вверх по дереву.
             val node = findEditableNode(rawNode)
-                ?: return ActionResult.Error("Указанный элемент не является полем ввода.")
             try {
+                if (node == null) {
+                    return@synchronized ActionResult.Error("Указанный элемент не является полем ввода.")
+                }
+
                 val bounds = Rect().also { node.getBoundsInScreen(it) }
                 TouchVisualizerOverlay.highlightTarget(bounds)
 
@@ -752,13 +772,13 @@ class RunnerAccessibilityService : AccessibilityService() {
                 }
                 val success = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, textBundle)
                 if (!success) {
-                    return ActionResult.Error("Не удалось установить текст в поле через Accessibility")
+                    return@synchronized ActionResult.Error("Не удалось установить текст в поле через Accessibility")
                 }
 
                 runCatching { node.refresh() }
                 val applied = node.text?.toString().orEmpty()
                 if (applied.isNotEmpty() && applied != text && !applied.contains(text)) {
-                    return ActionResult.Error(
+                    return@synchronized ActionResult.Error(
                         "Текст отправлен, но поле показывает другое значение " +
                                 "('${applied.take(60)}'). Проверь, то ли это поле."
                     )
@@ -769,40 +789,35 @@ class RunnerAccessibilityService : AccessibilityService() {
                         val pressed = node.performAction(
                             AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
                         )
-                        return if (pressed) {
+                        return@synchronized if (pressed) {
                             ActionResult.Success("Текст \"$text\" введён, Enter/Search отправлен")
                         } else {
                             ActionResult.Success("Текст \"$text\" введён. Enter отправить не удалось, нажми кнопку поиска вручную")
                         }
                     }
-                    return ActionResult.Success("Текст \"$text\" введён. Enter не отправлен: нужен Android 11+")
+                    return@synchronized ActionResult.Success("Текст \"$text\" введён. Enter не отправлен: нужен Android 11+")
                 }
 
                 ActionResult.Success("Текст \"$text\" успешно введен в поле")
             } finally {
-                if (node !== rawNode) runCatching { node.recycle() }
+                if (node != null && node !== rawNode && node !== cachedRef) {
+                    runCatching { node.recycle() }
+                }
+                if (rawNode !== cachedRef) {
+                    runCatching { rawNode.recycle() }
+                }
             }
-        } finally {
-            runCatching { rawNode.recycle() }
         }
     }
 
     /**
-     * Ищет редактируемый узел: сам элемент, его потомка или родителя.
+     * Ищет редактируемый узел: сам элемент, его потомка (строго вниз) или родителя (строго вверх).
      */
     private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null
         if (node.isEditable) return node
 
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findEditableNode(child)
-            if (found != null) {
-                if (found !== child) runCatching { child.recycle() }
-                return found
-            }
-            runCatching { child.recycle() }
-        }
+        findEditableDescendant(node)?.let { return it }
 
         var parent = node.parent
         var depth = 0
@@ -814,6 +829,17 @@ class RunnerAccessibilityService : AccessibilityService() {
             depth++
         }
         runCatching { parent?.recycle() }
+        return null
+    }
+
+    private fun findEditableDescendant(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (child.isEditable) return child
+            val found = findEditableDescendant(child)
+            runCatching { child.recycle() }
+            if (found != null) return found
+        }
         return null
     }
 
@@ -841,7 +867,7 @@ class RunnerAccessibilityService : AccessibilityService() {
      * иначе жест внутри его bounds или по центру экрана.
      */
     suspend fun scrollScreen(direction: String, elementId: Int? = null): ActionResult {
-        screenSecurityBlockReason()?.let { return ActionResult.Error(it) }
+        activeScreenSecurityBlockReason()?.let { return ActionResult.Error(it) }
         targetMismatchReason()?.let { return ActionResult.Error(it) }
         if (elementId != null) {
             cacheFreshnessError()?.let { return ActionResult.Error(it) }
@@ -854,44 +880,47 @@ class RunnerAccessibilityService : AccessibilityService() {
             return ActionResult.Error("Неизвестное направление скролла: $direction")
         }
 
-        val scrollNode = if (elementId != null) {
-            val cachedCopy = synchronized(cacheLock) {
-                cachedNodes[elementId]?.let { runCatching { AccessibilityNodeInfo.obtain(it) }.getOrNull() }
+        val (boundsSnapshot, scrolledViaA11y) = synchronized(cacheLock) {
+            val cachedRef = if (elementId != null) cachedNodes[elementId] else null
+            val rectSnapshot = if (elementId != null) cachedBounds[elementId]?.let { Rect(it) } else null
+            val rootNode = if (elementId == null) rootInActiveWindow else null
+            val scrollNode = if (elementId != null) {
+                findScrollableNode(cachedRef)
+            } else {
+                findFirstScrollable(rootNode)
             }
-            val found = findScrollableNode(cachedCopy)
-            if (cachedCopy != null && found !== cachedCopy) runCatching { cachedCopy.recycle() }
-            found
-        } else {
-            val root = rootInActiveWindow
-            val found = findFirstScrollable(root)
-            if (root != null && found !== root) runCatching { root.recycle() }
-            found
-        }
-        if (scrollNode != null) {
-            try {
-                if (isVertical) {
-                    val action = if (dir == "down" || dir == "вниз") {
-                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            if (rootNode != null && rootNode !== scrollNode) {
+                runCatching { rootNode.recycle() }
+            }
+            val scrolled = if (scrollNode != null) {
+                val owned = scrollNode !== cachedRef
+                try {
+                    if (isVertical) {
+                        val action = if (dir == "down" || dir == "вниз") {
+                            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                        } else {
+                            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                        }
+                        scrollNode.performAction(action)
                     } else {
-                        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                        false
                     }
-                    if (scrollNode.performAction(action)) {
-                        return ActionResult.Success("Скролл $direction выполнен через Accessibility")
-                    }
+                } finally {
+                    if (owned) runCatching { scrollNode.recycle() }
                 }
-            } finally {
-                runCatching { scrollNode.recycle() }
+            } else {
+                false
             }
+            rectSnapshot to scrolled
+        }
+        if (scrolledViaA11y) {
+            return ActionResult.Success("Скролл $direction выполнен через Accessibility")
         }
 
         val displayMetrics = resources.displayMetrics
         val width = displayMetrics.widthPixels.toFloat()
         val height = displayMetrics.heightPixels.toFloat()
-        val bounds = if (elementId != null) {
-            synchronized(cacheLock) { cachedBounds[elementId]?.let { Rect(it) } }
-        } else {
-            null
-        }
+        val bounds = boundsSnapshot
 
         val startX: Float
         val startY: Float
@@ -968,15 +997,7 @@ class RunnerAccessibilityService : AccessibilityService() {
         if (node == null) return null
         if (node.isScrollable) return node
 
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findScrollableNode(child)
-            if (found != null) {
-                if (found !== child) runCatching { child.recycle() }
-                return found
-            }
-            runCatching { child.recycle() }
-        }
+        findScrollableDescendant(node)?.let { return it }
 
         var parent = node.parent
         var depth = 0
@@ -988,6 +1009,17 @@ class RunnerAccessibilityService : AccessibilityService() {
             depth++
         }
         runCatching { parent?.recycle() }
+        return null
+    }
+
+    private fun findScrollableDescendant(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (child.isScrollable) return child
+            val found = findScrollableDescendant(child)
+            runCatching { child.recycle() }
+            if (found != null) return found
+        }
         return null
     }
 
@@ -1026,10 +1058,19 @@ class RunnerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun screenDimensions(): Pair<Float, Float> {
+        val dm = resources.displayMetrics
+        return (dm.widthPixels - 1).coerceAtLeast(1).toFloat() to
+                (dm.heightPixels - 1).coerceAtLeast(1).toFloat()
+    }
+
     private suspend fun tapAtCoordinates(x: Float, y: Float): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val (maxX, maxY) = screenDimensions()
+        val safeX = clampGestureCoordinate(x, maxX)
+        val safeY = clampGestureCoordinate(y, maxY)
         val path = Path().apply {
-            moveTo(x, y)
+            moveTo(safeX, safeY)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, 60)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -1039,8 +1080,11 @@ class RunnerAccessibilityService : AccessibilityService() {
     /** Долгое нажатие: тот же жест, но с удержанием 600 мс. */
     private suspend fun longPressAtCoordinates(x: Float, y: Float): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val (maxX, maxY) = screenDimensions()
+        val safeX = clampGestureCoordinate(x, maxX)
+        val safeY = clampGestureCoordinate(y, maxY)
         val path = Path().apply {
-            moveTo(x, y)
+            moveTo(safeX, safeY)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, 600)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -1055,11 +1099,12 @@ class RunnerAccessibilityService : AccessibilityService() {
         durationMs: Long
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val (maxX, maxY) = screenDimensions()
         val path = Path().apply {
-            moveTo(startX, startY)
-            lineTo(endX, endY)
+            moveTo(clampGestureCoordinate(startX, maxX), clampGestureCoordinate(startY, maxY))
+            lineTo(clampGestureCoordinate(endX, maxX), clampGestureCoordinate(endY, maxY))
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceAtLeast(1L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGestureSafely(gesture)
     }
@@ -1119,17 +1164,58 @@ class RunnerAccessibilityService : AccessibilityService() {
         private val UI_WHITESPACE = Regex("\\s+")
 
         /**
-         * Окна, которые не считаются «чужим приложением»: системная шторка,
-         * выбор приложения и клавиатура. PermissionController и GMS (Google Pay,
-         * настройки аккаунта) намеренно НЕ исключаются.
+         * Окна, которые не считаются «чужим приложением»: системные диалоги,
+         * клавиатура, permission-контроллер. Их можно нажимать без ui_target.
          */
+        // `"android"` проверяется только точным совпадением выше, а
+        // `com.google.android.gms` убран: под ним работают экраны Google Pay и аккаунтов.
+        private val TARGET_LOCK_EXEMPT_EXACT = setOf(
+            "android"
+        )
+
         private val TARGET_LOCK_EXEMPT_PREFIXES = listOf(
             "com.android.systemui",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
             "com.android.intentresolver",
             "com.google.android.intentresolver",
             "com.android.inputmethod",
             "com.google.android.inputmethod"
         )
+
+        internal fun isTargetLockExemptPackage(packageName: String): Boolean {
+            val pkg = packageName.trim().lowercase()
+            if (pkg.isEmpty()) return false
+            if (isSensitivePackageName(pkg)) return false
+            if (pkg in TARGET_LOCK_EXEMPT_EXACT) return true
+            if (TARGET_LOCK_EXEMPT_PREFIXES.any { prefix ->
+                    pkg == prefix || pkg.startsWith("$prefix.")
+                }
+            ) {
+                return true
+            }
+            val segments = pkg.split('.')
+            return segments.any { it.contains("inputmethod") || it.contains("keyboard") }
+        }
+
+        fun isSensitivePackageName(packageName: String): Boolean {
+            if (packageName.isBlank()) return false
+            val segments = packageName.lowercase().split('.')
+            return SENSITIVE_PACKAGES.any { entry ->
+                segments.any { segment -> segment == entry || segment.startsWith(entry) }
+            }
+        }
+
+        /**
+         * Ограничивает координату жеста допустимым диапазоном экрана:
+         * `GestureDescription.StrokeDescription` бросает IllegalArgumentException
+         * на отрицательных или не-конечных (NaN/Infinity) координатах.
+         */
+        internal fun clampGestureCoordinate(value: Float, maxExtent: Float): Float {
+            if (!value.isFinite()) return 0f
+            val upper = maxExtent.coerceAtLeast(1f)
+            return value.coerceIn(0f, upper)
+        }
 
         fun isEnabled(context: Context): Boolean {
             if (instance != null) return true

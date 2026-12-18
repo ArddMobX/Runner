@@ -1,16 +1,15 @@
 package com.runner.app.data
 
-import android.database.sqlite.SQLiteBlobTooBigException
 import com.runner.app.data.db.ChatDao
 import com.runner.app.data.db.CustomCommandEntity
 import com.runner.app.data.db.MessageEntity
 import com.runner.app.data.db.MessageMatch
 import com.runner.app.data.db.SessionEntity
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
-import java.util.Locale
 import java.util.UUID
 
 /**
@@ -18,70 +17,16 @@ import java.util.UUID
  */
 class ChatRepository(private val dao: ChatDao) {
 
-    fun observeSessions(query: String = ""): Flow<List<SessionEntity>> {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return dao.observeSessions()
-        if (trimmed.all { it.code < 128 }) {
-            return dao.searchSessionsFullText(escapeLike(trimmed))
-        }
-        // Для кириллицы и прочего не-ASCII SQLite LIKE регистрозависим:
-        // фильтруем лёгкий список сессий и совпадения сообщений в Kotlin с ignoreCase = true.
-        return dao.observeSessions().map { allSessions ->
-            val matchedSessionIds = findMessageMatches(trimmed)
-                .mapTo(HashSet()) { it.sessionId }
-            allSessions.filter { session ->
-                session.title.contains(trimmed, ignoreCase = true) ||
-                        session.id in matchedSessionIds
-            }
-        }
-    }
+    fun observeSessions(query: String = ""): Flow<List<SessionEntity>> =
+        if (query.isBlank()) dao.observeSessions() else dao.searchSessionsFullText(escapeLike(query.trim()))
 
     /** Совпадения внутри сообщений — для сниппетов в списке чатов. */
-    suspend fun findMessageMatches(query: String): List<MessageMatch> {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return emptyList()
-        if (trimmed.all { it.code < 128 }) {
-            return dao.findMessageMatches(escapeLike(trimmed))
-        }
-        val lower = trimmed.lowercase(Locale.getDefault())
-        val upper = trimmed.uppercase(Locale.getDefault())
-        val title = lower.replaceFirstChar { ch ->
-            if (ch.isLowerCase()) ch.titlecase(Locale.getDefault()) else ch.toString()
-        }
-        val sqlMatches = dao.findMessageMatchesCaseVariants(
-            qLower = escapeLike(lower),
-            qTitle = escapeLike(title),
-            qUpper = escapeLike(upper)
-        )
-        val recentMatches = dao.loadRecentMessagesForSearch()
-            .filter { it.content.contains(trimmed, ignoreCase = true) }
-        val seen = LinkedHashMap<Pair<String, Long>, MessageMatch>()
-        for (match in recentMatches + sqlMatches) {
-            seen.putIfAbsent(match.sessionId to match.createdAt, match)
-            if (seen.size >= 400) break
-        }
-        return seen.values.sortedByDescending { it.createdAt }
-    }
-
-    /** Все локальные пути изображений, используемых в сохранённых чатах. */
-    suspend fun loadAllReferencedImagePaths(): Set<String> =
-        runCatching { dao.loadAllReferencedImageUris() }
-            .getOrDefault(emptyList())
-            .asSequence()
-            .flatMap { raw -> raw.split(',').asSequence() }
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
+    suspend fun findMessageMatches(query: String): List<MessageMatch> =
+        if (query.isBlank()) emptyList() else dao.findMessageMatches(escapeLike(query.trim()))
 
     suspend fun loadMessages(sessionId: String): List<MessageEntity> = dao.loadMessages(sessionId)
 
-    suspend fun getSession(sessionId: String): SessionEntity? = try {
-        dao.getSession(sessionId)
-    } catch (_: SQLiteBlobTooBigException) {
-        // Если у старой сессии contextJson превысил лимит CursorWindow (~2 МБ),
-        // открываем метаданные с пустым контекстом, чтобы чат не ронял приложение.
-        dao.getSessionMetadata(sessionId)?.copy(contextJson = "")
-    }
+    suspend fun getSession(sessionId: String): SessionEntity? = dao.getSession(sessionId)
 
     suspend fun updateContext(sessionId: String, contextJson: String) {
         dao.updateContext(sessionId, contextJson)
@@ -102,7 +47,7 @@ class ChatRepository(private val dao: ChatDao) {
     }
 
     suspend fun saveMessage(message: MessageEntity) {
-        dao.insertMessageAndTouchSession(message, System.currentTimeMillis())
+        dao.saveMessageAndTouch(message, System.currentTimeMillis())
     }
 
     suspend fun renameSession(sessionId: String, title: String) {
@@ -122,29 +67,39 @@ class ChatRepository(private val dao: ChatDao) {
     }
 
     suspend fun deleteSession(sessionId: String) {
-        // Вместе с чатом убираем его картинки и файлы из кэша: иначе они остаются
-        // навсегда, хотя в истории на них уже никто не ссылается. Удаляем
-        // только файлы из собственных каталогов chat_images / chat_files.
-        // Читаем только лёгкие колонки и оборачиваем в runCatching, чтобы даже
-        // переполненную CursorWindow-строку всё равно можно было удалить.
-        runCatching { dao.loadMessageMediaPaths(sessionId) }
-            .getOrDefault(emptyList())
-            .forEach { media ->
-                media.imageUris
-                    ?.split(',')
-                    ?.map { it.trim() }
-                    ?.filter { it.contains("/chat_images/") }
-                    ?.forEach { path -> runCatching { File(path).delete() } }
-                attachmentPaths(media.attachmentsJson)
-                    .filter { it.contains("/chat_files/") }
-                    .forEach { path -> runCatching { File(path).delete() } }
-            }
-        dao.deleteSessionCascade(sessionId)
+        // Сначала атомарно удаляем сессию и сообщения в БД, потом чистим файлы кэша:
+        // если транзакция не прошла, живые файлы не пострадают.
+        val removed = dao.deleteSessionReturningMessages(sessionId)
+        if (removed.isNotEmpty()) {
+            cleanupMessageFiles(removed)
+        }
     }
 
-    /** Убирает всё, что появилось в сессии после указанного момента. */
+    /** Убирает всё, что появилось в сессии после указанного момента, и чистит кэш удалённых вложений. */
     suspend fun deleteMessagesAfter(sessionId: String, timestamp: Long) {
-        dao.deleteMessagesAfter(sessionId, timestamp)
+        val removed = dao.deleteMessagesAfterReturning(sessionId, timestamp)
+        if (removed.isNotEmpty()) {
+            cleanupMessageFiles(removed)
+        }
+    }
+
+    /**
+     * Все пути в `chat_images` и `chat_files`, на которые ссылается хотя бы одно
+     * сохранённое сообщение в БД. Используется при автоочистке кэша.
+     */
+    suspend fun loadReferencedCachePaths(): Set<String> {
+        val paths = LinkedHashSet<String>()
+        dao.loadAllImageUris().forEach { raw ->
+            decodeImageUris(raw)
+                .filter { it.contains("/chat_images/") }
+                .forEach { paths.add(it) }
+        }
+        dao.loadAllAttachmentsJson().forEach { raw ->
+            parseAttachmentPaths(raw)
+                .filter { it.contains("/chat_files/") }
+                .forEach { paths.add(it) }
+        }
+        return paths
     }
 
     // --- Свои команды ---
@@ -171,18 +126,17 @@ class ChatRepository(private val dao: ChatDao) {
      *
      * Картинки из chat_images и вложения из chat_files копируются на диск:
      * иначе удаление одной ветки снесло бы файлы, на которые ссылается вторая.
+     * Запись в БД выполняется одной транзакцией; при ошибке или отмене корутины
+     * уже скопированные файлы гарантированно удаляются под [NonCancellable].
      */
     suspend fun forkSession(
         sessionId: String,
         upToTimestamp: Long? = null,
         customContextJson: String? = null
     ): SessionEntity? {
-        val original = getSession(sessionId) ?: return null
-        val allMessages = dao.loadMessages(sessionId)
-        val originalMessages = if (upToTimestamp != null) {
-            allMessages.filter { it.createdAt <= upToTimestamp }
-        } else {
-            allMessages
+        val original = dao.getSession(sessionId) ?: return null
+        val originalMessages = dao.loadMessages(sessionId).let { all ->
+            if (upToTimestamp != null) all.filter { it.createdAt <= upToTimestamp } else all
         }
         val now = System.currentTimeMillis()
         val prefix = "Ветка: "
@@ -200,70 +154,82 @@ class ChatRepository(private val dao: ChatDao) {
             lastModel = original.lastModel,
             compactSummary = original.compactSummary
         )
-        val createdFiles = mutableListOf<File>()
-        val forkedMessages = try {
-            originalMessages.map { message ->
+        val copiedFiles = mutableListOf<File>()
+        try {
+            val forkedMessages = originalMessages.map { message ->
                 message.copy(
                     id = UUID.randomUUID().toString(),
                     sessionId = forked.id,
-                    imageUris = forkImageUris(message.imageUris, createdFiles),
-                    attachmentsJson = forkAttachmentsJson(message.attachmentsJson, createdFiles)
+                    imageUris = forkImageUris(message.imageUris, copiedFiles),
+                    attachmentsJson = forkAttachmentsJson(message.attachmentsJson, copiedFiles)
                 )
             }
-        } catch (e: Exception) {
-            createdFiles.forEach { file -> runCatching { file.delete() } }
-            throw e
-        }
-        try {
-            dao.insertForkedSession(forked, forkedMessages)
-        } catch (e: Exception) {
-            // Транзакция Room откатится сама; убираем только скопированные файлы на диске.
-            createdFiles.forEach { file -> runCatching { file.delete() } }
+            dao.insertSessionWithMessages(forked, forkedMessages)
+        } catch (e: Throwable) {
+            withContext(NonCancellable) {
+                copiedFiles.forEach { file -> runCatching { file.delete() } }
+            }
             throw e
         }
         return forked
     }
 
-    private fun forkImageUris(raw: String?, createdFiles: MutableList<File>): String? {
-        if (raw.isNullOrBlank()) return null
-        val paths = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-        if (paths.isEmpty()) return null
-        return paths.map { path ->
-            val copied = forkFile(path, "/chat_images/")
-            if (copied != null) {
-                createdFiles += File(copied)
-                copied
-            } else {
-                path
+    private suspend fun cleanupMessageFiles(messages: List<MessageEntity>) {
+        withContext(NonCancellable) {
+            val candidatePaths = LinkedHashSet<String>()
+            messages.forEach { message ->
+                decodeImageUris(message.imageUris)
+                    .filter { it.contains("/chat_images/") }
+                    .forEach { candidatePaths.add(it) }
+                parseAttachmentPaths(message.attachmentsJson)
+                    .filter { it.contains("/chat_files/") }
+                    .forEach { candidatePaths.add(it) }
             }
-        }.joinToString(",")
+            if (candidatePaths.isEmpty()) return@withContext
+            val stillReferenced = runCatching { loadReferencedCachePaths() }.getOrNull() ?: return@withContext
+            val referencedCanonical = stillReferenced.mapTo(HashSet(stillReferenced.size)) { canonicalOrSelf(it) }
+            candidatePaths.forEach { path ->
+                if (path !in stillReferenced && canonicalOrSelf(path) !in referencedCanonical) {
+                    runCatching { File(path).delete() }
+                }
+            }
+        }
+    }
+
+    private fun forkImageUris(raw: String?, copiedFiles: MutableList<File>): String? {
+        val paths = decodeImageUris(raw)
+        if (paths.isEmpty()) return null
+        val forked = paths.map { path -> forkFile(path, "/chat_images/", copiedFiles) ?: path }
+        return encodeImageUris(forked)
     }
 
     /**
-     * Вложения лежат JSON-массивом. Парсим именно через JSONArray, а не сырым regex:
-     * Android org.json экранирует `/` как `\/`, и regex не находил `/chat_files/`.
+     * Вложения лежат JSON-массивом. Разбираем через [JSONArray] (а не regex),
+     * чтобы корректно декодировать экранированные `\/` из Android org.json и
+     * безопасно сериализовать обновлённые пути обратно в JSON.
      */
-    private fun forkAttachmentsJson(raw: String?, createdFiles: MutableList<File>): String? {
+    private fun forkAttachmentsJson(raw: String?, copiedFiles: MutableList<File>): String? {
         if (raw.isNullOrBlank()) return null
         return try {
             val array = JSONArray(raw)
-            var modified = false
+            var changed = false
             for (index in 0 until array.length()) {
                 val item = array.optJSONObject(index) ?: continue
-                val path = item.optString("path").trim()
+                val path = (item.opt("path") as? String)?.trim().orEmpty()
                 if (path.isEmpty()) continue
-                val copied = forkFile(path, "/chat_files/") ?: continue
-                createdFiles += File(copied)
-                item.put("path", copied)
-                modified = true
+                val copied = forkFile(path, "/chat_files/", copiedFiles)
+                if (copied != null) {
+                    item.put("path", copied)
+                    changed = true
+                }
             }
-            if (modified) array.toString() else raw
+            if (changed) array.toString() else raw
         } catch (_: Exception) {
             raw
         }
     }
 
-    private fun forkFile(path: String, marker: String): String? {
+    private fun forkFile(path: String, marker: String, copiedFiles: MutableList<File>): String? {
         if (!path.contains(marker)) return null
         val source = File(path)
         if (!source.isFile) return null
@@ -277,32 +243,166 @@ class ChatRepository(private val dao: ChatDao) {
                 parent,
                 "${source.nameWithoutExtension}_fork_${UUID.randomUUID().toString().take(8)}$extension"
             )
-            source.copyTo(copy, overwrite = false)
+            try {
+                source.copyTo(copy, overwrite = false)
+            } catch (e: Exception) {
+                runCatching { copy.delete() }
+                throw e
+            }
+            copiedFiles.add(copy)
             copy.absolutePath
         } catch (_: Exception) {
             null
         }
     }
 
+    private fun canonicalOrSelf(path: String): String =
+        runCatching { File(path).canonicalPath }.getOrDefault(path)
+
     companion object {
         const val NEW_CHAT_TITLE = "Новый чат"
         const val MAX_TITLE_LENGTH = 60
 
         /**
-         * Извлекает пути вложений из JSON-массива через org.json, корректно
-         * разэкранируя `\/` (Android JSONObject.toString() всегда экранирует слэши).
+         * Извлекает пути из JSON-массива вложений.
+         * Использует [JSONArray], чтобы корректно снимать экранирование `\/` и `\"`.
          */
-        internal fun attachmentPaths(raw: String?): List<String> {
+        fun parseAttachmentPaths(raw: String?): List<String> {
             if (raw.isNullOrBlank()) return emptyList()
             return try {
                 val array = JSONArray(raw)
-                (0 until array.length()).mapNotNull { index ->
-                    val path = array.optJSONObject(index)?.optString("path")?.trim().orEmpty()
-                    path.takeIf { it.isNotEmpty() }
+                buildList {
+                    for (index in 0 until array.length()) {
+                        val item = array.optJSONObject(index) ?: continue
+                        val path = (item.opt("path") as? String)?.trim().orEmpty()
+                        if (path.isNotEmpty()) add(path)
+                    }
                 }
             } catch (_: Exception) {
                 emptyList()
             }
+        }
+
+        /**
+         * Кодирует список путей изображений в JSON-массив строк (например `["/a,b.jpg"]`).
+         * Сохраняет пути с запятыми и спецсимволами без порчи разделителем.
+         */
+        fun encodeImageUris(paths: List<String>): String? {
+            val clean = paths.map { it.trim() }.filter { it.isNotEmpty() }
+            if (clean.isEmpty()) return null
+            return buildString {
+                append('[')
+                clean.forEachIndexed { index, path ->
+                    if (index > 0) append(',')
+                    append('"')
+                    appendJsonEscaped(path)
+                    append('"')
+                }
+                append(']')
+            }
+        }
+
+        /**
+         * Декодирует список путей изображений из БД.
+         * Поддерживает JSON-массив строк и обратную совместимость с legacy-форматом через запятую.
+         */
+        fun decodeImageUris(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            val trimmed = raw.trim()
+            if (trimmed.startsWith('[')) {
+                val parsed = parseJsonStringArray(trimmed)
+                if (parsed != null) return parsed
+            }
+            return trimmed.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        }
+
+        private fun StringBuilder.appendJsonEscaped(value: String) {
+            for (ch in value) {
+                when (ch) {
+                    '"' -> append("\\\"")
+                    '\\' -> append("\\\\")
+                    '\b' -> append("\\b")
+                    '\u000C' -> append("\\f")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (ch.code < 0x20) {
+                        append("\\u")
+                        append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        append(ch)
+                    }
+                }
+            }
+        }
+
+        private fun parseJsonStringArray(json: String): List<String>? {
+            var pos = 0
+            val len = json.length
+            fun skipWs() {
+                while (pos < len && json[pos].isWhitespace()) pos++
+            }
+            skipWs()
+            if (pos >= len || json[pos] != '[') return null
+            pos++
+            skipWs()
+            if (pos < len && json[pos] == ']') {
+                pos++
+                skipWs()
+                return if (pos == len) emptyList() else null
+            }
+            val result = mutableListOf<String>()
+            while (pos < len) {
+                skipWs()
+                if (pos >= len || json[pos] != '"') return null
+                pos++
+                val sb = StringBuilder()
+                var closed = false
+                while (pos < len) {
+                    val ch = json[pos++]
+                    when (ch) {
+                        '"' -> {
+                            closed = true
+                            break
+                        }
+                        '\\' -> {
+                            if (pos >= len) return null
+                            when (val esc = json[pos++]) {
+                                '"', '\\', '/' -> sb.append(esc)
+                                'b' -> sb.append('\b')
+                                'f' -> sb.append('\u000C')
+                                'n' -> sb.append('\n')
+                                'r' -> sb.append('\r')
+                                't' -> sb.append('\t')
+                                'u' -> {
+                                    if (pos + 4 > len) return null
+                                    val hex = json.substring(pos, pos + 4)
+                                    val code = hex.toIntOrNull(16) ?: return null
+                                    sb.append(Char(code))
+                                    pos += 4
+                                }
+                                else -> return null
+                            }
+                        }
+                        else -> sb.append(ch)
+                    }
+                }
+                if (!closed) return null
+                val value = sb.toString().trim()
+                if (value.isNotEmpty()) result.add(value)
+                skipWs()
+                if (pos >= len) return null
+                when (json[pos]) {
+                    ',' -> pos++
+                    ']' -> {
+                        pos++
+                        skipWs()
+                        return if (pos == len) result else null
+                    }
+                    else -> return null
+                }
+            }
+            return null
         }
 
         /**

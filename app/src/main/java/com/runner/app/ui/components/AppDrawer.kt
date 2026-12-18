@@ -535,7 +535,7 @@ private fun SessionRow(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = snippet,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.micro,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

@@ -44,12 +44,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,11 +62,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runner.app.data.ProviderStore
+import com.runner.app.ui.components.BrandLogoOrMonogram
 import com.runner.app.ui.components.ProviderLogos
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.util.PluralUtils
 import com.runner.app.util.UrlSanitizer
-import kotlinx.coroutines.delay
 import com.runner.app.ui.components.RunnerIcons
 
 /**
@@ -88,33 +86,39 @@ fun ProviderEditScreen(
     val provider = providers.firstOrNull { it.id == providerId } ?: return
     val context = LocalContext.current
 
-    var name by rememberSaveable(providerId) { mutableStateOf(provider.name) }
-    var baseUrl by rememberSaveable(providerId) { mutableStateOf(provider.baseUrl) }
-    var apiKey by rememberSaveable(providerId) { mutableStateOf(provider.apiKey) }
+    var name by remember(providerId) { mutableStateOf(provider.name) }
+    var baseUrl by remember(providerId) { mutableStateOf(provider.baseUrl) }
+    var apiKey by remember(providerId) { mutableStateOf(provider.apiKey) }
     var keyVisible by remember { mutableStateOf(false) }
     val status = remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
-
-    // Авто-подгрузка моделей: как только пользователь закончил вводить ключ
-    // или Base URL, через 600 мс сами идём в GET /models. Ключ при этом
-    // не сохраняем — только список моделей, ключ уйдёт по кнопке «Сохранить».
-    var autoFetchEnabled by remember(providerId) { mutableStateOf(false) }
-
-    LaunchedEffect(apiKey, baseUrl, autoFetchEnabled) {
-        if (!autoFetchEnabled) return@LaunchedEffect
-        val cleanUrl = UrlSanitizer.sanitizeBaseUrl(baseUrl)
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isBlank() || cleanUrl.isBlank()) return@LaunchedEffect
-        delay(600)
-        viewModel.fetchModels(provider.id, cleanUrl, cleanKey) { status.value = it }
-    }
 
     val isActive = provider.id == activeProviderId
     val isDirty = name != provider.name || baseUrl != provider.baseUrl || apiKey != provider.apiKey
     val isLoadingModels = loadingFor == provider.id
 
-    val providerLogo = remember(provider.id, name) {
-        ProviderLogos.forProvider(provider.id, name)
+    fun persistDraft(): Pair<String, String> {
+        val cleanUrl = UrlSanitizer.sanitizeBaseUrl(baseUrl)
+        val cleanKey = apiKey.trim()
+        val cleanName = name.trim().ifBlank { "Без названия" }
+        viewModel.saveProvider(
+            provider.copy(
+                name = cleanName,
+                baseUrl = cleanUrl,
+                apiKey = cleanKey
+            )
+        )
+        name = cleanName
+        baseUrl = cleanUrl
+        apiKey = cleanKey
+        return cleanUrl to cleanKey
+    }
+
+    val providerLogo = remember(provider.id, name, baseUrl) {
+        ProviderLogos.forProvider(provider.id, name, baseUrl)
+    }
+    val providerMonogram = remember(name, baseUrl) {
+        ProviderLogos.monogramFor(providerName = name, baseUrl = baseUrl)
     }
 
     Column(
@@ -150,11 +154,12 @@ fun ProviderEditScreen(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = providerLogo ?: RunnerIcons.SmartToy,
-                            contentDescription = null,
+                        BrandLogoOrMonogram(
+                            logo = providerLogo,
+                            monogram = providerMonogram,
                             tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                            iconSize = 19.dp,
+                            fontSize = 11.sp
                         )
                     }
 
@@ -223,7 +228,6 @@ fun ProviderEditScreen(
                                 .clickable {
                                     name = preset.name
                                     baseUrl = preset.baseUrl
-                                    autoFetchEnabled = true
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
@@ -253,10 +257,7 @@ fun ProviderEditScreen(
                 FieldLabel("Base URL (адрес API)")
                 TextField(
                     value = baseUrl,
-                    onValueChange = {
-                        baseUrl = it
-                        autoFetchEnabled = true
-                    },
+                    onValueChange = { baseUrl = it },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = {
                         Text("https://api.groq.com/openai/v1", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = TypeScale.label)
@@ -270,10 +271,7 @@ fun ProviderEditScreen(
                 FieldLabel("API-ключ")
                 TextField(
                     value = apiKey,
-                    onValueChange = {
-                        apiKey = it
-                        autoFetchEnabled = true
-                    },
+                    onValueChange = { apiKey = it },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = {
                         val isGemini = provider.id.contains("gemini", ignoreCase = true) || name.contains("gemini", ignoreCase = true)
@@ -326,18 +324,13 @@ fun ProviderEditScreen(
                 ) {
                     Button(
                         onClick = {
-                            val cleanUrl = UrlSanitizer.sanitizeBaseUrl(baseUrl)
-                            val cleanKey = apiKey.trim()
-                            viewModel.saveProvider(
-                                provider.copy(
-                                    name = name.trim().ifBlank { "Без названия" },
-                                    baseUrl = cleanUrl,
-                                    apiKey = cleanKey
-                                )
-                            )
-                            baseUrl = cleanUrl
-                            apiKey = cleanKey
+                            val (cleanUrl, cleanKey) = persistDraft()
                             status.value = "Сохранено"
+                            // Подгружаем список моделей только после явного сохранения пары URL+ключ,
+                            // чтобы при вводе нового ключа он не уходил на старый Base URL.
+                            if (cleanUrl.isNotBlank() && cleanKey.isNotBlank()) {
+                                viewModel.fetchModels(provider.id, cleanUrl, cleanKey) { status.value = it }
+                            }
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -358,21 +351,20 @@ fun ProviderEditScreen(
                     if (!isActive) {
                         OutlinedButton(
                             onClick = {
-                                if (isDirty) {
-                                    val cleanUrl = UrlSanitizer.sanitizeBaseUrl(baseUrl)
-                                    val cleanKey = apiKey.trim()
-                                    viewModel.saveProvider(
-                                        provider.copy(
-                                            name = name.trim().ifBlank { "Без названия" },
-                                            baseUrl = cleanUrl,
-                                            apiKey = cleanKey
-                                        )
-                                    )
-                                    baseUrl = cleanUrl
-                                    apiKey = cleanKey
-                                    status.value = "Сохранено и выбрано активным"
-                                }
+                                val wasDirty = isDirty
+                                val savedCreds = if (wasDirty) persistDraft() else null
                                 viewModel.selectProvider(provider.id)
+                                status.value = if (wasDirty) {
+                                    "Сохранено и выбрано активным"
+                                } else {
+                                    "Провайдер стал активным"
+                                }
+                                if (savedCreds != null) {
+                                    val (cleanUrl, cleanKey) = savedCreds
+                                    if (cleanUrl.isNotBlank() && cleanKey.isNotBlank() && provider.models.isEmpty()) {
+                                        viewModel.fetchModels(provider.id, cleanUrl, cleanKey) { status.value = it }
+                                    }
+                                }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -422,8 +414,9 @@ fun ProviderEditScreen(
                     }
                     IconButton(
                         onClick = {
-                            autoFetchEnabled = false
-                            viewModel.fetchModels(provider.id, baseUrl, apiKey) { status.value = it }
+                            val cleanUrl = UrlSanitizer.sanitizeBaseUrl(baseUrl)
+                            val cleanKey = apiKey.trim()
+                            viewModel.fetchModels(provider.id, cleanUrl, cleanKey) { status.value = it }
                         },
                         enabled = !isLoadingModels
                     ) {
@@ -451,8 +444,8 @@ fun ProviderEditScreen(
                         text = if (isLoadingModels) {
                             "Загружаю список моделей…"
                         } else {
-                            "Список пуст. Модели подтянутся сами после ввода ключа, " +
-                                    "либо нажмите кнопку обновления."
+                            "Список пуст. Нажмите «Сохранить» или кнопку обновления, " +
+                                    "чтобы загрузить список моделей."
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption,
@@ -472,6 +465,7 @@ fun ProviderEditScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
+                                            if (isDirty) persistDraft()
                                             viewModel.selectModel(provider.id, model.id)
                                             status.value = "Модель: ${model.id}"
                                         }

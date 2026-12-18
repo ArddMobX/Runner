@@ -1,4 +1,6 @@
 package com.runner.app.ui
+import com.runner.app.ui.theme.MotionSettings
+import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.TypeScale
 
@@ -21,10 +23,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,7 +50,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,7 +62,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,13 +83,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runner.app.MainActivity
-import com.runner.app.ui.commands.SlashCommand
-import com.runner.app.ui.commands.SlashCommandRequests
-import com.runner.app.ui.commands.SlashCommands
-import com.runner.app.ui.components.AgentStatusIndicator
 import com.runner.app.ui.components.ChatInputBar
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.runner.app.ui.components.MarkdownView
-import com.runner.app.ui.components.RunnerIcons
+import com.runner.app.ui.components.AgentStatusIndicator
 import com.runner.app.ui.components.rememberChatInputState
 import com.runner.app.ui.theme.ApplyAccessibilitySetting
 import com.runner.app.ui.theme.ApplyMotionSetting
@@ -101,9 +95,9 @@ import com.runner.app.ui.theme.RunnerTheme
 import com.runner.app.ui.theme.SecondaryMint
 import com.runner.app.ui.theme.bounceClick
 import com.runner.app.util.ScreenCaptureManager
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
+import com.runner.app.ui.components.BrandLogoOrMonogram
+import com.runner.app.ui.components.ProviderLogos
+import com.runner.app.ui.components.RunnerIcons
 
 /**
  * Плавающее окно-ассистент поверх всех приложений (Quick Assist Overlay).
@@ -114,39 +108,70 @@ class OverlayActivity : ComponentActivity() {
     companion object {
         const val EXTRA_AUTO_SCREENSHOT = "extra_auto_screenshot"
         const val EXTRA_SCREENSHOT_URI = "extra_screenshot_uri"
-        const val EXTRA_SCREENSHOT_ONLY = "extra_screenshot_only"
+        private const val EXTRA_INTERNAL_TOKEN = "extra_internal_token"
+
+        // Случайный токен процесса: Activity экспортируется для ACTION_ASSIST,
+        // поэтому внутренние extras принимаются только от своих компонентов.
+        private val INTERNAL_TOKEN: String = java.util.UUID.randomUUID().toString()
+
+        fun markInternalIntent(intent: Intent): Intent =
+            intent.putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_TOKEN)
+
+        internal fun isTrustedInternalIntent(intent: Intent?): Boolean {
+            val token = intent?.getStringExtra(EXTRA_INTERNAL_TOKEN) ?: return false
+            return token == INTERNAL_TOKEN
+        }
+
+        internal fun isAllowedInternalCachePath(
+            filePath: String?,
+            cacheDirCanonicalPath: String
+        ): Boolean {
+            if (filePath.isNullOrBlank() || cacheDirCanonicalPath.isBlank()) return false
+            return try {
+                val cacheRoot = java.io.File(cacheDirCanonicalPath).canonicalPath
+                    .replace('\\', '/')
+                    .trimEnd('/')
+                if (cacheRoot.isBlank() || cacheRoot == "/") return false
+                val target = java.io.File(filePath).canonicalPath
+                    .replace('\\', '/')
+                    .trimEnd('/')
+                target.startsWith("$cacheRoot/")
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     private val viewModel: MainViewModel by viewModels()
     private val pendingScreenshotUri = mutableStateOf<Uri?>(null)
-    private val autoScreenshotNonce = mutableIntStateOf(0)
+    private val pendingAutoVoice = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Согласованность с supportsLaunchVoiceAssistFromKeyguard="true"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
+            setTurnScreenOn(true)
         }
 
-        // Не сбрасываем активный чат ассистента при повороте экрана.
-        if (savedInstanceState == null) {
-            viewModel.startAssistantSession()
+        viewModel.startAssistantSession()
+        val trustedInternal = isTrustedInternalIntent(intent)
+        if (trustedInternal) {
             extractScreenshotUri(intent)
-            // MediaProjection авто-захват запускаем только для Quick Settings Tile
-            // (EXTRA_AUTO_SCREENSHOT), но не для системного ACTION_ASSIST: последний
-            // присылает скриншот через VoiceInteractionSession.onHandleScreenshot.
-            val wantsTileScreenshot = intent?.getBooleanExtra(EXTRA_AUTO_SCREENSHOT, false) == true
-            if (wantsTileScreenshot && pendingScreenshotUri.value == null) {
-                autoScreenshotNonce.intValue++
-            }
         }
+        // Автоматический диалог MediaProjection запускаем только по явному
+        // EXTRA_AUTO_SCREENSHOT=true (плитка быстрых настроек). Системный
+        // ассистент (RunnerVoiceInteractionSession) передаёт EXTRA_AUTO_SCREENSHOT=false
+        // и присылает бесплатный снимок через onHandleScreenshot -> onNewIntent.
+        val autoScreenshot = trustedInternal &&
+                (intent?.getBooleanExtra(EXTRA_AUTO_SCREENSHOT, false) ?: false)
+        pendingAutoVoice.value = intent?.action == Intent.ACTION_VOICE_COMMAND
 
         setContent {
             val themeConfig by viewModel.themeConfig.collectAsState()
             val appSettings by viewModel.settings.collectAsState()
             val screenshotUri by pendingScreenshotUri
-            val screenshotNonce by autoScreenshotNonce
+            val autoVoice by pendingAutoVoice
 
             ApplyMotionSetting(appSettings.motionEnabled)
             ApplyAccessibilitySetting(appSettings.accessibilityEnhanced)
@@ -163,8 +188,10 @@ class OverlayActivity : ComponentActivity() {
             RunnerTheme(themeConfig = themeConfig) {
                 OverlayScreen(
                     viewModel = viewModel,
-                    autoScreenshotNonce = screenshotNonce,
+                    initialAutoScreenshot = autoScreenshot && screenshotUri == null,
                     initialScreenshotUri = screenshotUri,
+                    initialAutoVoice = autoVoice,
+                    onAutoVoiceConsumed = { pendingAutoVoice.value = false },
                     onOpenInFullChat = { sessionId ->
                         val fullIntent = Intent(this, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -181,50 +208,57 @@ class OverlayActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        // Оверлей — тоже передний план, но не стирает уведомление подтверждения
-        // от параллельной задачи в MainActivity.
-        viewModel.setAppInForeground(inForeground = true, cancelNotifications = false)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        viewModel.reloadExternalState()
+        // Оверлей — тоже передний план: иначе подтверждение и завершение
+        // задачи в нём не дают системного уведомления, а isAppInForeground
+        // остаётся true после сворачивания.
+        viewModel.setAppInForeground(true)
     }
 
     override fun onStop() {
         super.onStop()
-        viewModel.setAppInForeground(inForeground = false, cancelNotifications = false)
+        viewModel.setAppInForeground(false)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val screenshotOnly = intent.getBooleanExtra(EXTRA_SCREENSHOT_ONLY, false)
-        extractScreenshotUri(intent)
-        if (screenshotOnly) return
-
-        if (intent.action == Intent.ACTION_ASSIST) {
-            viewModel.startAssistantSession()
+        val trusted = isTrustedInternalIntent(intent)
+        if (trusted) {
+            extractScreenshotUri(intent)
         }
-        if (intent.getBooleanExtra(EXTRA_AUTO_SCREENSHOT, false) &&
-            intent.getStringExtra(EXTRA_SCREENSHOT_URI).isNullOrBlank()
+        if (intent.action == Intent.ACTION_VOICE_COMMAND) {
+            pendingAutoVoice.value = true
+        }
+        // Не сбрасываем сессию, когда RunnerVoiceInteractionSession просто
+        // прислала отложенный скриншот для уже открытого окна.
+        val isScreenshotFollowUp = trusted && !intent.getStringExtra(EXTRA_SCREENSHOT_URI).isNullOrBlank()
+        if ((intent.action == Intent.ACTION_ASSIST || intent.action == Intent.ACTION_VOICE_COMMAND) &&
+            !isScreenshotFollowUp
         ) {
-            autoScreenshotNonce.intValue++
+            viewModel.startAssistantSession()
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        if (!isChangingConfigurations) {
-            com.runner.app.service.RunnerVoiceInteractionSession.activeSession?.finish()
-        }
+        com.runner.app.service.RunnerVoiceInteractionSession.activeSession?.finish()
     }
 
     private fun extractScreenshotUri(intent: Intent?) {
+        if (!isTrustedInternalIntent(intent)) return
         val uriStr = intent?.getStringExtra(EXTRA_SCREENSHOT_URI)
         if (!uriStr.isNullOrBlank()) {
             try {
-                pendingScreenshotUri.value = Uri.parse(uriStr)
+                val parsed = Uri.parse(uriStr)
+                val scheme = parsed.scheme?.lowercase()
+                val allowed = when (scheme) {
+                    "file" -> isAllowedInternalCachePath(parsed.path, cacheDir.canonicalPath)
+                    "content" -> parsed.authority == "$packageName.fileprovider"
+                    else -> false
+                }
+                if (allowed) {
+                    pendingScreenshotUri.value = parsed
+                }
             } catch (_: Exception) {}
         }
     }
@@ -233,8 +267,10 @@ class OverlayActivity : ComponentActivity() {
 @Composable
 private fun OverlayScreen(
     viewModel: MainViewModel,
-    autoScreenshotNonce: Int,
+    initialAutoScreenshot: Boolean,
     initialScreenshotUri: Uri?,
+    initialAutoVoice: Boolean,
+    onAutoVoiceConsumed: () -> Unit,
     onOpenInFullChat: (String?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -257,10 +293,6 @@ private fun OverlayScreen(
 
     var isCapturingScreen by remember { mutableStateOf(false) }
     var capturedScreenshotUri by remember { mutableStateOf<Uri?>(initialScreenshotUri) }
-
-    val overlayCommands = remember {
-        SlashCommands.all.filter { it.name in setOf("stop", "new", "plan", "search") }
-    }
 
     LaunchedEffect(initialScreenshotUri) {
         if (initialScreenshotUri != null) {
@@ -291,24 +323,11 @@ private fun OverlayScreen(
             isCapturingScreen = true
             scope.launch {
                 val act = context as? Activity ?: return@launch
-                val win = act.window
-                val originalAlpha = win?.attributes?.alpha ?: 1f
-                val uri = try {
-                    // Временно прячем оверлей на момент снимка, чтобы он не закрывал экран.
-                    win?.let { w ->
-                        w.attributes = w.attributes.apply { alpha = 0f }
-                    }
-                    delay(120)
-                    ScreenCaptureManager.captureScreen(
-                        act,
-                        result.resultCode,
-                        result.data!!
-                    )
-                } finally {
-                    win?.let { w ->
-                        w.attributes = w.attributes.apply { alpha = originalAlpha }
-                    }
-                }
+                val uri = ScreenCaptureManager.captureScreen(
+                    act,
+                    result.resultCode,
+                    result.data!!
+                )
                 isCapturingScreen = false
                 if (uri != null) {
                     capturedScreenshotUri = uri
@@ -331,50 +350,24 @@ private fun OverlayScreen(
         }
     }
 
-    LaunchedEffect(autoScreenshotNonce) {
-        if (autoScreenshotNonce > 0) {
+    LaunchedEffect(initialAutoScreenshot) {
+        if (initialAutoScreenshot && capturedScreenshotUri == null) {
             triggerScreenCapture()
         }
     }
 
-    fun runOverlayCommand(command: SlashCommand, args: String): Boolean {
-        if (isRunning && !command.availableWhileRunning) {
-            Toast.makeText(context, "Дождитесь завершения задачи или введите /stop", Toast.LENGTH_SHORT).show()
-            return false
-        }
-        return when (command.name) {
-            "stop" -> {
-                viewModel.stopGeneration()
-                true
+    LaunchedEffect(initialAutoVoice) {
+        if (initialAutoVoice) {
+            onAutoVoiceConsumed()
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                viewModel.startVoiceInput(
+                    onPartialResult = { inputState.setText(it) },
+                    onFinalResult = { inputState.setText(it) },
+                    onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+                )
+            } else {
+                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
-            "new" -> {
-                inputState.clear()
-                capturedScreenshotUri = null
-                viewModel.startAssistantSession()
-                true
-            }
-            "plan", "search" -> {
-                val request = SlashCommandRequests.from(command, args)
-                if (request == null) {
-                    Toast.makeText(context, "Использование: ${command.invocation} запрос", Toast.LENGTH_SHORT).show()
-                    false
-                } else {
-                    val started = viewModel.sendMessage(
-                        prompt = request.prompt,
-                        images = inputState.selectedImages,
-                        forceSearch = request.forceSearch || inputState.webSearch,
-                        forceThinking = inputState.think,
-                        forcePlan = request.forcePlan,
-                        files = inputState.selectedFiles
-                    )
-                    if (started) {
-                        inputState.clear()
-                        capturedScreenshotUri = null
-                    }
-                    started
-                }
-            }
-            else -> false
         }
     }
 
@@ -387,25 +380,34 @@ private fun OverlayScreen(
             onDragEnd = {
                 scope.launch {
                     if (offsetY.value > dismissThresholdPx) {
-                        offsetY.animateTo(
-                            targetValue = 1200f,
-                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
-                        )
+                        if (MotionSettings.enabled) {
+                            offsetY.animateTo(
+                                targetValue = 1200f,
+                                animationSpec = MotionTokens.spatialFast()
+                            )
+                        } else {
+                            offsetY.snapTo(1200f)
+                        }
                         onDismiss()
                     } else {
-                        offsetY.animateTo(
-                            targetValue = 0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMediumLow
+                        if (MotionSettings.enabled) {
+                            offsetY.animateTo(
+                                targetValue = 0f,
+                                animationSpec = MotionTokens.spatialDefault()
                             )
-                        )
+                        } else {
+                            offsetY.snapTo(0f)
+                        }
                     }
                 }
             },
             onDragCancel = {
                 scope.launch {
-                    offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                    if (MotionSettings.enabled) {
+                        offsetY.animateTo(0f, MotionTokens.spatialDefault())
+                    } else {
+                        offsetY.snapTo(0f)
+                    }
                 }
             },
             onVerticalDrag = { change, dragAmount ->
@@ -474,11 +476,38 @@ private fun OverlayScreen(
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = RunnerIcons.SmartToy,
-                        contentDescription = null,
+                    val activeLogo = remember(
+                        activeProvider?.activeModel,
+                        activeProvider?.id,
+                        activeProvider?.name,
+                        activeProvider?.baseUrl
+                    ) {
+                        activeProvider?.let { p ->
+                            ProviderLogos.forModelOrProvider(
+                                modelId = p.activeModel,
+                                providerId = p.id,
+                                providerName = p.name,
+                                baseUrl = p.baseUrl
+                            )
+                        }
+                    }
+                    val activeMonogram = remember(
+                        activeProvider?.activeModel,
+                        activeProvider?.name,
+                        activeProvider?.baseUrl
+                    ) {
+                        ProviderLogos.monogramFor(
+                            modelId = activeProvider?.activeModel.orEmpty(),
+                            providerName = activeProvider?.name.orEmpty(),
+                            baseUrl = activeProvider?.baseUrl.orEmpty()
+                        )
+                    }
+                    BrandLogoOrMonogram(
+                        logo = activeLogo,
+                        monogram = activeMonogram,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                        iconSize = 18.dp,
+                        fontSize = 10.sp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -611,26 +640,37 @@ private fun OverlayScreen(
                             QuickPromptChip(label = prompt) {
                                 val images = inputState.selectedImages
                                 val files = inputState.selectedFiles
-                                val started = viewModel.sendMessage(
+                                val forceSearch = inputState.webSearch
+                                val forceThinking = inputState.think
+                                viewModel.sendMessage(
                                     prompt = prompt,
                                     images = images,
-                                    forceSearch = inputState.webSearch,
-                                    forceThinking = inputState.think,
+                                    forceSearch = forceSearch,
+                                    forceThinking = forceThinking,
                                     files = files
                                 )
-                                if (started) {
-                                    inputState.clear()
-                                    capturedScreenshotUri = null
-                                }
+                                inputState.clear()
+                                capturedScreenshotUri = null
                             }
                         }
                     }
                 }
 
-                // Область ответов (если есть стрим, последнее сообщение ассистента или системное предупреждение)
-                val lastAssistant = messages.lastOrNull { it.role == MessageRole.ASSISTANT }
-                val lastSystemInfo = messages.lastOrNull { it.role == MessageRole.SYSTEM_INFO }
-                val hasResponseContent = streamingText.isNotBlank() || lastAssistant != null || lastSystemInfo != null
+                // Область ответов: показываем стрим, ответ ассистента, шаги инструментов
+                // и системные сообщения (ошибки ключа, 401, сети и т.д.).
+                val lastUserIdx = messages.indexOfLast { it.role == MessageRole.USER }
+                val currentTurnMessages = if (lastUserIdx >= 0) messages.drop(lastUserIdx + 1) else messages
+                val lastAssistant = currentTurnMessages.lastOrNull { it.role == MessageRole.ASSISTANT }
+                    ?: messages.lastOrNull { it.role == MessageRole.ASSISTANT }
+                val latestSystemInfo = currentTurnMessages.lastOrNull { it.role == MessageRole.SYSTEM_INFO }
+                val recentTools = currentTurnMessages
+                    .filter { it.role == MessageRole.TOOL_EXECUTION }
+                    .takeLast(3)
+                val hasResponseContent = isRunning ||
+                        streamingText.isNotBlank() ||
+                        lastAssistant != null ||
+                        latestSystemInfo != null ||
+                        recentTools.isNotEmpty()
 
                 if (hasResponseContent) {
                     Surface(
@@ -640,7 +680,7 @@ private fun OverlayScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp)
-                            .heightIn(max = 240.dp)
+                            .heightIn(max = 260.dp)
                     ) {
                         Column(
                             modifier = Modifier
@@ -660,14 +700,54 @@ private fun OverlayScreen(
                                 Spacer(modifier = Modifier.height(4.dp))
                             }
 
-                            val displayText = when {
-                                streamingText.isNotBlank() -> streamingText
-                                lastAssistant != null && (lastSystemInfo == null || lastAssistant.timestamp >= lastSystemInfo.timestamp) ->
-                                    lastAssistant.content
-                                lastSystemInfo != null -> lastSystemInfo.content
-                                else -> ""
+                            if (recentTools.isNotEmpty()) {
+                                recentTools.forEach { toolMsg ->
+                                    val label = toolMsg.content.ifBlank { toolMsg.toolName.orEmpty() }
+                                    val summary = toolMsg.toolSummary?.takeIf { it.isNotBlank() }
+                                    val line = if (summary != null) "$label · $summary" else label
+                                    if (line.isNotBlank()) {
+                                        Text(
+                                            text = line,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (toolMsg.isError || toolMsg.isDeclined) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(bottom = 4.dp)
+                                        )
+                                    }
+                                }
                             }
-                            MarkdownView(text = displayText, isStreaming = streamingText.isNotBlank())
+
+                            val displayText = if (streamingText.isNotBlank()) {
+                                streamingText
+                            } else {
+                                lastAssistant?.content.orEmpty()
+                            }
+                            if (displayText.isNotBlank()) {
+                                MarkdownView(text = displayText, isStreaming = streamingText.isNotBlank())
+                            }
+
+                            if (latestSystemInfo != null && latestSystemInfo.content.isNotBlank()) {
+                                if (displayText.isNotBlank() || recentTools.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+                                Surface(
+                                    shape = RunnerShapes.small,
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = latestSystemInfo.content,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
 
                             if (!isRunning && lastAssistant != null) {
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -717,10 +797,7 @@ private fun OverlayScreen(
                     isRunning = isRunning,
                     isListening = isListening,
                     rmsLevel = rmsLevel,
-                    sendOnEnter = appSettings.sendOnEnter,
-                    commands = overlayCommands,
                     workingDir = appSettings.defaultWorkingDir,
-                    onCommand = { cmd, args -> runOverlayCommand(cmd, args) },
                     onQueue = { text, images, files ->
                         val queued = viewModel.enqueueMessage(
                             prompt = text,
@@ -779,11 +856,6 @@ private fun OverlayTaskApprovalDialogs(viewModel: MainViewModel) {
     val pendingPlan by viewModel.pendingPlan.collectAsState()
 
     pendingConfirmation?.let { request ->
-        var selectedIds by remember(request.id) {
-            mutableStateOf(request.items.mapTo(LinkedHashSet()) { it.id } as Set<String>)
-        }
-        var rememberChoice by remember(request.id) { mutableStateOf(false) }
-
         AlertDialog(
             onDismissRequest = { viewModel.resolveConfirmation(false) },
             title = { Text(request.title) },
@@ -806,87 +878,16 @@ private fun OverlayTaskApprovalDialogs(viewModel: MainViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (request.items.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        request.items.forEach { item ->
-                            val checked = item.id in selectedIds
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedIds = if (checked) {
-                                            selectedIds - item.id
-                                        } else {
-                                            selectedIds + item.id
-                                        }
-                                    }
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { isChecked ->
-                                        selectedIds = if (isChecked) {
-                                            selectedIds + item.id
-                                        } else {
-                                            selectedIds - item.id
-                                        }
-                                    }
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.label,
-                                        fontSize = TypeScale.caption,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (item.detail.isNotBlank()) {
-                                        Text(
-                                            text = item.detail,
-                                            fontSize = TypeScale.micro,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = request.warning,
                         fontSize = TypeScale.caption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (request.canRemember) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { rememberChoice = !rememberChoice },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = rememberChoice,
-                                onCheckedChange = { rememberChoice = it }
-                            )
-                            Text(
-                                text = "Больше не спрашивать это действие",
-                                fontSize = TypeScale.caption
-                            )
-                        }
-                    }
                 }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.resolveConfirmation(
-                            confirmed = true,
-                            selectedIds = if (request.items.isNotEmpty()) selectedIds else null,
-                            remember = rememberChoice && request.canRemember
-                        )
-                    }
-                ) {
+                TextButton(onClick = { viewModel.resolveConfirmation(true) }) {
                     Text("Разрешить")
                 }
             },
@@ -974,9 +975,9 @@ private fun QuickPromptChip(
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
         )
     }
 }

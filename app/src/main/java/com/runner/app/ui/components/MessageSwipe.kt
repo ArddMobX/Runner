@@ -140,7 +140,7 @@ fun SwipeableMessageWrapper(
                     if (locked) {
                         val shouldFire = releasedNormally && shouldTriggerMessageSwipe(lastOffset, triggerThresholdPx)
                         scope.launch {
-                            offsetX.animateTo(0f, animationSpec = MotionTokens.fluidSpring())
+                            offsetX.animateTo(0f, animationSpec = MotionTokens.spatialFast())
                         }
                         if (shouldFire) {
                             latestOnTrigger()

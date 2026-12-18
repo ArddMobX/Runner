@@ -3,6 +3,7 @@ package com.runner.app.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -61,11 +62,11 @@ class ThemeStore(context: Context) {
     private val dataStore = context.applicationContext.themeDataStore
 
     val themeFlow: Flow<ThemeConfig> = dataStore.data
-        .catch { e ->
-            if (e is IOException) {
+        .catch { exception ->
+            if (exception is IOException) {
                 emit(emptyPreferences())
             } else {
-                throw e
+                throw exception
             }
         }
         .map { prefs ->
@@ -85,27 +86,35 @@ class ThemeStore(context: Context) {
         }
 
     suspend fun updateThemeMode(mode: AppThemeMode) {
-        dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_THEME_MODE] = mode.name
         }
     }
 
     suspend fun updateColorSource(source: ColorSource) {
-        dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_COLOR_SOURCE] = source.name
         }
     }
 
     suspend fun updateCustomSeedColor(color: Int) {
-        dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_CUSTOM_SEED] = color
             prefs[KEY_COLOR_SOURCE] = ColorSource.CUSTOM.name
         }
     }
 
     suspend fun updateAmoled(isAmoled: Boolean) {
-        dataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[KEY_AMOLED] = isAmoled
+        }
+    }
+
+    private suspend fun safeEdit(transform: suspend (MutablePreferences) -> Unit) {
+        try {
+            dataStore.edit(transform)
+        } catch (_: IOException) {
+            // Ошибка записи на диск (например, нет места) не должна ронять UI.
         }
     }
 

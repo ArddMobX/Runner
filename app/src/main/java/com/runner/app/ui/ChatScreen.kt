@@ -13,21 +13,21 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.Image
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -40,9 +40,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,7 +59,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -106,7 +108,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -145,6 +146,9 @@ import androidx.compose.ui.unit.sp
 import com.runner.app.data.AppSettings
 import com.runner.app.data.FileChange
 import com.runner.app.data.FileChangeKind
+import com.runner.app.data.ReasoningEffort
+import com.runner.app.data.ReasoningEffortPolicy
+import com.runner.app.data.ResolvedReasoningEffort
 import com.runner.app.data.WebSource
 import com.runner.app.tools.ToolDispatcher
 import com.runner.app.tools.TrashStore
@@ -167,16 +171,18 @@ import com.runner.app.ui.components.ConnectionCheckDialog
 import com.runner.app.ui.components.ContextualSuggestions
 import com.runner.app.ui.components.LiveEmptyHint
 import com.runner.app.ui.components.LiveHintKind
-import com.runner.app.ui.components.SwipeableMessageWrapper
 import com.runner.app.ui.components.MarkdownView
+import com.runner.app.ui.components.SwipeableMessageWrapper
 import com.runner.app.service.RunnerAccessibilityService
 import com.runner.app.ui.components.LiveModeTopButton
 import com.runner.app.ui.components.LivePermissionSheet
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import com.runner.app.ui.components.ModelPickerSheet
 import com.runner.app.ui.components.PreviewButton
+import com.runner.app.ui.components.BrandLogoOrMonogram
+import com.runner.app.ui.components.EffortLevelBars
 import com.runner.app.ui.components.ProviderLogos
+import com.runner.app.ui.components.ReasoningEffortMenu
+import com.runner.app.ui.components.effortTintColor
 import com.runner.app.ui.components.SlashCommandHelpSheet
 import com.runner.app.ui.components.StatusPulsingDot
 import com.runner.app.ui.components.ToolOutputView
@@ -205,10 +211,12 @@ import com.runner.app.ui.theme.accessibleTouchSize
 import com.runner.app.util.DocumentExtractor
 import com.runner.app.util.PrefatoryText
 import com.runner.app.ui.theme.bounceClick
+import com.runner.app.ui.theme.bounceOnPress
+import com.runner.app.ui.theme.scrollToItemRespectingMotion
 import com.runner.app.util.PluralUtils
 import com.runner.app.ui.components.RunnerIcons
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     viewModel: MainViewModel,
@@ -282,8 +290,6 @@ fun ChatScreen(
     val dismissImeOnScrollUp = remember(keyboardController, focusManager) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // В обычной ленте движение пальца вниз (available.y > 0) мотает чат вверх
-                // в историю — сразу убираем клавиатуру и снимаем фокус с поля ввода.
                 if (source == NestedScrollSource.Drag && available.y > 4f) {
                     keyboardController?.hide()
                     focusManager.clearFocus()
@@ -319,9 +325,14 @@ fun ChatScreen(
     var statusSheet by remember { mutableStateOf<CommandStatusInfo?>(null) }
     var toolsSheet by remember { mutableStateOf<CommandToolsInfo?>(null) }
     var showConnectionCheck by remember { mutableStateOf(false) }
+    var showInputEffortMenu by remember { mutableStateOf(false) }
+    val effortState = remember(provider, appSettings.reasoningEffort) {
+        ReasoningEffortPolicy.resolve(
+            provider = provider,
+            savedEffort = appSettings.reasoningEffort
+        )
+    }
 
-    // Показываем системные сообщения (нет API-ключа, не выбрана модель, ошибки /init и /fork)
-    // даже в новом чате: иначе баннеры с кнопками действий прятались под EmptyChatState.
     val isEmptyChat = messages.isEmpty()
     val scope = rememberCoroutineScope()
 
@@ -336,7 +347,13 @@ fun ChatScreen(
             if (appSettings.readOnlyMode) add("Только чтение")
             if (appSettings.dryRunFirst) add("Сухой прогон")
             if (inputState.webSearch) add("Поиск")
-            if (inputState.think) add("Думать")
+            if (effortState.isSupported) {
+                effortState.activeEffort?.takeIf { it.isActive }?.let {
+                    add("Думать (${it.shortLabel})")
+                }
+            } else if (inputState.think) {
+                add("Думать")
+            }
         }.ifEmpty { listOf("Обычный") }.joinToString(", ")
         val lastStats = messages.lastOrNull {
             it.role == MessageRole.ASSISTANT &&
@@ -374,7 +391,7 @@ fun ChatScreen(
             prompt = request.prompt,
             images = inputState.selectedImages,
             forceSearch = request.forceSearch || inputState.webSearch,
-            forceThinking = inputState.think,
+            forceThinking = if (effortState.isSupported) false else inputState.think,
             forcePlan = request.forcePlan,
             files = inputState.selectedFiles
         )
@@ -439,7 +456,7 @@ fun ChatScreen(
                 "Дождитесь завершения задачи или нажмите /stop",
                 Toast.LENGTH_SHORT
             ).show()
-            return false
+            return true
         }
 
         return when (command.name) {
@@ -681,22 +698,26 @@ fun ChatScreen(
             previousIndex = index
             previousOffset = offset
             val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            val atBottom = info.totalItemsCount > 0 &&
-                    lastVisible >= info.totalItemsCount - 2
+            val lastVisibleInfo = info.visibleItemsInfo.lastOrNull()
+            val atBottom = info.totalItemsCount > 0 && lastVisibleInfo != null && (
+                lastVisibleInfo.index >= info.totalItemsCount - 1 ||
+                    (lastVisibleInfo.index == info.totalItemsCount - 2 &&
+                        lastVisibleInfo.offset + lastVisibleInfo.size <= info.viewportEndOffset + 48)
+            )
             if (!scrolling && atBottom) stickToBottom = true
         }
     }
+    val bottomAnchorIndex = chatItems.size + (if (hasStreaming) 1 else 0)
     LaunchedEffect(chatItems.size, hasStreaming) {
-        if (stickToBottom && chatItems.isNotEmpty()) {
-            listState.scrollToItem(if (hasStreaming) chatItems.size else chatItems.lastIndex)
+        if (stickToBottom && (chatItems.isNotEmpty() || hasStreaming)) {
+            listState.scrollToItem(bottomAnchorIndex)
         }
     }
-    // Стрим растёт каждые 50 мс. Просто держим низ, без анимации и без
-    // пересчёта «на каждые 40 символов».
+    // Стрим растёт каждые 50 мс. Скроллим к нижнему якорю, чтобы длинный
+    // ответ держался у нижней границы экрана, а не прыгал к своему началу.
     LaunchedEffect(streamingText.length) {
-        if (stickToBottom && streamingText.isNotEmpty() && chatItems.isNotEmpty()) {
-            listState.scrollToItem(chatItems.size)
+        if (stickToBottom && streamingText.isNotEmpty() && (chatItems.isNotEmpty() || hasStreaming)) {
+            listState.scrollToItem(bottomAnchorIndex)
         }
     }
 
@@ -727,7 +748,9 @@ fun ChatScreen(
                 showModelPicker = false
                 onOpenSettings()
             },
-            onDismiss = { showModelPicker = false }
+            onDismiss = { showModelPicker = false },
+            reasoningEffort = appSettings.reasoningEffort,
+            onSelectReasoningEffort = { viewModel.setReasoningEffort(it) }
         )
     }
 
@@ -744,7 +767,7 @@ fun ChatScreen(
                                 val started = viewModel.retryLastUserOnProvider(
                                     providerId = alt.id,
                                     forceSearch = inputState.webSearch,
-                                    forceThinking = inputState.think
+                                    forceThinking = if (effortState.isSupported) false else inputState.think
                                 )
                                 if (started) {
                                     Toast.makeText(context, "Повторяю через ${alt.name}…", Toast.LENGTH_SHORT).show()
@@ -846,9 +869,15 @@ fun ChatScreen(
             onOpenSource = { source ->
                 sourcesSheet = null
                 try {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(source.url))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
+                    val uri = Uri.parse(source.url.trim())
+                    val scheme = uri.scheme?.lowercase()
+                    if ((scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()) {
+                        val intent = Intent(Intent.ACTION_VIEW, uri)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                    } else {
+                        Toast.makeText(context, "Недопустимая ссылка", Toast.LENGTH_SHORT).show()
+                    }
                 } catch (_: Exception) {
                     Toast.makeText(context, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
                 }
@@ -956,7 +985,12 @@ fun ChatScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onOpenDrawer, modifier = Modifier.bounceClick { onOpenDrawer() }) {
+                    val drawerInteractionSource = remember { MutableInteractionSource() }
+                    IconButton(
+                        onClick = onOpenDrawer,
+                        interactionSource = drawerInteractionSource,
+                        modifier = Modifier.bounceOnPress(drawerInteractionSource)
+                    ) {
                         Icon(
                             imageVector = RunnerIcons.Menu,
                             contentDescription = "Чаты",
@@ -976,10 +1010,13 @@ fun ChatScreen(
                     ModelChip(
                         providerId = provider?.id.orEmpty(),
                         providerName = provider?.name ?: "Провайдер",
+                        providerBaseUrl = provider?.baseUrl.orEmpty(),
                         modelName = activeModelId.ifBlank { "модель не выбрана" },
                         displayName = activeModelLabel.orEmpty(),
                         hasKey = provider?.apiKey?.isNotBlank() == true,
                         isLoading = modelsLoadingFor != null,
+                        effortState = effortState,
+                        onSelectEffort = { viewModel.setReasoningEffort(it) },
                         onClick = { showModelPicker = true }
                     )
                 },
@@ -1019,9 +1056,11 @@ fun ChatScreen(
                     // подтверждена один раз, поэтому кнопка одна и без лишних тапов —
                     // но диалог нужен: одна запись может вернуть десятки файлов.
                     lastUndoable?.let { entry ->
+                        val undoInteractionSource = remember { MutableInteractionSource() }
                         IconButton(
                             onClick = { undoCandidate = entry },
-                            modifier = Modifier.bounceClick { undoCandidate = entry }
+                            interactionSource = undoInteractionSource,
+                            modifier = Modifier.bounceOnPress(undoInteractionSource)
                         ) {
                             Icon(
                                 imageVector = RunnerIcons.Undo,
@@ -1052,21 +1091,13 @@ fun ChatScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
-                    .navigationBarsPadding()
+                    .consumeWindowInsets(paddingValues)
                     .imePadding()
             ) {
                 AnimatedVisibility(
                     visible = appSettings.liveModeEnabled,
-                    enter = expandVertically(
-                        animationSpec = MotionTokens.fluidSpring()
-                    ) + fadeIn(
-                        animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast)
-                    ),
-                    exit = shrinkVertically(
-                        animationSpec = MotionTokens.fluidSpring()
-                    ) + fadeOut(
-                        animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast)
-                    )
+                    enter = MotionTokens.expandSectionEnter(),
+                    exit = MotionTokens.expandSectionExit()
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
@@ -1097,25 +1128,31 @@ fun ChatScreen(
                         }
                     }
                 }
-                if (isEmptyChat) {
+                AnimatedContent(
+                    targetState = isEmptyChat,
+                    transitionSpec = { MotionTokens.contentSwapTransition() },
+                    modifier = Modifier.weight(1f),
+                    label = "chat_empty_vs_feed"
+                ) { empty ->
+                if (empty) {
                     if (appSettings.chatClassicLook) {
                         ClassicEmptyChatState(
                             settings = appSettings,
                             sessionId = currentSessionId,
                             hasStoragePermission = hasStoragePermission,
                             onSuggestion = { inputState.setText(it) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         EmptyChatState(
-                            hasStoragePermission = hasStoragePermission,
                             settings = appSettings,
+                            hasStoragePermission = hasStoragePermission,
                             onSuggestion = { inputState.setText(it) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 } else {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.fillMaxSize()) {
                     CompositionLocalProvider(
                         LocalDensity provides Density(
                             LocalDensity.current.density,
@@ -1138,7 +1175,7 @@ fun ChatScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
-                                .fillMaxSize()
+                                .fillMaxWidth()
                                 .nestedScroll(dismissImeOnScrollUp),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(Spacing.md)
@@ -1170,16 +1207,7 @@ fun ChatScreen(
                                                             item.message.timestamp < lastUserTimestamp ||
                                                                     (!isRunning && streamingText.isBlank())
                                                             ),
-                                            onFollowUpClick = { prompt ->
-                                                val started = viewModel.sendMessage(
-                                                    prompt = prompt,
-                                                    forceSearch = inputState.webSearch,
-                                                    forceThinking = inputState.think
-                                                )
-                                                if (started && appSettings.liveModeEnabled) {
-                                                    (context as? android.app.Activity)?.moveTaskToBack(true)
-                                                }
-                                            },
+                                            onFollowUpClick = { prompt -> viewModel.sendMessage(prompt) },
                                             showToolDetails = appSettings.showToolDetails,
                                             showStats = appSettings.showStats,
                                             classicLook = appSettings.chatClassicLook,
@@ -1196,7 +1224,7 @@ fun ChatScreen(
                                                 viewModel.retryFromUserMessage(
                                                     it,
                                                     forceSearch = inputState.webSearch,
-                                                    forceThinking = inputState.think
+                                                    forceThinking = if (effortState.isSupported) false else inputState.think
                                                 )
                                             },
                                             onUndoTrash = { viewModel.restoreFromTrash(it) },
@@ -1221,7 +1249,7 @@ fun ChatScreen(
                                                                 val started = viewModel.retryLastUserOnProvider(
                                                                     providerId = alt.id,
                                                                     forceSearch = inputState.webSearch,
-                                                                    forceThinking = inputState.think
+                                                                    forceThinking = if (effortState.isSupported) false else inputState.think
                                                                 )
                                                                 if (started) {
                                                                     Toast.makeText(
@@ -1259,6 +1287,7 @@ fun ChatScreen(
                                                     item.turnId == lastUserMessageId ||
                                                             (lastUserMessageId == null && item === chatItems.lastOrNull())
                                                     ),
+                                            isStreamingAnswer = hasStreaming,
                                             onUndoTrash = { viewModel.restoreFromTrash(it) },
                                             onOpenPreview = { previewSource = it },
                                             onOpenSources = { sourcesSheet = it },
@@ -1278,49 +1307,24 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                        }
-                        val showScrollToBottom by remember(chatItems.size, hasStreaming) {
-                            derivedStateOf {
-                                if (chatItems.isEmpty() || !listState.canScrollForward) {
-                                    false
-                                } else {
-                                    val info = listState.layoutInfo
-                                    val lastVisible = info.visibleItemsInfo.lastOrNull()
-                                    val total = info.totalItemsCount
-                                    val farFromEnd = lastVisible == null ||
-                                            lastVisible.index < total - 1 ||
-                                            (lastVisible.offset + lastVisible.size - info.viewportEndOffset) > 160
-                                    !stickToBottom || farFromEnd
-                                }
+
+                            item(key = "bottom_anchor") {
+                                Spacer(modifier = Modifier.height(1.dp))
                             }
                         }
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = showScrollToBottom,
-                            enter = fadeIn(animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast)) +
-                                    scaleIn(initialScale = 0.85f, animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast)),
-                            exit = fadeOut(animationSpec = MotionTokens.fluidTween(MotionTokens.DurationMicro)) +
-                                    scaleOut(targetScale = 0.85f, animationSpec = MotionTokens.fluidTween(MotionTokens.DurationMicro)),
+                            visible = !stickToBottom && chatItems.isNotEmpty(),
+                            enter = MotionTokens.floatingRevealEnter(),
+                            exit = MotionTokens.floatingRevealExit(),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 12.dp, bottom = 12.dp)
+                                .padding(end = 8.dp, bottom = 8.dp)
                         ) {
                             ScrollToBottomButton(
                                 onClick = {
                                     stickToBottom = true
                                     scope.launch {
-                                        val total = listState.layoutInfo.totalItemsCount
-                                        val target = (total - 1).coerceAtLeast(0)
-                                        if (total > 0) {
-                                            listState.animateScrollToItem(target)
-                                            val info = listState.layoutInfo
-                                            val last = info.visibleItemsInfo.lastOrNull()
-                                            if (last != null) {
-                                                val extra = (last.offset + last.size - info.viewportEndOffset).toFloat()
-                                                if (extra > 0f) {
-                                                    listState.animateScrollBy(extra)
-                                                }
-                                            }
-                                        }
+                                        listState.scrollToItemRespectingMotion(bottomAnchorIndex)
                                     }
                                 }
                             )
@@ -1328,10 +1332,15 @@ fun ChatScreen(
                         }
                     }
                 }
+                }
             }
 
             var pendingCrashReport by remember { mutableStateOf(CrashReportManager.hasPendingCrashReport(context)) }
-            if (pendingCrashReport) {
+            AnimatedVisibility(
+                visible = pendingCrashReport,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
                 CrashReportBanner(
                     onCopy = {
                         val report = CrashReportManager.getPendingCrashReport(context)
@@ -1350,14 +1359,31 @@ fun ChatScreen(
                 )
             }
 
-            if (!hasStoragePermission) {
+            AnimatedVisibility(
+                visible = !hasStoragePermission,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
                 PermissionBanner(onOpenSettings = onOpenStorageSettings)
             }
 
+            val hasActiveToolInFeed = !appSettings.chatClassicLook &&
+                (chatItems.lastOrNull { it is ChatListItem.TaskActivity } as? ChatListItem.TaskActivity)
+                    ?.messages
+                    ?.any { it.role == MessageRole.TOOL_EXECUTION && it.isRunning } == true
+            val showBottomStatus = if (appSettings.chatClassicLook) {
+                isRunning
+            } else {
+                shouldShowBottomStatusIndicator(
+                    isRunning = isRunning,
+                    hasActiveToolInFeed = hasActiveToolInFeed,
+                    streamingText = streamingText
+                )
+            }
             AnimatedVisibility(
-                visible = isRunning,
-                enter = expandVertically(animationSpec = MotionTokens.fluidSpring()) + fadeIn(animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast)),
-                exit = shrinkVertically(animationSpec = MotionTokens.fluidSpring()) + fadeOut(animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast))
+                visible = showBottomStatus,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
             ) {
                 Column {
                     AgentStatusIndicator(
@@ -1373,14 +1399,18 @@ fun ChatScreen(
                 }
             }
 
-            if (liveState.isExecuting) {
+            AnimatedVisibility(
+                visible = liveState.isExecuting,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
                 LiveTaskStrip(
                     state = liveState,
                     startedAt = streamStartedAt,
                     onOpenActivity = {
                         if (chatItems.isNotEmpty()) {
                             scope.launch {
-                                listState.animateScrollToItem(chatItems.lastIndex)
+                                listState.scrollToItemRespectingMotion(chatItems.lastIndex)
                             }
                         }
                     },
@@ -1388,7 +1418,11 @@ fun ChatScreen(
                 )
             }
 
-            if (!appSettings.liveModeEnabled) {
+            AnimatedVisibility(
+                visible = !appSettings.liveModeEnabled,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
                 WorkspaceFolderBar(
                     workingDir = appSettings.defaultWorkingDir,
                     autoApprove = appSettings.autoApproveInWorkingDir,
@@ -1396,8 +1430,16 @@ fun ChatScreen(
                 )
             }
 
-            if (confirmationCollapsed) {
-                pendingConfirmation?.let { request ->
+            var lastPendingConfirmation by remember { mutableStateOf(pendingConfirmation) }
+            if (pendingConfirmation != null) {
+                lastPendingConfirmation = pendingConfirmation
+            }
+            AnimatedVisibility(
+                visible = confirmationCollapsed && pendingConfirmation != null,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
+                lastPendingConfirmation?.let { request ->
                     PendingConfirmationBar(
                         request = request,
                         onExpand = { confirmationCollapsed = false },
@@ -1409,7 +1451,11 @@ fun ChatScreen(
                 }
             }
 
-            if (queuedMessages.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = queuedMessages.isNotEmpty(),
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
                 QueuedMessagesBar(
                     items = queuedMessages,
                     isRunning = isRunning,
@@ -1433,7 +1479,7 @@ fun ChatScreen(
                         images = images,
                         files = files,
                         forceSearch = inputState.webSearch,
-                        forceThinking = inputState.think
+                        forceThinking = if (effortState.isSupported) false else inputState.think
                     )
                 },
                 onSend = { text, images, files ->
@@ -1441,7 +1487,7 @@ fun ChatScreen(
                         text,
                         images,
                         forceSearch = inputState.webSearch,
-                        forceThinking = inputState.think,
+                        forceThinking = if (effortState.isSupported) false else inputState.think,
                         files = files
                     )
                     if (started && appSettings.liveModeEnabled) {
@@ -1450,6 +1496,40 @@ fun ChatScreen(
                     started
                 },
                 onStop = { viewModel.stopGeneration() },
+                thinkActiveOverride = if (effortState.isSupported) effortState.showPill else null,
+                onToggleThinkOverride = if (effortState.isSupported) {
+                    {
+                        when {
+                            !effortState.showPill -> viewModel.enableReasoningEffort()
+                            effortState.canDisable -> viewModel.setReasoningEffort(ReasoningEffort.NONE)
+                            else -> showInputEffortMenu = true
+                        }
+                    }
+                } else {
+                    null
+                },
+                onLongClickThink = if (effortState.isSupported) {
+                    { showInputEffortMenu = true }
+                } else {
+                    null
+                },
+                thinkMenu = if (effortState.isSupported) {
+                    {
+                        ReasoningEffortMenu(
+                            expanded = showInputEffortMenu,
+                            supportedEfforts = effortState.supportedEfforts,
+                            activeEffort = effortState.activeEffort,
+                            isMandatory = effortState.isMandatory,
+                            onSelect = { selected ->
+                                showInputEffortMenu = false
+                                viewModel.setReasoningEffort(selected)
+                            },
+                            onDismiss = { showInputEffortMenu = false }
+                        )
+                    }
+                } else {
+                    null
+                },
                 commands = allCommands,
                 onCommand = { command, args -> runSlashCommand(command, args) },
                 onStartListening = {
@@ -1517,7 +1597,11 @@ fun formatModelName(raw: String): String {
     return formatted.ifBlank { raw }
 }
 
-/** Компактный чип-селектор модели в шапке: фирменный логотип + форматированное имя + шеврон. */
+/**
+ * Компактный чип-селектор модели в шапке в стиле Codex:
+ * [логотип + имя модели ⌄] и (только если модель поддерживает Effort и уровень != None)
+ * интегрированный правый сегмент [полоски + High] с быстрым меню уровней.
+ */
 @Composable
 private fun ModelChip(
     providerId: String,
@@ -1527,18 +1611,39 @@ private fun ModelChip(
     isLoading: Boolean,
     onClick: () -> Unit,
     /** Готовое название из списка провайдера; пусто — форматируем modelName. */
-    displayName: String = ""
+    displayName: String = "",
+    providerBaseUrl: String = "",
+    effortState: ResolvedReasoningEffort = ResolvedReasoningEffort.Unsupported,
+    onSelectEffort: (ReasoningEffort) -> Unit = {}
 ) {
     val cleanModel = remember(displayName, modelName) {
         val raw = displayName.ifBlank { modelName }
         formatModelName(raw)
     }
-    val brandLogo = remember(modelName, providerId, providerName) {
+    val brandLogo = remember(modelName, providerId, providerName, providerBaseUrl) {
         ProviderLogos.forModelOrProvider(
             modelId = modelName,
             providerId = providerId,
-            providerName = providerName
+            providerName = providerName,
+            baseUrl = providerBaseUrl
         )
+    }
+    val brandMonogram = remember(modelName, providerName, providerBaseUrl) {
+        ProviderLogos.monogramFor(
+            modelId = modelName,
+            providerName = providerName,
+            baseUrl = providerBaseUrl
+        )
+    }
+
+    val showEffort = effortState.showPill
+    var showEffortMenu by remember { mutableStateOf(false) }
+    var lastVisibleEffort by remember { mutableStateOf<ReasoningEffort?>(null) }
+    if (effortState.activeEffort != null && effortState.activeEffort != ReasoningEffort.NONE) {
+        lastVisibleEffort = effortState.activeEffort
+    }
+    if (!showEffort && showEffortMenu) {
+        showEffortMenu = false
     }
 
     Row(
@@ -1552,45 +1657,120 @@ private fun ModelChip(
                 ),
                 RunnerShapes.pill
             )
-            .heightIn(min = accessibleMinHeight())
-            .semantics(mergeDescendants = true) { role = Role.Button }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .heightIn(min = accessibleMinHeight()),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = brandLogo ?: RunnerIcons.SmartToy,
-            contentDescription = null,
-            tint = when {
-                !hasKey -> StatusWarning
-                brandLogo != null -> MaterialTheme.colorScheme.onSurface
-                else -> MaterialTheme.colorScheme.primary
+        Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .semantics(mergeDescendants = true) { role = Role.Button }
+                .clickable(onClick = onClick)
+                .padding(
+                    start = 11.dp,
+                    end = if (showEffort) 7.dp else 11.dp,
+                    top = 6.dp,
+                    bottom = 6.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BrandLogoOrMonogram(
+                logo = brandLogo,
+                monogram = brandMonogram,
+                tint = when {
+                    !hasKey -> StatusWarning
+                    brandLogo != null -> MaterialTheme.colorScheme.onSurface
+                    else -> MaterialTheme.colorScheme.primary
+                },
+                iconSize = 15.dp,
+                fontSize = 9.5.sp
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = cleanModel,
+                color = if (hasKey) MaterialTheme.colorScheme.onSurface else StatusWarning,
+                fontSize = TypeScale.label,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Spacer(modifier = Modifier.width(3.dp))
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.6.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                Icon(
+                    imageVector = RunnerIcons.KeyboardArrowDown,
+                    contentDescription = "Выбрать модель",
+                    tint = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showEffort,
+            enter = if (MotionSettings.enabled) {
+                fadeIn(MotionTokens.effectsFast()) + expandHorizontally(MotionTokens.spatialFast())
+            } else {
+                EnterTransition.None
             },
-            modifier = Modifier.size(15.dp)
-        )
-        Spacer(modifier = Modifier.width(7.dp))
-        Text(
-            text = cleanModel,
-            color = if (hasKey) MaterialTheme.colorScheme.onSurface else StatusWarning,
-            fontSize = TypeScale.label,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        if (isLoading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(12.dp),
-                strokeWidth = 1.6.dp,
-                color = MaterialTheme.colorScheme.primary
-            )
-        } else {
-            Icon(
-                imageVector = RunnerIcons.KeyboardArrowDown,
-                contentDescription = "Выбрать модель",
-                tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(16.dp)
-            )
+            exit = if (MotionSettings.enabled) {
+                fadeOut(MotionTokens.effectsFast()) + shrinkHorizontally(MotionTokens.spatialFast())
+            } else {
+                ExitTransition.None
+            }
+        ) {
+            val effort = effortState.activeEffort?.takeIf { it.isActive }
+                ?: lastVisibleEffort
+                ?: return@AnimatedVisibility
+            val effortTint = effortTintColor(effort)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .width(0.8.dp)
+                        .height(14.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                )
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .semantics(mergeDescendants = true) { role = Role.Button }
+                            .clickable { showEffortMenu = true }
+                            .padding(start = 8.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EffortLevelBars(
+                            activeBars = effort.bars,
+                            activeColor = effortTint,
+                            inactiveColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = effort.shortLabel,
+                            color = effortTint,
+                            fontSize = TypeScale.caption,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    ReasoningEffortMenu(
+                        expanded = showEffortMenu,
+                        supportedEfforts = effortState.supportedEfforts,
+                        activeEffort = effortState.activeEffort,
+                        isMandatory = effortState.isMandatory,
+                        onSelect = { selected ->
+                            showEffortMenu = false
+                            onSelectEffort(selected)
+                        },
+                        onDismiss = { showEffortMenu = false }
+                    )
+                }
+            }
         }
     }
 }
@@ -1603,8 +1783,8 @@ private fun ModelChip(
  */
 @Composable
 private fun EmptyChatState(
-    hasStoragePermission: Boolean = false,
     settings: AppSettings,
+    hasStoragePermission: Boolean = false,
     onSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1650,7 +1830,7 @@ private fun EmptyChatState(
             prompt = "Открой настройки телефона и проверь статус сети"
         ),
         EmptyStateSuggestion(
-            icon = RunnerIcons.Psychology,
+            icon = RunnerIcons.Telegram,
             title = "Поиск в Telegram",
             prompt = "Открой Telegram и найди последний чат"
         ),
@@ -1669,20 +1849,20 @@ private fun EmptyChatState(
     val allSuggestions: List<EmptyStateSuggestion> = if (isLive) {
         liveSuggestions
     } else {
-        val custom = settings.customPromptSuggestions
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .map { promptText ->
-                EmptyStateSuggestion(
-                    icon = RunnerIcons.ChatBubble,
-                    title = if (promptText.length > 24) {
-                        promptText.take(24).trimEnd() + "…"
-                    } else {
-                        promptText
-                    },
-                    prompt = promptText
-                )
-            }
+        val custom = deduplicateCustomPrompts(
+            defaultPrompts = defaultSuggestions.map { it.prompt },
+            customPrompts = settings.customPromptSuggestions
+        ).map { promptText ->
+            EmptyStateSuggestion(
+                icon = RunnerIcons.ChatBubble,
+                title = if (promptText.length > 24) {
+                    promptText.take(24).trimEnd() + "…"
+                } else {
+                    promptText
+                },
+                prompt = promptText
+            )
+        }
         mergeWithLiveHints(liveHints, defaultSuggestions, custom)
     }
 
@@ -1741,10 +1921,7 @@ private fun EmptyChatState(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(
-                    items = allSuggestions,
-                    key = { index, it -> "${index}_${it.title}_${it.prompt}" }
-                ) { _, suggestion ->
+                items(allSuggestions, key = { (it.liveHintKind?.name ?: "") + "_" + it.title + "_" + it.prompt }) { suggestion ->
                     EmptyStateChip(
                         suggestion = suggestion,
                         onClick = {
@@ -1796,9 +1973,9 @@ private val CLASSIC_LIVE_GREETING_TEMPLATES = listOf(
 
 @Composable
 private fun ClassicEmptyChatState(
-    hasStoragePermission: Boolean = false,
     settings: AppSettings,
     sessionId: String?,
+    hasStoragePermission: Boolean = false,
     onSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1939,7 +2116,7 @@ private fun ClassicEmptyChatState(
             prompt = "Открой настройки телефона и проверь статус сети"
         ),
         EmptyStateSuggestion(
-            icon = RunnerIcons.Psychology,
+            icon = RunnerIcons.Telegram,
             title = "Поиск в Telegram",
             prompt = "Открой Telegram и найди последний чат",
             isMint = true
@@ -1960,7 +2137,10 @@ private fun ClassicEmptyChatState(
     val allSuggestions: List<EmptyStateSuggestion> = if (isLive) {
         liveSuggestions
     } else {
-        val custom = settings.customPromptSuggestions.mapIndexed { index, promptText ->
+        val custom = deduplicateCustomPrompts(
+            defaultPrompts = defaultSuggestions.map { it.prompt },
+            customPrompts = settings.customPromptSuggestions
+        ).mapIndexed { index, promptText ->
             EmptyStateSuggestion(
                 icon = RunnerIcons.ChatBubble,
                 title = promptText.take(24),
@@ -2109,10 +2289,7 @@ private fun ClassicEmptyChatState(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(
-                    items = allSuggestions,
-                    key = { index, it -> "${index}_${it.title}_${it.prompt}" }
-                ) { _, suggestion ->
+                items(allSuggestions, key = { (it.liveHintKind?.name ?: "") + "_" + it.title + "_" + it.prompt }) { suggestion ->
                     EmptyStateChip(
                         suggestion = suggestion,
                         onClick = {
@@ -2130,6 +2307,25 @@ private fun ClassicEmptyChatState(
             Spacer(modifier = Modifier.height(10.dp))
         }
     }
+}
+
+internal fun deduplicateCustomPrompts(
+    defaultPrompts: List<String>,
+    customPrompts: List<String>
+): List<String> {
+    val seen = defaultPrompts
+        .map { it.trim().lowercase() }
+        .filter { it.isNotEmpty() }
+        .toMutableSet()
+    val result = mutableListOf<String>()
+    for (raw in customPrompts) {
+        val clean = raw.trim()
+        if (clean.isEmpty()) continue
+        if (seen.add(clean.lowercase())) {
+            result += clean
+        }
+    }
+    return result
 }
 
 @Composable
@@ -2185,7 +2381,7 @@ private fun mergeWithLiveHints(
                 (hasClipboardLive && item.title.contains("Буфер", ignoreCase = true))
     }
     return (liveChips + filteredBase + customSuggestions).distinctBy {
-        it.liveHintKind?.name ?: it.prompt
+        it.liveHintKind?.name ?: (it.title.lowercase() + "_" + it.prompt.lowercase())
     }
 }
 
@@ -2232,25 +2428,23 @@ private fun EmptyStateChip(
                     true
                 }
             }
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .background(
+                if (suggestion.liveHintKind != null) {
+                    accent.copy(alpha = 0.09f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                }
+            )
             .border(
                 BorderStroke(
-                    0.6.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    if (suggestion.liveHintKind != null) 0.8.dp else 0.6.dp,
+                    if (suggestion.liveHintKind != null) {
+                        accent.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    }
                 ),
                 RunnerShapes.pill
-            )
-            .then(
-                if (suggestion.liveHintKind != null) {
-                    Modifier
-                        .background(accent.copy(alpha = 0.09f))
-                        .border(
-                            BorderStroke(0.8.dp, accent.copy(alpha = 0.45f)),
-                            RunnerShapes.pill
-                        )
-                } else {
-                    Modifier
-                }
             )
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2410,12 +2604,11 @@ private fun MessageItem(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageItemContent(
-    canFork: Boolean = false,
-    onForkMessage: (String) -> Unit = {},
     message: ChatMessage,
     @Suppress("UNUSED_PARAMETER") isLastUserMessage: Boolean = false,
     isLastAssistantMessage: Boolean = false,
     isFinalAnswer: Boolean = false,
+    canFork: Boolean = false,
     onFollowUpClick: (String) -> Unit = {},
     showToolDetails: Boolean,
     showStats: Boolean,
@@ -2428,6 +2621,7 @@ private fun MessageItemContent(
     onRejectPlan: () -> Unit,
     onEditMessage: (String) -> Unit,
     onRetryMessage: (String) -> Unit,
+    onForkMessage: (String) -> Unit = {},
     onUndoTrash: (String) -> Unit,
     onOpenPreview: (WebPreviewSource) -> Unit,
     onOpenSources: (List<WebSource>) -> Unit,
@@ -2753,44 +2947,82 @@ private fun MessageImageGrid(imagePaths: List<String>) {
 
 @Composable
 private fun MessageImageItem(path: String) {
-    val context = LocalContext.current
-    val loadState = produceState<Pair<Boolean, ImageBitmap?>>(initialValue = false to null, key1 = path) {
-        val decoded = withContext(Dispatchers.IO) {
-            com.runner.app.util.ImageUtils.decodeOrientedBitmap(context, path, 400)?.asImageBitmap()
+    val imageState = produceState<ChatImageLoadState>(
+        initialValue = ChatImageLoadState.Loading,
+        key1 = path
+    ) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                val file = File(path)
+                if (!file.exists()) return@withContext ChatImageLoadState.Failed
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, options)
+                if (options.outWidth <= 0 || options.outHeight <= 0) {
+                    return@withContext ChatImageLoadState.Failed
+                }
+                var sampleSize = 1
+                while (options.outWidth / sampleSize > 400 || options.outHeight / sampleSize > 400) {
+                    sampleSize *= 2
+                }
+                options.inJustDecodeBounds = false
+                options.inSampleSize = sampleSize
+                val decoded = BitmapFactory.decodeFile(file.absolutePath, options)?.asImageBitmap()
+                if (decoded != null) {
+                    ChatImageLoadState.Ready(decoded)
+                } else {
+                    ChatImageLoadState.Failed
+                }
+            } catch (_: Exception) {
+                ChatImageLoadState.Failed
+            }
         }
-        value = true to decoded
     }
 
-    val (loaded, bitmap) = loadState.value
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = "Прикрепленное фото",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(100.dp)
-                .clip(RunnerShapes.small)
-        )
-    } else {
-        Box(
-            modifier = Modifier
-                .size(100.dp)
-                .clip(RunnerShapes.small)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-            contentAlignment = Alignment.Center
-        ) {
-            if (!loaded) {
+    when (val state = imageState.value) {
+        is ChatImageLoadState.Ready -> {
+            Image(
+                bitmap = state.bitmap,
+                contentDescription = "Прикрепленное фото",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(100.dp)
+                    .clip(RunnerShapes.small)
+            )
+        }
+        ChatImageLoadState.Loading -> {
+            Box(
+                modifier = Modifier
+                    .size(100.dp)
+                    .clip(RunnerShapes.small)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center
+            ) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-            } else {
+            }
+        }
+        ChatImageLoadState.Failed -> {
+            Box(
+                modifier = Modifier
+                    .size(100.dp)
+                    .clip(RunnerShapes.small)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
                     imageVector = RunnerIcons.BrokenImage,
                     contentDescription = "Изображение недоступно",
                     tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }
     }
+}
+
+private sealed interface ChatImageLoadState {
+    data object Loading : ChatImageLoadState
+    data class Ready(val bitmap: ImageBitmap) : ChatImageLoadState
+    data object Failed : ChatImageLoadState
 }
 
 /**
@@ -3025,14 +3257,36 @@ private fun LiveTaskStrip(
 private fun LiveReasoningBlock(reasoning: String, classicLook: Boolean = false) {
     val tail = remember(reasoning) { reasoning.takeLast(700).trim() }
     if (tail.isEmpty()) return
+    if (!classicLook) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(horizontal = 24.dp, vertical = 4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = tail,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                fontSize = TypeScale.caption,
+                lineHeight = 16.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        return
+    }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RunnerShapes.medium,
-        border = if (classicLook) {
-            BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-        } else {
-            null
-        },
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 2.dp)
@@ -3040,7 +3294,7 @@ private fun LiveReasoningBlock(reasoning: String, classicLook: Boolean = false) 
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = RunnerIcons.Psychology,
+                    imageVector = RunnerIcons.Lightbulb,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.size(14.dp)
@@ -3074,11 +3328,19 @@ private fun ReasoningBlock(
     classicLook: Boolean = false
 ) {
     if (reasoning.isNullOrBlank()) return
+    if (!classicLook) {
+        InlineThoughtDisclosure(
+            reasoning = reasoning,
+            reasoningMs = reasoningMs,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        return
+    }
 
     var expanded by remember { mutableStateOf(false) }
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = MotionTokens.fluidSpring(),
+        animationSpec = MotionTokens.spatialFast(),
         label = "reasoning_chevron"
     )
 
@@ -3108,7 +3370,11 @@ private fun ReasoningBlock(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                imageVector = RunnerIcons.Psychology,
+                imageVector = if (reasoningMs != null && reasoningMs > 0) {
+                    RunnerIcons.Schedule
+                } else {
+                    RunnerIcons.Lightbulb
+                },
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.size(15.dp)
@@ -3149,7 +3415,7 @@ private fun ReasoningBlock(
 }
 
 /** Компактная длительность: 480 мс, 2.4 с, 1 мин 12 с. */
-private fun formatDuration(millis: Long): String = when {
+internal fun formatDuration(millis: Long): String = when {
     millis < 1000L -> "$millis мс"
     millis < 60_000L -> "%.1f с".format(millis / 1000.0)
     else -> {
@@ -3183,7 +3449,7 @@ private fun StreamingBubble(text: String, classicLook: Boolean = false) {
  * После решения кнопки гаснут (awaitingDecision=false), карточка остаётся историей.
  */
 @Composable
-private fun PlanCard(
+internal fun PlanCard(
     message: ChatMessage,
     awaitingDecision: Boolean,
     stepStates: List<PlanStepState> = emptyList(),
@@ -3206,7 +3472,7 @@ private fun PlanCard(
     var expanded by remember(message.id) { mutableStateOf(awaitingDecision) }
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = MotionTokens.fluidSpring(),
+        animationSpec = MotionTokens.spatialFast(),
         label = "plan_chevron"
     )
     LaunchedEffect(awaitingDecision) {
@@ -3217,9 +3483,7 @@ private fun PlanCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
         shape = RunnerShapes.medium,
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(animationSpec = MotionTokens.fluidSpring())
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
@@ -3263,7 +3527,12 @@ private fun PlanCard(
                 )
             }
 
-            if (expanded) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                 Spacer(modifier = Modifier.height(8.dp))
@@ -3327,9 +3596,15 @@ private fun PlanCard(
                         lineHeight = 17.sp
                     )
                 }
+                }
             }
 
-            if (awaitingDecision) {
+            AnimatedVisibility(
+                visible = awaitingDecision,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
@@ -3357,13 +3632,14 @@ private fun PlanCard(
                         Text("Отклонить", fontSize = TypeScale.label)
                     }
                 }
+                }
             }
         }
     }
 }
 
 /** Те же правила, что у парсера модели: строки "N. ..." / "N) ...". */
-private fun parsePlanStepsUi(text: String): List<String> {
+internal fun parsePlanStepsUi(text: String): List<String> {
     val stepRegex = Regex("""^\s*\d+[.)]\s*(.+?)\s*$""")
     return text.lines()
         .mapNotNull { line -> stepRegex.find(line)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() } }
@@ -3412,8 +3688,33 @@ internal fun computePlanStepStates(
     }
 }
 
+internal fun formatPlanHeaderSubtitle(
+    planStepsCount: Int,
+    stepStates: List<PlanStepState>,
+    planAwaiting: Boolean,
+    isActiveTurn: Boolean
+): String? {
+    if (planStepsCount <= 0) return null
+    if (planAwaiting) {
+        return "Ожидает утверждения · ${PluralUtils.steps(planStepsCount)}"
+    }
+    if (stepStates.isEmpty()) {
+        return if (isActiveTurn) {
+            "Выполняется план · ${PluralUtils.steps(planStepsCount)}"
+        } else {
+            "План · ${PluralUtils.steps(planStepsCount)}"
+        }
+    }
+    val current = stepStates.indexOfFirst { it != PlanStepState.DONE }
+    return if (current < 0) {
+        "План выполнен"
+    } else {
+        "Шаг ${current + 1} из $planStepsCount"
+    }
+}
+
 /** Ниже этого порога «Думал N мс» считаем шумом и не показываем. */
-private const val MIN_VISIBLE_REASONING_MS = 1_000L
+internal const val MIN_VISIBLE_REASONING_MS = 1_000L
 
 /**
  * Элемент ленты чата: одиночное сообщение либо лента хода задачи
@@ -3547,7 +3848,7 @@ private fun appendSegment(
     out: MutableList<ChatListItem>
 ) {
     val meaningful = segment.filterNot {
-        it.role == MessageRole.ASSISTANT && it.content.isBlank()
+        it.role == MessageRole.ASSISTANT && it.content.isBlank() && it.reasoningText.isNullOrBlank()
     }
     if (meaningful.isEmpty()) return
 
@@ -3607,6 +3908,7 @@ private fun TaskActivityCard(
     planAwaitingId: String?,
     isRunning: Boolean,
     isActiveTurn: Boolean,
+    isStreamingAnswer: Boolean = false,
     onUndoTrash: (String) -> Unit,
     onOpenPreview: (WebPreviewSource) -> Unit,
     onOpenSources: (List<WebSource>) -> Unit,
@@ -3614,6 +3916,24 @@ private fun TaskActivityCard(
     onApprovePlan: () -> Unit,
     onRejectPlan: () -> Unit
 ) {
+    if (!classicLook) {
+        AgentTurnView(
+            messages = messages,
+            showDetails = showDetails,
+            showStats = showStats,
+            planAwaitingId = planAwaitingId,
+            isRunning = isRunning,
+            isActiveTurn = isActiveTurn,
+            isStreamingAnswer = isStreamingAnswer,
+            onUndoTrash = onUndoTrash,
+            onOpenPreview = onOpenPreview,
+            onOpenSources = onOpenSources,
+            onOpenChanges = onOpenChanges,
+            onApprovePlan = onApprovePlan,
+            onRejectPlan = onRejectPlan
+        )
+        return
+    }
     val toolMessages = remember(messages) { messages.filter { it.role == MessageRole.TOOL_EXECUTION } }
     val planMessage = remember(messages) { messages.firstOrNull { it.role == MessageRole.PLAN } }
     val planSteps = remember(planMessage?.content) {
@@ -3625,7 +3945,6 @@ private fun TaskActivityCard(
     val stepStates = remember(planTools, toolMessages) {
         computePlanStepStates(planTools, toolMessages)
     }
-    val currentPlanStep = stepStates.indexOfFirst { it != PlanStepState.DONE }
     val allChanges = remember(messages) { messages.flatMap { it.fileChanges } }
     val distinctSources = remember(toolMessages) {
         toolMessages.flatMap { it.sources }.distinctBy { it.url }.size
@@ -3736,13 +4055,15 @@ private fun TaskActivityCard(
                         fontSize = TypeScale.label,
                         fontWeight = FontWeight.Medium
                     )
-                    if (planSteps.isNotEmpty()) {
+                    val planSubtitle = formatPlanHeaderSubtitle(
+                        planStepsCount = planSteps.size,
+                        stepStates = stepStates,
+                        planAwaiting = planAwaiting,
+                        isActiveTurn = isActiveTurn
+                    )
+                    if (planSubtitle != null) {
                         Text(
-                            text = if (currentPlanStep < 0) {
-                                "План выполнен"
-                            } else {
-                                "Шаг ${currentPlanStep + 1} из ${planSteps.size}"
-                            },
+                            text = planSubtitle,
                             color = MaterialTheme.colorScheme.outline,
                             fontSize = TypeScale.micro
                         )
@@ -3758,13 +4079,18 @@ private fun TaskActivityCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                 }
+                val classicChevronRotation by animateFloatAsState(
+                    targetValue = if (expanded) 180f else 0f,
+                    animationSpec = MotionTokens.spatialFast(),
+                    label = "classic_activity_chevron"
+                )
                 Icon(
                     imageVector = RunnerIcons.KeyboardArrowDown,
                     contentDescription = if (expanded) "Свернуть" else "Развернуть",
                     tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                     modifier = Modifier
                         .size(14.dp)
-                        .graphicsLayer { rotationZ = if (expanded) 180f else 0f }
+                        .graphicsLayer { rotationZ = classicChevronRotation }
                 )
             }
 
@@ -3856,7 +4182,7 @@ private fun currentActivityElapsed(
     return (end - startedAt).coerceAtLeast(0L)
 }
 
-private fun formatTimelineElapsed(millis: Long): String {
+internal fun formatTimelineElapsed(millis: Long): String {
     val totalSeconds = (millis / 1000).coerceAtLeast(0)
     val hours = totalSeconds / 3600
     val minutes = (totalSeconds % 3600) / 60
@@ -3982,22 +4308,12 @@ private fun TimelineStepRow(
     val undoRef = remember(message.toolOutput) {
         TrashStore.undoRefFromOutput(message.toolOutput)
     }
-    val preview = remember(
-        message.toolArgs,
-        message.toolOutput,
-        message.isRunning,
-        message.isError,
-        message.isDeclined
-    ) {
-        if (message.isRunning || message.isError || message.isDeclined) {
-            null
-        } else {
-            findWebPreviewInToolCall(
-                toolName = message.toolName.orEmpty(),
-                args = message.toolArgs,
-                output = message.toolOutput
-            )
-        }
+    val preview = remember(message.toolArgs, message.toolOutput) {
+        findWebPreviewInToolCall(
+            toolName = message.toolName.orEmpty(),
+            args = message.toolArgs,
+            output = message.toolOutput
+        )
     }
     val shape = RunnerShapes.small
     val runningBackground = if (message.isRunning) {
@@ -4185,7 +4501,7 @@ private fun ToolCard(
     val context = LocalContext.current
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = MotionTokens.fluidSpring(),
+        animationSpec = MotionTokens.spatialFast(),
         label = "chevron_rotation"
     )
     val hasDetails = showDetails && (
@@ -4358,22 +4674,12 @@ private fun ToolCard(
 
             // Превью показываем и в свёрнутой карточке: агент только что создал
             // страницу, и лишний тап для её открытия ни к чему
-            val preview = remember(
-                message.toolArgs,
-                message.toolOutput,
-                message.isRunning,
-                message.isError,
-                message.isDeclined
-            ) {
-                if (message.isRunning || message.isError || message.isDeclined) {
-                    null
-                } else {
-                    findWebPreviewInToolCall(
-                        toolName = message.toolName.orEmpty(),
-                        args = message.toolArgs,
-                        output = message.toolOutput
-                    )
-                }
+            val preview = remember(message.toolArgs, message.toolOutput) {
+                findWebPreviewInToolCall(
+                    toolName = message.toolName.orEmpty(),
+                    args = message.toolArgs,
+                    output = message.toolOutput
+                )
             }
             if (preview != null) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -4672,7 +4978,7 @@ private fun changeTotals(changes: List<FileChange>): ChangeTotals {
 }
 
 @Composable
-private fun changeIcon(kind: FileChangeKind): ImageVector = when (kind) {
+internal fun changeIcon(kind: FileChangeKind): ImageVector = when (kind) {
     FileChangeKind.CREATED -> RunnerIcons.Add
     FileChangeKind.MODIFIED -> RunnerIcons.Edit
     FileChangeKind.DELETED -> RunnerIcons.Delete
@@ -4682,7 +4988,7 @@ private fun changeIcon(kind: FileChangeKind): ImageVector = when (kind) {
 }
 
 @Composable
-private fun changeColor(kind: FileChangeKind): Color = when (kind) {
+internal fun changeColor(kind: FileChangeKind): Color = when (kind) {
     FileChangeKind.CREATED, FileChangeKind.DIR_CREATED -> StatusSuccess
     FileChangeKind.MODIFIED -> MaterialTheme.colorScheme.primary
     FileChangeKind.DELETED -> StatusWarning
@@ -4909,7 +5215,7 @@ private fun diffAnnotated(diff: String): AnnotatedString {
  * Тап открывает шторку. Домены важнее номеров: человек узнаёт сайт до клика.
  */
 @Composable
-private fun WebSourcesRow(
+internal fun WebSourcesRow(
     sources: List<WebSource>,
     onClick: () -> Unit
 ) {
@@ -5155,7 +5461,7 @@ private fun ReadOnlyBadge() {
  * чтобы исправление ошибки было в один тап, а не в три.
  */
 @Composable
-private fun UndoTrashButton(label: String, onClick: () -> Unit) {
+internal fun UndoTrashButton(label: String, onClick: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val shape = RunnerShapes.small
     Box(
@@ -5194,7 +5500,7 @@ private fun UndoTrashButton(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ToolStatusIcon(message: ChatMessage) {
+internal fun ToolStatusIcon(message: ChatMessage) {
     // Компактный статус: маленькая точка вместо иконки 15dp.
     // Зелёная — успех, красная — ошибка, серая — отклонено/ожидание.
     when {
@@ -5242,7 +5548,6 @@ private fun getErrorHint(text: String): String? {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NoticeBanner(
     text: String,
@@ -5292,15 +5597,15 @@ private fun NoticeBanner(
 
         if (action != null || isError) {
             val context = LocalContext.current
-            FlowRow(
+            Row(
                 modifier = Modifier.padding(start = 24.dp, top = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 if (action != null) {
                     val label = when (action) {
                         MessageAction.OPEN_SETTINGS -> "Открыть настройки"
                         MessageAction.OPEN_PROVIDER -> "Открыть провайдера"
-                        MessageAction.OPEN_MODELS -> if (isError) "Сменить модель" else "Выбрать модель"
+                        MessageAction.OPEN_MODELS -> "Сменить модель"
                         MessageAction.GRANT_STORAGE -> "Выдать доступ"
                         MessageAction.EXECUTE_DRY_RUN -> "Выполнить"
                         MessageAction.TEST_CONNECTION -> "Проверить соединение"
@@ -5682,6 +5987,13 @@ private fun ConfirmationBottomSheet(
                 }
             }
 
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
             if (classicLook) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -5795,11 +6107,7 @@ private fun ConfirmationBottomSheet(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         request.items.forEach { item ->
                             val checked = item.id in selectedIds
                             Row(
@@ -5891,6 +6199,7 @@ private fun ConfirmationBottomSheet(
                         )
                     }
                 }
+            }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -6047,11 +6356,7 @@ private fun SmartFollowUpRow(
     }
 }
 
-
-/**
- * Компактный живой индикатор заполнения бюджета контекста в шапке чата.
- * Нейтральный до 75%, жёлтый/янтарный после 75%, красный после 90%.
- */
+/** Живой компактный индикатор заполнения бюджета контекста в шапке чата. */
 @Composable
 private fun ContextUsageBadge(
     usage: ContextUsage,
@@ -6168,15 +6473,15 @@ private fun ContextUsageDialog(
                 )
                 Text(
                     text = when {
-                        usage.isCritical -> "Контекст почти заполнен — старые сообщения начнут обрезаться автоматически. Рекомендуем сжать историю или перенести сводку в новый чат."
-                        usage.isWarning -> "История занимает больше 75% бюджета. Сжатие освободит память и снизит расход токенов."
-                        else -> "По достижении 100% старые сообщения автоматически обрезаются, чтобы запрос помещался в окно модели."
+                        usage.isCritical -> "Контекст почти заполнен — старые сообщения начнут обрезаться автоматически. Рекомендуем сжать историю или открыть новый чат со сводкой."
+                        usage.isWarning -> "История занимает больше 75% бюджета. Можно заранее сжать контекст, чтобы модель не теряла ранние детали."
+                        else -> "Запаса памяти достаточно. Вы можете в любой момент сжать историю командой /compact или перенести сводку в новый чат."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
-                    lineHeight = 16.sp
+                    lineHeight = 17.sp
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(
                         onClick = onCompact,
                         enabled = !isRunning,

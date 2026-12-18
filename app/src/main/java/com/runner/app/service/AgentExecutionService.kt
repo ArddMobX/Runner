@@ -58,18 +58,18 @@ class AgentExecutionService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_RELEASE -> {
-                // Задача завершилась сама. Гасим службу, но НЕ трогаем
-                // обработчики «Стоп»: это обычное завершение, а не остановка
-                // пользователем. Раньше здесь вызывался тот же колбэк, что и
-                // у кнопки, и завершение задачи обрывало озвучку ответа,
-                // которую только что запустил авто-speak.
-                activeTasks.set(0)
-                stopForegroundAndSelf()
+                // Задача завершилась сама. НЕ сбрасываем счётчик activeTasks:
+                // пока ACTION_RELEASE шёл по очереди Intent, параллельная задача
+                // могла уже вызвать start() (activeTasks >= 1). Гасим службу
+                // только когда активных задач действительно не осталось.
+                if (shouldStopServiceOnRelease()) {
+                    stopForegroundAndSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_UPDATE_STATUS -> {
                 val status = intent.getStringExtra(EXTRA_STATUS)
-                if (!status.isNullOrBlank()) {
+                if (!status.isNullOrBlank() && activeTasks.get() > 0) {
                     currentStatusText = status
                     val manager = getSystemService(NotificationManager::class.java)
                     manager?.notify(NOTIFICATION_ID, createNotification(currentStatusText))
@@ -80,44 +80,34 @@ class AgentExecutionService : Service() {
                 if (!status.isNullOrBlank()) {
                     currentStatusText = status
                 }
-                // Если прежний экземпляр службы уничтожался в момент старта новой задачи
-                // и onDestroy обнулил счётчик, восстанавливаем его минимум до 1.
-                activeTasks.updateAndGet { current -> if (current <= 0) 1 else current }
+                val notification = createNotification(currentStatusText)
+                // Сначала всегда выполняем startForeground(), чтобы соблюсти 5-секундный
+                // контракт startForegroundService() даже если задача успела завершиться
+                // до доставки этого Intent.
+                if (!startForegroundSafely(notification)) {
+                    return START_NOT_STICKY
+                }
+                if (shouldStopServiceOnRelease()) {
+                    stopForegroundAndSelf()
+                    return START_NOT_STICKY
+                }
                 acquireLocks()
                 // Продление на случай задачи длиннее таймаута блокировки.
                 scheduleLockRenewal()
-                enterForeground(createNotification(currentStatusText))
             }
             else -> {
-                if (wakeLock == null) {
-                    acquireLocks()
-                    scheduleLockRenewal()
-                    enterForeground(createNotification(currentStatusText))
+                if (shouldStopServiceOnRelease()) {
+                    stopForegroundAndSelf()
+                } else if (wakeLock == null) {
+                    val notification = createNotification(currentStatusText)
+                    if (startForegroundSafely(notification)) {
+                        acquireLocks()
+                        scheduleLockRenewal()
+                    }
                 }
             }
         }
         return START_NOT_STICKY
-    }
-
-    private fun enterForeground(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
-    }
-
-    override fun onTimeout(startId: Int, fgsType: Int) {
-        // Android 15 (API 35) ограничивает dataSync foreground-службы 6 часами за 24ч
-        // и вызывает onTimeout: без немедленной остановки система роняет процесс
-        // с RemoteServiceException.
-        Log.w(TAG, "достигнут системный таймаут foreground-службы (type=$fgsType), останавливаемся")
-        activeTasks.set(0)
-        stopForegroundAndSelf()
     }
 
     private fun acquireLocks() {
@@ -214,13 +204,44 @@ class AgentExecutionService : Service() {
         stopSelf()
     }
 
+    private fun startForegroundSafely(notification: Notification): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: Exception) {
+            // Android 12+ / 15: ForegroundServiceStartNotAllowedException при
+            // исчерпании 6-часового лимита dataSync или старте из фона.
+            Log.w(TAG, "startForeground отклонён системой", e)
+            cancelLockRenewal()
+            releaseLocks()
+            stopSelf()
+            false
+        }
+    }
+
+    /**
+     * Обязательный колбэк Android 15 (API 35) для foreground-службы типа `dataSync`.
+     * По истечении 6-часового лимита система даёт несколько секунд на вызов stopSelf(),
+     * иначе роняет процесс с RemoteServiceException / ANR.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "достигнут системный лимит времени dataSync (startId=$startId, fgsType=$fgsType)")
+        fireStopHandlers()
+        activeTasks.set(0)
+        stopForegroundAndSelf()
+    }
+
     override fun onDestroy() {
         cancelLockRenewal()
         releaseLocks()
-        // Если система уничтожила службу извне, сбрасываем счётчик активных задач,
-        // иначе будущие вызовы release() не совпадут с previous == 1 и FGS/WakeLock
-        // останутся зажатыми навсегда.
-        activeTasks.set(0)
         super.onDestroy()
     }
 
@@ -339,8 +360,21 @@ class AgentExecutionService : Service() {
             }
         }
 
+        internal fun markTaskStarted(): Int = activeTasks.incrementAndGet()
+
+        internal fun markTaskReleased(): Boolean =
+            activeTasks.getAndUpdate { current -> if (current > 0) current - 1 else 0 } == 1
+
+        internal fun shouldStopServiceOnRelease(): Boolean = activeTasks.get() <= 0
+
+        internal fun activeTaskCountForTest(): Int = activeTasks.get()
+
+        internal fun resetActiveTasksForTest() {
+            activeTasks.set(0)
+        }
+
         fun start(context: Context, status: String = "Выполняется…") {
-            activeTasks.incrementAndGet()
+            markTaskStarted()
             try {
                 val intent = Intent(context, AgentExecutionService::class.java).apply {
                     action = ACTION_START
@@ -352,7 +386,7 @@ class AgentExecutionService : Service() {
                     context.startService(intent)
                 }
             } catch (e: Exception) {
-                activeTasks.decrementAndGet()
+                activeTasks.updateAndGet { current -> if (current > 0) current - 1 else 0 }
                 // Молчать нельзя: без foreground-службы задача останется без
                 // wake-lock, и это выглядит как «телефон сам уснул».
                 Log.w(TAG, "не удалось запустить службу выполнения задач", e)
@@ -381,11 +415,10 @@ class AgentExecutionService : Service() {
          * ни одной — иначе завершение задачи в оверлее обрывало бы основную.
          */
         fun release(context: Context) {
-            val previous = activeTasks.getAndUpdate { current -> if (current > 0) current - 1 else 0 }
             // Только последняя задача гасит службу. Если задач не осталось
             // (принудительная остановка уже была) — новый интент не нужен:
             // служба создалась бы ради немедленной остановки.
-            if (previous != 1) return
+            if (!markTaskReleased()) return
             try {
                 val intent = Intent(context, AgentExecutionService::class.java).apply {
                     action = ACTION_RELEASE

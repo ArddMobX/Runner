@@ -6,8 +6,11 @@ import android.net.Uri
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
+import java.io.File
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,8 +52,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONObject
 import com.runner.app.ui.components.RunnerIcons
-import java.io.ByteArrayInputStream
-import java.io.File
 
 /**
  * Источник превью: либо разметка прямо из сообщения, либо файл на диске,
@@ -232,15 +233,11 @@ fun WebPreviewDialog(
     var webView by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
     var reloadToken by remember { mutableStateOf(0) }
-    val allowedDirCanonical = remember(source.filePath) {
-        source.filePath?.let { path ->
-            runCatching { File(path).canonicalFile.parentFile?.canonicalPath }.getOrNull()
-        }
-    }
 
     DisposableEffect(Unit) {
         onDispose {
             webView?.stopLoading()
+            webView?.loadUrl("about:blank")
             webView?.destroy()
             webView = null
         }
@@ -319,6 +316,11 @@ fun WebPreviewDialog(
                 )
 
                 Box(modifier = Modifier.weight(1f)) {
+                    val allowedDirCanonicalPath = remember(source.filePath) {
+                        source.filePath?.let { path ->
+                            runCatching { File(path).canonicalFile.parentFile?.canonicalPath }.getOrNull()
+                        }
+                    }
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { context ->
@@ -329,9 +331,10 @@ fun WebPreviewDialog(
                                 settings.loadWithOverviewMode = true
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 // Доступ к файлам нужен только когда грузим файл с диска;
-                                // для разметки из сообщения он выключен, а кросс-файловые
-                                // запросы (XHR/fetch на file://) запрещены всегда.
+                                // для разметки из сообщения он выключен, а межфайловый
+                                // доступ из file:// заблокирован всегда.
                                 settings.allowFileAccess = source.filePath != null
                                 settings.allowContentAccess = false
                                 @Suppress("DEPRECATION")
@@ -340,34 +343,43 @@ fun WebPreviewDialog(
                                 settings.allowUniversalAccessFromFileURLs = false
                                 setBackgroundColor(0xFF0A0A0C.toInt())
                                 webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        loading = false
+                                    }
+
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): Boolean {
                                         val uri = request?.url ?: return true
-                                        return !isPreviewUrlAllowed(uri, allowedDirCanonical)
+                                        val scheme = uri.scheme?.lowercase().orEmpty()
+                                        if (scheme == "file" &&
+                                            isAllowedWebPreviewFilePath(uri.path, allowedDirCanonicalPath)
+                                        ) {
+                                            return false
+                                        }
+                                        // Блокируем все внешние URL, intent://, javascript:, content://
+                                        // и file:// за пределами папки просматриваемого файла.
+                                        return true
                                     }
 
                                     override fun shouldInterceptRequest(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): WebResourceResponse? {
-                                        val uri = request?.url ?: return null
+                                        val uri = request?.url ?: return blockedWebPreviewResponse()
                                         val scheme = uri.scheme?.lowercase().orEmpty()
-                                        if (scheme == "content" ||
-                                            (scheme == "file" && !isFileUriInsideDir(uri, allowedDirCanonical))
-                                        ) {
-                                            return WebResourceResponse(
-                                                "text/plain",
-                                                "UTF-8",
-                                                ByteArrayInputStream(ByteArray(0))
-                                            )
+                                        return when (scheme) {
+                                            "file" -> {
+                                                if (isAllowedWebPreviewFilePath(uri.path, allowedDirCanonicalPath)) {
+                                                    null
+                                                } else {
+                                                    blockedWebPreviewResponse()
+                                                }
+                                            }
+                                            "about", "data", "blob" -> null
+                                            else -> blockedWebPreviewResponse()
                                         }
-                                        return super.shouldInterceptRequest(view, request)
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        loading = false
                                     }
                                 }
                                 webChromeClient = WebChromeClient()
@@ -404,19 +416,21 @@ fun WebPreviewDialog(
     }
 }
 
-private fun isFileUriInsideDir(uri: Uri, allowedDirCanonical: String?): Boolean {
-    if (allowedDirCanonical.isNullOrBlank()) return false
-    val path = uri.path ?: return false
-    val canonical = runCatching { File(path).canonicalPath }.getOrNull() ?: return false
-    return canonical == allowedDirCanonical || canonical.startsWith("$allowedDirCanonical/")
-}
+private fun blockedWebPreviewResponse(): WebResourceResponse =
+    WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
 
-private fun isPreviewUrlAllowed(uri: Uri, allowedDirCanonical: String?): Boolean {
-    return when (uri.scheme?.lowercase().orEmpty()) {
-        "about" -> true
-        "http", "https" -> true
-        "file" -> isFileUriInsideDir(uri, allowedDirCanonical)
-        else -> false
+internal fun isAllowedWebPreviewFilePath(
+    uriPath: String?,
+    allowedDirCanonicalPath: String?
+): Boolean {
+    if (uriPath.isNullOrBlank() || allowedDirCanonicalPath.isNullOrBlank()) return false
+    return try {
+        val root = File(allowedDirCanonicalPath).canonicalPath.replace('\\', '/').trimEnd('/')
+        if (root.isBlank() || root == "/") return false
+        val target = File(uriPath).canonicalPath.replace('\\', '/').trimEnd('/')
+        target == root || target.startsWith("$root/")
+    } catch (_: Exception) {
+        false
     }
 }
 
