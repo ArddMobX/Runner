@@ -133,6 +133,7 @@ fun ModelPickerSheet(
             sourceProviders.flatMap { prov ->
                 prov.models
                     .filter { ModelCatalog.isChatAndToolModel(it.id, it.name) }
+                    .ifEmpty { prov.models }
                     .map { DisplayModel(model = it, providerId = prov.id, providerName = prov.name) }
             }.filter { item ->
                 if (query.isBlank()) true else {
@@ -147,6 +148,7 @@ fun ModelPickerSheet(
             val provider = currentProvider
             provider.models
                 .filter { ModelCatalog.isChatAndToolModel(it.id, it.name) }
+                .ifEmpty { provider.models }
                 .filter { model ->
                     if (query.isBlank()) true else {
                         val q = query.trim()
@@ -439,7 +441,7 @@ fun ModelPickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        manualId = (currentProvider ?: activeProvider)?.selectedModel.orEmpty()
+                        manualId = (currentProvider ?: activeProvider)?.activeModel.orEmpty()
                         manualMode = true
                     }
                     .padding(horizontal = 20.dp, vertical = 12.dp),
@@ -492,7 +494,8 @@ fun ModelPickerSheet(
                         items = displayModels,
                         key = { "${it.providerId}:${it.model.id}" }
                     ) { item ->
-                        val isActive = item.providerId == activeProviderId && item.model.id == activeProvider?.selectedModel
+                        val isActive = item.providerId == activeProviderId &&
+                                item.model.id.removePrefix("models/") == activeProvider?.activeModel
                         val isFavorite = favoriteModels.contains("${item.providerId}:${item.model.id}") ||
                                 favoriteModels.contains(item.model.id)
                         ModelRow(

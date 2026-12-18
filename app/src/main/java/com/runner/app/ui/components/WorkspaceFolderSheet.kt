@@ -161,7 +161,11 @@ fun WorkspaceFolderSheet(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onWorkingDirChange(resolved)
             } else {
-                Toast.makeText(context, "Выбрана папка: $uri", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    "Не удалось определить путь к папке. Выберите папку в памяти устройства или введите путь вручную.",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }

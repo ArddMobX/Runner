@@ -96,7 +96,7 @@ jobs:
             name="${pair%%:*}"
             value="${pair#*:}"
             if [ -z "$value" ]; then
-              echo "::error::Секрет $name не подставлен или пуст."
+              echo "::warning::Секрет $name не подставлен или пуст."
               missing=1
             fi
           done
@@ -115,37 +115,24 @@ jobs:
           fi
           echo "ok=$([ "$missing" = "0" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-      # Ключ подписи кладётся в файл вне рабочего каталога, чтобы не попасть
-      # ни в git, ни в артефакты.
+      # Единое условие для всех шагов подписи и публикации релиза —
+      # steps.signing.outputs.ok == 'true' (проверены все 4 секрета).
       - name: Decode signing keystore
         id: keystore
+        if: steps.signing.outputs.ok == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "Секрет KEYSTORE_BASE64 не задан — release собираться не будет."
-            exit 0
-          fi
           mkdir -p "$RUNNER_TEMP/signing"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/release.jks"
           echo "configured=true" >> "$GITHUB_OUTPUT"
           echo "размер ключа: $(stat -c%s "$RUNNER_TEMP/signing/release.jks") байт"
 
-      # Пароли пишутся в файл свойств, а НЕ передаются аргументами -P.
-      #
-      # Причина: GitHub подставляет значение секрета прямо в текст команды,
-      # и символы вроде кавычки, обратного слеша, $ или пробела ломают разбор
-      # строки шеллом. Диагностика показала, что значения до сборки доходят
-      # (длины 7 и 7, файл ключа на месте, конфигурация создана), но до
-      # SigningConfig не доживают — значит портятся именно на подстановке.
-      #
-      # Здесь значение попадает в переменную окружения (это делает сам GitHub,
-      # без участия shell), а в файл его пишет python: никакой разбор
-      # спецсимволов вообще не участвует.
+      # Пароли пишутся в файл свойств, а НЕ передаются аргументами -P,
+      # чтобы спецсимволы (кавычки, обратный слэш, $) не ломались шеллом.
       - name: Configure signing properties
         id: signprops
-        if: steps.keystore.outputs.configured == 'true'
+        if: steps.signing.outputs.ok == 'true'
         env:
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS_VALUE: ${{ secrets.KEY_ALIAS }}
@@ -165,12 +152,6 @@ jobs:
           ]
 
           def escape(value):
-              # В формате .properties обратный слэш, двоеточие, знак равенства и
-              # ведущий пробел служебные, а \n и \t — управляющие
-              # последовательности. Без экранирования значение портится молча:
-              # путь C:\Temp\runners превращался в "C:Temp" + перевод строки,
-              # проверка существования файла давала false, конфигурация подписи
-              # не создавалась, и AGP падал с отсутствующим keyPassword.
               out = []
               for i, ch in enumerate(value.strip()):
                   if ch == "\\":
@@ -200,35 +181,58 @@ jobs:
           PYEOF
           echo "properties=$PROPS" >> "$GITHUB_OUTPUT"
 
+      - name: Run unit tests and lint
+        id: check
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          set +e
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest lintDebug \
+            --stacktrace --console=plain --no-daemon > check.log 2>&1
+          status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "--- последние строки тестов и lint ---"
+          tail -30 check.log || true
+
+          if [ "$status" != "0" ]; then
+            {
+              echo "### Тесты или Lint упали (код $status)"
+              echo
+              echo '```'
+              awk '/What went wrong/,/^\* Try:|^\* Get more help|^BUILD FAILED/' check.log | head -40
+              echo '--- хвост вывода ---'
+              tail -25 check.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          exit $status
+
       - name: Build APK
         id: build
+        if: steps.check.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 25
         run: |
           set +e
           chmod +x gradlew
 
-          TASKS="assembleDebug"
-          SIGNING_ARGS=""
+          TASKS=(assembleDebug)
+          SIGNING_ARGS=()
           # Release собирается, только если все четыре секрета подставлены.
-          # Пароли берутся из файла свойств (см. шаг выше): в командную строку
-          # они не попадают, поэтому спецсимволы ничего не ломают.
           if [ "${{ steps.signing.outputs.ok }}" = "true" ]; then
-            TASKS="assembleDebug assembleRelease"
-            # Из командной строки передаётся только путь к ключу. Пароли Gradle
-            # читает из файла свойств, путь к которому передан как
-            # -PsigningPropertiesFile.
-            SIGNING_ARGS=(-P"RUNNER_KEYSTORE_PATH=$RUNNER_TEMP/signing/release.jks")
+            TASKS=(assembleDebug assembleRelease)
+            SIGNING_ARGS=(
+              -P"signingPropertiesFile=${{ steps.signprops.outputs.properties }}"
+              -P"RUNNER_KEYSTORE_PATH=$RUNNER_TEMP/signing/release.jks"
+            )
             echo "release собирается, ключ: $RUNNER_TEMP/signing/release.jks"
           else
             echo "Секреты подписи неполные — release не собираю, будет только debug."
           fi
 
-          # console=plain и отсутствие пайпа: пайп с tee держит вывод и мешает
-          # видеть прогресс; лог всё равно нужен, поэтому пишем его через
-          # перенаправление, а в консоль выводим хвост.
-          ./gradlew $TASKS generateApkSha256 \
-            -PsigningPropertiesFile="${{ steps.signprops.outputs.properties }}" \
+          ./gradlew "${TASKS[@]}" generateApkSha256 \
             "${SIGNING_ARGS[@]}" \
             -PrunnerVersionCode="${{ github.run_number }}" \
             -PrunnerVersionName="1.0.${{ github.run_number }}" \
@@ -238,16 +242,11 @@ jobs:
           echo "--- последние строки вывода сборки ---"
           tail -30 build.log || true
 
-          # Логи шагов закрыты авторизацией, поэтому при падении выкладываем
-          # хвост вывода в сводку прогона: сводка читается публично.
-          # Секреты GitHub маскирует в выводе автоматически.
           if [ "$status" != "0" ]; then
             {
               echo "### Сборка упала (код $status)"
               echo
               echo '```'
-              # Секция «What went wrong» идёт сразу после FAILURE и содержит
-              # сам текст ошибки — он важнее хвоста стека.
               awk '/What went wrong/,/^\* Try:|^\* Get more help|^BUILD FAILED/' build.log | head -40
               echo '--- хвост вывода ---'
               tail -25 build.log
@@ -258,18 +257,19 @@ jobs:
           exit $status
 
       # Логи GitHub Actions закрыты авторизацией, поэтому при падении выкладываем
-      # выжимку из build.log в отдельную ветку ci-errors. Её читает агент через git fetch.
-      #
-      # Шаг защищён `continue-on-error`: диагностика не должна ронять прогон.
-      # Раньше здесь стояло `|| true` только у push, и падение публикации лога
-      # само становилось причиной красного прогона (так и случилось в #50).
+      # выжимку из лога в отдельную ветку ci-errors.
       - name: Publish build errors
-        if: steps.build.outcome == 'failure'
+        if: steps.check.outcome == 'failure' || steps.build.outcome == 'failure'
         continue-on-error: true
         run: |
+          LOG_FILE="build.log"
+          if [ ! -f "$LOG_FILE" ] || [ "${{ steps.check.outcome }}" = "failure" ]; then
+            LOG_FILE="check.log"
+          fi
+
           mkdir -p .ci
           {
-            echo "# Ошибка сборки"
+            echo "# Ошибка CI ($LOG_FILE)"
             echo
             echo "- commit: ${GITHUB_SHA}"
             echo "- ref: ${GITHUB_REF_NAME}"
@@ -277,12 +277,12 @@ jobs:
             echo
             echo "## Строки ошибок"
             echo '```'
-            grep -nE '^e: |What went wrong|^> |^Caused by|Execution failed|FAILURE:|Unresolved reference|error:' build.log | head -150 || true
+            grep -nE '^e: |What went wrong|^> |^Caused by|Execution failed|FAILURE:|Unresolved reference|error:|FAILED' "$LOG_FILE" | head -150 || true
             echo '```'
             echo
             echo "## Хвост лога"
             echo '```'
-            tail -120 build.log || true
+            tail -120 "$LOG_FILE" || true
             echo '```'
           } > .ci/last-build-error.txt
 
@@ -291,31 +291,26 @@ jobs:
           git add -f .ci/last-build-error.txt
 
           git commit -m "ci: лог ошибки сборки [skip ci]" || true
-          # force нужен именно здесь. Ветка ci-errors — одноразовая витрина
-          # последней ошибки, её история не ценна, а накопленный хвост делает
-          # обычный push не fast-forward. В #50 отсутствие force уронило прогон
-          # на этом шаге: сборка была успешной, а красным стал лог падения.
           git push --force origin HEAD:ci-errors
 
-      # Полный лог сборки выкладывается артефактом всегда, а не только при
-      # падении. Причина: логи шагов GitHub отдаёт лишь авторизованным, а
-      # выжимка в ветку ci-errors содержит только хвост — из-за этого причина
-      # падения (она в начале вывода, до строк с задачами) была не видна,
-      # и приходилось гадать. Артефакт читается через тот же приём, что и APK.
+      # Полные логи и отчёты выкладываются артефактом всегда.
       - name: Upload build log
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: build-log-${{ github.run_number }}
-          path: build.log
+          path: |
+            check.log
+            build.log
+            app/build/reports/lint-results-debug.html
           if-no-files-found: warn
           overwrite: true
 
       # Debug-сборка остаётся артефактом для проверки на устройстве, но
       # в релизы не попадает: у неё общеизвестный ключ и debuggable=true.
       - name: Upload Debug APK Artifact
-        if: steps.build.outcome == 'success'
+        if: steps.check.outcome == 'success' && steps.build.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Runner-Debug-APK-${{ github.run_number }}
@@ -326,7 +321,7 @@ jobs:
           overwrite: false
 
       - name: Upload Release APK Artifact
-        if: steps.build.outcome == 'success' && steps.keystore.outputs.configured == 'true'
+        if: steps.check.outcome == 'success' && steps.build.outcome == 'success' && steps.signing.outputs.ok == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Runner-Release-APK-${{ github.run_number }}
@@ -339,7 +334,7 @@ jobs:
       # Публичный релиз. Только release-вариант и только на main.
       - name: Verify release APK is signed
         id: verify
-        if: steps.build.outcome == 'success' && steps.keystore.outputs.configured == 'true'
+        if: steps.check.outcome == 'success' && steps.build.outcome == 'success' && steps.signing.outputs.ok == 'true'
         run: |
           APK=$(ls app/build/outputs/apk/release/Runner-*.apk | head -1)
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
@@ -353,7 +348,7 @@ jobs:
           fi
 
       - name: Create GitHub Release
-        if: steps.build.outcome == 'success' && steps.verify.outcome == 'success' && github.ref == 'refs/heads/main'
+        if: steps.check.outcome == 'success' && steps.build.outcome == 'success' && steps.verify.outcome == 'success' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v1.0.${{ github.run_number }}
@@ -371,7 +366,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Report checksums
-        if: steps.build.outcome == 'success'
+        if: steps.check.outcome == 'success' && steps.build.outcome == 'success'
         run: |
           {
             echo "### APK"
@@ -379,10 +374,10 @@ jobs:
             cat app/build/outputs/apk/debug/*.sha256 2>/dev/null || true
             cat app/build/outputs/apk/release/*.sha256 2>/dev/null || true
             echo '```'
-            if [ "${{ steps.keystore.outputs.configured }}" = "true" ]; then
+            if [ "${{ steps.signing.outputs.ok }}" = "true" ]; then
               echo "Release подписан и опубликован в Releases."
             else
-              echo "Секрет KEYSTORE_BASE64 не задан: собран только debug."
+              echo "Секреты подписи неполные: собран только debug."
               echo "Чтобы включить релизы, добавьте секреты KEYSTORE_BASE64,"
               echo "KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD."
             fi
@@ -393,7 +388,7 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/signing"
 
       - name: Fail if build failed
-        if: steps.build.outcome == 'failure'
+        if: steps.check.outcome == 'failure' || steps.build.outcome == 'failure'
         run: |
-          echo "Сборка упала. Выжимка из лога — в ветке ci-errors, файл .ci/last-build-error.txt"
+          echo "Проверка или сборка упали. Выжимка из лога — в ветке ci-errors, файл .ci/last-build-error.txt"
           exit 1

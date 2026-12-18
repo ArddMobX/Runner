@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -161,13 +162,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Пользователь мог вернуться с системного экрана выдачи прав
+        // Пользователь мог вернуться с системного экрана выдачи прав или из OverlayActivity
+        viewModel.reloadExternalState()
         viewModel.checkAllPermissions()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        LiveFloatingOverlay.dismiss()
+        // При повороте экрана Activity пересоздаётся, но Live-задача и её плавающая
+        // кнопка «Стоп» должны оставаться на экране.
+        if (!isChangingConfigurations) {
+            LiveFloatingOverlay.dismiss()
+        }
     }
 
     /**
@@ -229,7 +235,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppNavigation(viewModel: MainViewModel) {
-    var currentScreen by remember { mutableStateOf(Screen.CHAT) }
+    var currentScreen by rememberSaveable { mutableStateOf(Screen.CHAT) }
+    var pendingProviderEditId by rememberSaveable { mutableStateOf<String?>(null) }
     var showSupportSheet by remember { mutableStateOf(false) }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -257,6 +264,7 @@ fun AppNavigation(viewModel: MainViewModel) {
     // Системный Back на экране настроек возвращает в чат, а не сворачивает приложение:
     // без обработчика backstack пуст и системный экран считает экран единственным.
     BackHandler(enabled = currentScreen == Screen.SETTINGS) {
+        pendingProviderEditId = null
         currentScreen = Screen.CHAT
     }
 
@@ -393,6 +401,7 @@ fun AppNavigation(viewModel: MainViewModel) {
                         },
                         onOpenSettings = {
                             scope.launch { drawerState.close() }
+                            pendingProviderEditId = null
                             currentScreen = Screen.SETTINGS
                         }
                     )
@@ -402,14 +411,25 @@ fun AppNavigation(viewModel: MainViewModel) {
             ChatScreen(
                 viewModel = viewModel,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
-                onOpenSettings = { currentScreen = Screen.SETTINGS },
+                onOpenSettings = {
+                    pendingProviderEditId = null
+                    currentScreen = Screen.SETTINGS
+                },
+                onOpenProvider = { providerId ->
+                    pendingProviderEditId = providerId ?: viewModel.activeProviderId.value.ifBlank { null }
+                    currentScreen = Screen.SETTINGS
+                },
                 onOpenStorageSettings = { openStorageSettings(context) }
             )
         }
 
             Screen.SETTINGS -> SettingsScreen(
                 viewModel = viewModel,
-                onBackClick = { currentScreen = Screen.CHAT },
+                initialProviderId = pendingProviderEditId,
+                onBackClick = {
+                    pendingProviderEditId = null
+                    currentScreen = Screen.CHAT
+                },
                 onOpenStorageSettings = { openStorageSettings(context) },
                 onOpenAppSettings = { openAppSettings(context) },
                 onOpenSupport = { showSupportSheet = true }

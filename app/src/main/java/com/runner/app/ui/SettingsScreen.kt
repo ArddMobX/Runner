@@ -90,6 +90,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -179,6 +182,49 @@ private sealed interface SettingsRoute {
     data object ShellLog : SettingsRoute
 }
 
+private fun SettingsRoute.toSavedKey(): String = when (this) {
+    SettingsRoute.Root -> "root"
+    SettingsRoute.Providers -> "providers"
+    is SettingsRoute.ProviderEdit -> "provider_edit:$providerId"
+    SettingsRoute.Agent -> "agent"
+    SettingsRoute.AgentBehavior -> "agent_behavior"
+    SettingsRoute.AgentTools -> "agent_tools"
+    SettingsRoute.AgentWorkspace -> "agent_workspace"
+    SettingsRoute.Commands -> "commands"
+    SettingsRoute.Access -> "access"
+    SettingsRoute.Security -> "security"
+    SettingsRoute.Appearance -> "appearance"
+    SettingsRoute.Network -> "network"
+    SettingsRoute.Diagnostics -> "diagnostics"
+    SettingsRoute.Data -> "data"
+    SettingsRoute.Usage -> "usage"
+    SettingsRoute.About -> "about"
+    SettingsRoute.Trash -> "trash"
+    SettingsRoute.ShellLog -> "shell_log"
+}
+
+private fun parseSettingsRoute(key: String): SettingsRoute = when {
+    key == "root" -> SettingsRoute.Root
+    key == "providers" -> SettingsRoute.Providers
+    key.startsWith("provider_edit:") -> SettingsRoute.ProviderEdit(key.removePrefix("provider_edit:"))
+    key == "agent" -> SettingsRoute.Agent
+    key == "agent_behavior" -> SettingsRoute.AgentBehavior
+    key == "agent_tools" -> SettingsRoute.AgentTools
+    key == "agent_workspace" -> SettingsRoute.AgentWorkspace
+    key == "commands" -> SettingsRoute.Commands
+    key == "access" -> SettingsRoute.Access
+    key == "security" -> SettingsRoute.Security
+    key == "appearance" -> SettingsRoute.Appearance
+    key == "network" -> SettingsRoute.Network
+    key == "diagnostics" -> SettingsRoute.Diagnostics
+    key == "data" -> SettingsRoute.Data
+    key == "usage" -> SettingsRoute.Usage
+    key == "about" -> SettingsRoute.About
+    key == "trash" -> SettingsRoute.Trash
+    key == "shell_log" -> SettingsRoute.ShellLog
+    else -> SettingsRoute.Root
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -186,10 +232,43 @@ fun SettingsScreen(
     onBackClick: () -> Unit,
     onOpenStorageSettings: () -> Unit,
     onOpenAppSettings: () -> Unit = {},
-    onOpenSupport: () -> Unit = {}
+    onOpenSupport: () -> Unit = {},
+    initialProviderId: String? = null
 ) {
-    var route by remember { mutableStateOf<SettingsRoute>(SettingsRoute.Root) }
-    BackHandler(enabled = route != SettingsRoute.Root) { route = SettingsRoute.Root }
+    var backStack by rememberSaveable(
+        initialProviderId,
+        stateSaver = listSaver(
+            save = { stack -> stack.map { it.toSavedKey() } },
+            restore = { saved ->
+                saved.map(::parseSettingsRoute).ifEmpty { listOf(SettingsRoute.Root) }
+            }
+        )
+    ) {
+        val initial = if (!initialProviderId.isNullOrBlank()) {
+            listOf(
+                SettingsRoute.Root,
+                SettingsRoute.Providers,
+                SettingsRoute.ProviderEdit(initialProviderId)
+            )
+        } else {
+            listOf(SettingsRoute.Root)
+        }
+        mutableStateOf(initial)
+    }
+    val route = backStack.lastOrNull() ?: SettingsRoute.Root
+    val navigateTo: (SettingsRoute) -> Unit = { target ->
+        if (backStack.lastOrNull() != target) {
+            backStack = backStack + target
+        }
+    }
+    val goBack: () -> Unit = {
+        if (backStack.size > 1) {
+            backStack = backStack.dropLast(1)
+        } else {
+            onBackClick()
+        }
+    }
+    BackHandler(enabled = backStack.size > 1) { goBack() }
 
     val title = when (route) {
         SettingsRoute.Root -> "Настройки"
@@ -212,14 +291,6 @@ fun SettingsScreen(
         SettingsRoute.ShellLog -> "Журнал команд"
     }
 
-    val goBack: () -> Unit = {
-        if (route == SettingsRoute.Root) {
-            onBackClick()
-        } else {
-            route = SettingsRoute.Root
-        }
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -232,10 +303,7 @@ fun SettingsScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = goBack,
-                        modifier = Modifier.bounceClick { goBack() }
-                    ) {
+                    IconButton(onClick = goBack) {
                         Icon(
                             imageVector = RunnerIcons.ArrowBack,
                             contentDescription = "Назад",
@@ -260,19 +328,19 @@ fun SettingsScreen(
                 .imePadding()
         ) {
             when (val current = route) {
-                SettingsRoute.Root -> SettingsRoot(viewModel) { route = it }
+                SettingsRoute.Root -> SettingsRoot(viewModel, onNavigate = navigateTo)
 
-                SettingsRoute.Providers -> ProvidersList(viewModel) { route = SettingsRoute.ProviderEdit(it) }
+                SettingsRoute.Providers -> ProvidersList(viewModel) { navigateTo(SettingsRoute.ProviderEdit(it)) }
 
                 is SettingsRoute.ProviderEdit -> ProviderEditScreen(
                     viewModel = viewModel,
                     providerId = current.providerId,
-                    onDeleted = { route = SettingsRoute.Providers }
+                    onDeleted = { backStack = backStack.dropLast(1).ifEmpty { listOf(SettingsRoute.Root, SettingsRoute.Providers) } }
                 )
 
-                SettingsRoute.Agent -> AgentSettings(viewModel) { route = it }
+                SettingsRoute.Agent -> AgentSettings(viewModel, onNavigate = navigateTo)
                 SettingsRoute.AgentBehavior -> AgentBehaviorSettings(viewModel)
-                SettingsRoute.AgentTools -> AgentToolsSettings(viewModel) { route = it }
+                SettingsRoute.AgentTools -> AgentToolsSettings(viewModel, onNavigate = navigateTo)
                 SettingsRoute.AgentWorkspace -> AgentWorkspaceSettings(viewModel)
 
                 SettingsRoute.Commands -> CustomCommandsScreen(viewModel)
@@ -283,8 +351,8 @@ fun SettingsScreen(
 
                 SettingsRoute.Appearance -> AppearanceSettings(viewModel)
                 SettingsRoute.Network -> NetworkSettings(viewModel)
-                SettingsRoute.Diagnostics -> DiagnosticsSettings { route = it }
-                SettingsRoute.Data -> DataSettings(viewModel) { route = it }
+                SettingsRoute.Diagnostics -> DiagnosticsSettings(onNavigate = navigateTo)
+                SettingsRoute.Data -> DataSettings(viewModel, onNavigate = navigateTo)
                 SettingsRoute.Usage -> UsageSettings(viewModel)
                 SettingsRoute.About -> AboutSettings(viewModel, onOpenSupport)
 
@@ -1882,8 +1950,14 @@ private fun AppearanceSettings(viewModel: MainViewModel) {
                 CustomSuggestionsManager(
                     customSuggestions = appSettings.customPromptSuggestions,
                     onAddSuggestion = { newSuggestion ->
-                        val updated = appSettings.customPromptSuggestions + newSuggestion
-                        viewModel.updateSettings(appSettings.copy(customPromptSuggestions = updated))
+                        val clean = newSuggestion.trim()
+                        val alreadyExists = appSettings.customPromptSuggestions.any {
+                            it.trim().equals(clean, ignoreCase = true)
+                        }
+                        if (clean.isNotBlank() && !alreadyExists) {
+                            val updated = appSettings.customPromptSuggestions + clean
+                            viewModel.updateSettings(appSettings.copy(customPromptSuggestions = updated))
+                        }
                     },
                     onRemoveSuggestion = { indexToRemove ->
                         val updated = appSettings.customPromptSuggestions.toMutableList().apply {
@@ -2513,18 +2587,25 @@ private fun AgentBehaviorSettings(viewModel: MainViewModel) {
                             AppSettings.STEPS_RANGE.last.toFloat(),
                     // 12 значений = 11 интервалов, в терминах слайдера это steps = 10
                     steps = AppSettings.STEPS_RANGE.last - AppSettings.STEPS_RANGE.first - 1,
-                    valueLabel = { PluralUtils.steps(it.roundToInt()) },
+                    valueLabel = {
+                        val v = it.roundToInt()
+                        if (v == 0) "Без лимита" else PluralUtils.steps(v)
+                    },
                     endDecimals = 0
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 SegmentedChips(
-                    options = AppSettings.STEPS_PRESETS.map { it to "$it" },
+                    options = AppSettings.STEPS_PRESETS.map { it to if (it == 0) "Без лимита" else "$it" },
                     selected = appSettings.maxSteps,
                     onSelect = { viewModel.updateSettings(appSettings.copy(maxSteps = it)) }
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Сколько раз модель может вызвать инструменты в одной задаче.",
+                    text = if (appSettings.maxSteps == 0) {
+                        "Без ограничения по числу шагов (действуют защита от зацикливания и лимит токенов)."
+                    } else {
+                        "Сколько раз модель может вызвать инструменты в одной задаче."
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption
                 )
@@ -4573,7 +4654,6 @@ private fun TtsSettingsCard(
             )
             OutlinedButton(
                 onClick = { viewModel.previewTtsVoice() },
-                modifier = Modifier.bounceClick { viewModel.previewTtsVoice() },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Icon(
@@ -4811,7 +4891,11 @@ private fun WorkingDirField(
             if (resolved != null) {
                 onDirChange(resolved)
             } else {
-                Toast.makeText(context, "Выбрана папка: $uri", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    "Не удалось определить путь к папке. Выберите папку в памяти устройства или введите путь вручную.",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
@@ -5092,6 +5176,10 @@ private fun SettingSlider(
     val stepSize = span / intervals
     val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     val thumbSize = 14.dp
+    // Берём актуальный колбэк через rememberUpdatedState: pointerInput не перезапускается
+    // при изменении других настроек экрана, и без этого перетаскивание слайдера
+    // перезаписывало SettingsStore устаревшим снимком appSettings.
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
 
     fun snap(raw: Float): Float {
         val clamped = raw.coerceIn(valueRange.start, valueRange.endInclusive)
@@ -5109,18 +5197,20 @@ private fun SettingSlider(
                 .fillMaxWidth()
                 .height(30.dp)
                 .pointerInput(valueRange, steps) {
-                    val trackWidth = size.width.toFloat().coerceAtLeast(1f)
                     awaitEachGesture {
+                        val thumbPx = thumbSize.toPx()
+                        val halfThumb = thumbPx / 2f
+                        val usableWidth = (size.width.toFloat() - thumbPx).coerceAtLeast(1f)
                         val down = awaitFirstDown()
-                        onValueChange(
-                            snap(valueRange.start + (down.position.x / trackWidth) * span)
+                        currentOnValueChange(
+                            snap(valueRange.start + ((down.position.x - halfThumb) / usableWidth).coerceIn(0f, 1f) * span)
                         )
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull() ?: break
                             if (!change.pressed) break
-                            onValueChange(
-                                snap(valueRange.start + (change.position.x / trackWidth) * span)
+                            currentOnValueChange(
+                                snap(valueRange.start + ((change.position.x - halfThumb) / usableWidth).coerceIn(0f, 1f) * span)
                             )
                             change.consume()
                         }
@@ -6331,8 +6421,10 @@ private fun isValidHttpUrl(value: String): Boolean {
 }
 
 private fun readClipboard(context: Context): String {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    return manager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+    val clip = manager.primaryClip ?: return ""
+    if (clip.itemCount == 0) return ""
+    return clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
 }
 
 @Composable
@@ -6564,6 +6656,7 @@ private fun ColorSpectrumBar(
     modifier: Modifier = Modifier
 ) {
     val thumbSize = 22.dp
+    val currentOnHueChange by rememberUpdatedState(onHueChange)
     val hueGradient = remember {
         Brush.horizontalGradient(
             colors = listOf(
@@ -6583,17 +6676,19 @@ private fun ColorSpectrumBar(
             .fillMaxWidth()
             .height(32.dp)
             .pointerInput(Unit) {
-                val trackWidth = size.width.toFloat().coerceAtLeast(1f)
+                val thumbPx = thumbSize.toPx()
+                val halfThumb = thumbPx / 2f
+                val usableWidth = (size.width.toFloat() - thumbPx).coerceAtLeast(1f)
                 awaitEachGesture {
                     val down = awaitFirstDown()
-                    val fraction = (down.position.x / trackWidth).coerceIn(0f, 1f)
-                    onHueChange(fraction * 360f)
+                    val fraction = ((down.position.x - halfThumb) / usableWidth).coerceIn(0f, 1f)
+                    currentOnHueChange(fraction * 360f)
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull() ?: break
                         if (!change.pressed) break
-                        val f = (change.position.x / trackWidth).coerceIn(0f, 1f)
-                        onHueChange(f * 360f)
+                        val f = ((change.position.x - halfThumb) / usableWidth).coerceIn(0f, 1f)
+                        currentOnHueChange(f * 360f)
                         change.consume()
                     }
                 }
@@ -6648,6 +6743,7 @@ private fun ColorSaturationBar(
     val endColor = remember(hue, brightness) {
         Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1.0f, brightness)))
     }
+    val currentOnSaturationChange by rememberUpdatedState(onSaturationChange)
     val satGradient = remember(startColor, endColor) {
         Brush.horizontalGradient(listOf(startColor, endColor))
     }
@@ -6657,17 +6753,19 @@ private fun ColorSaturationBar(
             .fillMaxWidth()
             .height(32.dp)
             .pointerInput(Unit) {
-                val trackWidth = size.width.toFloat().coerceAtLeast(1f)
+                val thumbPx = thumbSize.toPx()
+                val halfThumb = thumbPx / 2f
+                val usableWidth = (size.width.toFloat() - thumbPx).coerceAtLeast(1f)
                 awaitEachGesture {
                     val down = awaitFirstDown()
-                    val fraction = (down.position.x / trackWidth).coerceIn(0.08f, 1f)
-                    onSaturationChange(fraction)
+                    val fraction = ((down.position.x - halfThumb) / usableWidth).coerceIn(0f, 1f)
+                    currentOnSaturationChange(0.08f + fraction * (1f - 0.08f))
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull() ?: break
                         if (!change.pressed) break
-                        val f = (change.position.x / trackWidth).coerceIn(0.08f, 1f)
-                        onSaturationChange(f)
+                        val f = ((change.position.x - halfThumb) / usableWidth).coerceIn(0f, 1f)
+                        currentOnSaturationChange(0.08f + f * (1f - 0.08f))
                         change.consume()
                     }
                 }

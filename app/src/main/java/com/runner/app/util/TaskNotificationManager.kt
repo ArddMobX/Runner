@@ -78,17 +78,19 @@ object TaskNotificationManager {
         )
 
         val privateMode = hidePreviews(context)
+        val safeSessionTitle = sessionTitle?.let { SecretRedactor.redact(it) }
+        val safePreview = previewText?.let { SecretRedactor.redact(it) }
         val title = if (privateMode) {
             "Задача выполнена"
-        } else if (!sessionTitle.isNullOrBlank()) {
-            "Задача выполнена: $sessionTitle"
+        } else if (!safeSessionTitle.isNullOrBlank()) {
+            "Задача выполнена: $safeSessionTitle"
         } else {
             "Задача выполнена"
         }
         val body = if (privateMode) {
             "Откройте Runner, чтобы посмотреть результат."
-        } else if (!previewText.isNullOrBlank()) {
-            previewText.take(150)
+        } else if (!safePreview.isNullOrBlank()) {
+            safePreview.take(150)
         } else {
             "Откройте Runner, чтобы посмотреть результат."
         }
@@ -99,7 +101,7 @@ object TaskNotificationManager {
             .setContentText(body)
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    if (privateMode) body else previewText ?: body
+                    if (privateMode) body else safePreview?.takeIf { it.isNotBlank() } ?: body
                 )
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -139,23 +141,25 @@ object TaskNotificationManager {
         )
 
         val privateMode = hidePreviews(context)
+        val safeSessionTitle = sessionTitle?.let { SecretRedactor.redact(it) }
+        val safeError = errorText?.let { SecretRedactor.redact(it) }
         val title = if (privateMode) {
             "Задача завершилась с ошибкой"
-        } else if (!sessionTitle.isNullOrBlank()) {
-            "Ошибка: $sessionTitle"
+        } else if (!safeSessionTitle.isNullOrBlank()) {
+            "Ошибка: $safeSessionTitle"
         } else {
             "Задача завершилась с ошибкой"
         }
         val details = if (privateMode) {
             "Откройте Runner и посмотрите историю."
         } else {
-            errorText?.take(300)?.takeIf { it.isNotBlank() }
+            safeError?.take(300)?.takeIf { it.isNotBlank() }
                 ?: "Агент не смог завершить задачу. Откройте Runner и посмотрите историю."
         }
         val body = if (privateMode) {
             "Откройте Runner и посмотрите историю."
         } else {
-            errorText?.take(150)?.takeIf { it.isNotBlank() }
+            safeError?.take(150)?.takeIf { it.isNotBlank() }
                 ?: "Агент не смог завершить задачу."
         }
 
@@ -195,6 +199,7 @@ object TaskNotificationManager {
         )
 
         val privateMode = hidePreviews(context)
+        val safeActionTitle = SecretRedactor.redact(actionTitle)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_qs_runner)
             .setContentTitle("Требуется подтверждение")
@@ -202,7 +207,7 @@ object TaskNotificationManager {
                 if (privateMode) {
                     "Агент ждёт подтверждения операции"
                 } else {
-                    actionTitle.ifBlank { "Агент ждёт подтверждения операции" }
+                    safeActionTitle.ifBlank { "Агент ждёт подтверждения операции" }
                 }
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)

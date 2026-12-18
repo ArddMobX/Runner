@@ -12,29 +12,38 @@ data class ConnectionDiagnosis(
     val vpnSuspected: Boolean = false
 ) {
     companion object {
+        /**
+         * Ищет HTTP-код в тексте только когда statusCode не задан явно, и не путает
+         * его с задержкой ответа вроде «401 мс» / «404 ms».
+         */
+        private fun hasHttpCode(message: String, code: Int): Boolean =
+            Regex("""(?<!\d)$code(?!\d|\s*мс\b|\s*ms\b)""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(message)
+
         fun of(result: ConnectionTestResult?): ConnectionDiagnosis? {
             if (result == null || result.isSuccess) return null
             val code = result.statusCode
             val message = result.message.lowercase()
 
             return when {
-                code == 401 || "401" in result.message ->
+                code == 401 || (code == null && hasHttpCode(result.message, 401)) ->
                     ConnectionDiagnosis(
                         title = "Ключ не подошёл",
                         detail = "Проверьте, что ключ от этого провайдера и Base URL совпадает."
                     )
-                code == 403 || "403" in result.message ->
+                code == 403 || (code == null && hasHttpCode(result.message, 403)) ->
                     ConnectionDiagnosis(
                         title = "Доступ ограничен",
                         detail = "Проверьте права ключа и баланс. Если провайдер блокирует регион, включите VPN.",
                         vpnSuspected = true
                     )
-                code == 404 || code == 405 || "404" in result.message || "405" in result.message ->
+                code == 404 || code == 405 ||
+                        (code == null && (hasHttpCode(result.message, 404) || hasHttpCode(result.message, 405))) ->
                     ConnectionDiagnosis(
                         title = "Неверный адрес API",
                         detail = "Проверьте Base URL. Обычно он заканчивается на /v1."
                     )
-                code == 429 || "429" in result.message ->
+                code == 429 || (code == null && hasHttpCode(result.message, 429)) ->
                     ConnectionDiagnosis(
                         title = "Лимит запросов",
                         detail = "Подождите немного или выберите другую модель."

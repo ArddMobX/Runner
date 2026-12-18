@@ -21,6 +21,7 @@ import java.nio.charset.CodingErrorAction
 import java.util.Collections
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /**
@@ -36,6 +37,7 @@ object DocumentExtractor {
     const val MAX_TEXT_CHARS: Int = 40_000
 
     private const val MAX_TEXT_READ_BYTES = 4 * 1024 * 1024
+    private const val MAX_XML_ENTRY_BYTES = 8 * 1024 * 1024
     private const val MAX_PDF_PAGES = 80
     private const val MAX_PDF_IMAGE_PAGES = 6
     private const val MAX_CACHED_FILE_BYTES: Long = 30L * 1024 * 1024
@@ -224,7 +226,12 @@ object DocumentExtractor {
             val safeName = sanitizeFileName(name).ifBlank { "file" }
             val target = File(dir, "${UUID.randomUUID().toString().take(8)}_$safeName")
             var tooBig = false
-            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+            val inputStream = if (uri.scheme == "file") {
+                uri.path?.let { File(it).takeIf(File::isFile)?.inputStream() }
+            } else {
+                context.contentResolver.openInputStream(uri)
+            }
+            val copied = inputStream?.use { input ->
                 target.outputStream().use { output ->
                     val buffer = ByteArray(16 * 1024)
                     var total = 0L
@@ -241,7 +248,7 @@ object DocumentExtractor {
                     total
                 }
             }
-            if (!tooBig && copied != null && target.isFile && target.length() in 1..MAX_CACHED_FILE_BYTES) {
+            if (!tooBig && copied != null && target.isFile && target.length() in 0L..MAX_CACHED_FILE_BYTES) {
                 target.absolutePath
             } else {
                 runCatching { target.delete() }
@@ -308,7 +315,8 @@ object DocumentExtractor {
     private fun readTextFile(file: File): String {
         val bytes = readBytesCapped(file, MAX_TEXT_READ_BYTES)
         if (bytes.isEmpty()) return ""
-        val text = decodeText(bytes)
+        val truncated = file.length() > MAX_TEXT_READ_BYTES
+        val text = decodeText(bytes, truncated)
         return text.removePrefix("\uFEFF")
     }
 
@@ -328,15 +336,71 @@ object DocumentExtractor {
         return out.toByteArray()
     }
 
-    private fun decodeText(bytes: ByteArray): String {
+    private fun decodeText(bytes: ByteArray, truncated: Boolean = false): String {
+        val utf8Bytes = if (truncated) trimIncompleteUtf8Tail(bytes) else bytes
         return try {
             val decoder = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
-            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+            decoder.decode(ByteBuffer.wrap(utf8Bytes)).toString()
         } catch (_: Exception) {
             String(bytes, charset("windows-1251"))
         }
+    }
+
+    /**
+     * Если текстовый файл был обрезан по лимиту байт посреди многобайтового
+     * символа UTF-8 (например, кириллицы), отрезаем оборванный хвост (до 3 байт),
+     * чтобы декодер UTF-8 не падал и не откатывался в windows-1251 (кракозябры).
+     */
+    private fun trimIncompleteUtf8Tail(bytes: ByteArray): ByteArray {
+        val n = bytes.size
+        if (n == 0) return bytes
+        var leadIdx = n - 1
+        var continuations = 0
+        while (leadIdx >= 0 && continuations < 3 && (bytes[leadIdx].toInt() and 0xC0) == 0x80) {
+            leadIdx--
+            continuations++
+        }
+        if (leadIdx < 0) return bytes
+        val lead = bytes[leadIdx].toInt() and 0xFF
+        val expectedLen = when {
+            (lead and 0x80) == 0 -> 1
+            (lead and 0xE0) == 0xC0 -> 2
+            (lead and 0xF0) == 0xE0 -> 3
+            (lead and 0xF8) == 0xF0 -> 4
+            else -> 1
+        }
+        val actualLen = n - leadIdx
+        return if (actualLen < expectedLen) bytes.copyOf(leadIdx) else bytes
+    }
+
+    /** Безопасное чтение XML-записи из ZIP с жёстким лимитом байт (защита от XML Zip Bomb / OOM). */
+    private fun readZipEntryTextCapped(
+        zip: ZipFile,
+        entry: ZipEntry,
+        maxBytes: Int = MAX_XML_ENTRY_BYTES
+    ): String {
+        val out = ByteArrayOutputStream()
+        var truncated = false
+        zip.getInputStream(entry).use { input ->
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                val remaining = maxBytes - total
+                if (read >= remaining) {
+                    if (remaining > 0) out.write(buffer, 0, remaining)
+                    truncated = read > remaining
+                    break
+                }
+                out.write(buffer, 0, read)
+                total += read
+            }
+        }
+        val bytes = out.toByteArray()
+        return String(if (truncated) trimIncompleteUtf8Tail(bytes) else bytes, Charsets.UTF_8)
     }
 
     private fun extractPdf(context: Context, file: File): Extraction {
@@ -425,7 +489,7 @@ object DocumentExtractor {
     internal fun extractDocx(file: File): String {
         ZipFile(file).use { zip ->
             val entry = zip.getEntry("word/document.xml") ?: return ""
-            val xml = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+            val xml = readZipEntryTextCapped(zip, entry)
             return xml
                 .replace(Regex("</w:p>"), "\n")
                 .replace(Regex("<w:tab[^>]*/>"), "\t")
@@ -438,7 +502,7 @@ object DocumentExtractor {
     internal fun extractOdt(file: File): String {
         ZipFile(file).use { zip ->
             val entry = zip.getEntry("content.xml") ?: return ""
-            val xml = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+            val xml = readZipEntryTextCapped(zip, entry)
             return xml
                 .replace(Regex("</text:p>|</text:h>"), "\n")
                 .replace(Regex("<text:tab[^>]*/>"), "\t")
@@ -456,7 +520,7 @@ object DocumentExtractor {
             if (slides.isEmpty()) return ""
             return buildString {
                 slides.forEachIndexed { index, entry ->
-                    val xml = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                    val xml = readZipEntryTextCapped(zip, entry)
                     val texts = Regex("""<a:t>([\s\S]*?)</a:t>""").findAll(xml)
                         .map { unescapeXml(it.groupValues[1]).trim() }
                         .filter { it.isNotEmpty() }
@@ -475,7 +539,7 @@ object DocumentExtractor {
         ZipFile(file).use { zip ->
             val shared = mutableListOf<String>()
             zip.getEntry("xl/sharedStrings.xml")?.let { entry ->
-                val xml = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                val xml = readZipEntryTextCapped(zip, entry)
                 Regex("""<si>([\s\S]*?)</si>""").findAll(xml).forEach { match ->
                     val text = Regex("""<t[^>]*>([\s\S]*?)</t>""")
                         .findAll(match.groupValues[1])
@@ -492,7 +556,7 @@ object DocumentExtractor {
 
             return buildString {
                 sheets.forEachIndexed { sheetIndex, entry ->
-                    val xml = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                    val xml = readZipEntryTextCapped(zip, entry)
                     append("\nЛист ${sheetIndex + 1}\n")
                     var rowCount = 0
                     for (row in Regex("""<row[^>]*>([\s\S]*?)</row>""").findAll(xml)) {
@@ -557,11 +621,19 @@ object DocumentExtractor {
             .replace("&amp;", "&")
         value = Regex("""&#x([0-9a-fA-F]+);""").replace(value) { match ->
             val code = match.groupValues[1].toIntOrNull(16)
-            if (code != null) String(Character.toChars(code)) else match.value
+            if (code != null && Character.isValidCodePoint(code) && code > 0 && code !in 0xD800..0xDFFF) {
+                String(Character.toChars(code))
+            } else {
+                match.value
+            }
         }
         value = Regex("""&#(\d+);""").replace(value) { match ->
             val code = match.groupValues[1].toIntOrNull()
-            if (code != null) String(Character.toChars(code)) else match.value
+            if (code != null && Character.isValidCodePoint(code) && code > 0 && code !in 0xD800..0xDFFF) {
+                String(Character.toChars(code))
+            } else {
+                match.value
+            }
         }
         return value
     }

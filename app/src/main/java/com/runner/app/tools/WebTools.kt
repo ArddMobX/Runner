@@ -1,6 +1,7 @@
 package com.runner.app.tools
 
 import com.runner.app.data.WebSource
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -9,8 +10,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -33,13 +36,34 @@ object WebTools {
     private const val MAX_TEXT_CHARS = 9_000
     private const val SEARCH_TTL_MS = 5 * 60 * 1000L
     private const val FETCH_TTL_MS = 10 * 60 * 1000L
+    private const val MAX_CACHE_ENTRIES = 64
     private const val MAX_REDIRECTS = 4
 
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
+    /**
+     * Проверяет IP прямо в момент подключения сокета: исключает TOCTOU-окно
+     * DNS rebinding между validateFetchUrl() и реальным соединением OkHttp.
+     */
+    private val safeDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val addresses = Dns.SYSTEM.lookup(hostname)
+            if (addresses.isEmpty()) {
+                throw UnknownHostException("Не удалось найти сайт $hostname")
+            }
+            for (address in addresses) {
+                if (WebPageParser.isPrivateAddress(address)) {
+                    throw UnknownHostException("адрес ведёт во внутреннюю сеть")
+                }
+            }
+            return addresses
+        }
+    }
+
     private val client = OkHttpClient.Builder()
+        .dns(safeDns)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(false)
@@ -52,6 +76,23 @@ object WebTools {
 
     private val searchCache = ConcurrentHashMap<String, CacheEntry<List<WebSource>>>()
     private val fetchCache = ConcurrentHashMap<String, CacheEntry<WebToolResult>>()
+
+    private fun <T> putBounded(
+        cache: ConcurrentHashMap<String, CacheEntry<T>>,
+        key: String,
+        value: T,
+        ttlMs: Long
+    ) {
+        val now = System.currentTimeMillis()
+        if (cache.size >= MAX_CACHE_ENTRIES) {
+            cache.entries.removeIf { now - it.value.storedAt >= ttlMs }
+        }
+        if (cache.size >= MAX_CACHE_ENTRIES) {
+            val oldestKey = cache.entries.minByOrNull { it.value.storedAt }?.key
+            if (oldestKey != null) cache.remove(oldestKey)
+        }
+        cache[key] = CacheEntry(now, value)
+    }
 
     data class WebToolResult(
         val text: String,
@@ -94,7 +135,7 @@ object WebTools {
             )
         }
 
-        searchCache[cacheKey] = CacheEntry(System.currentTimeMillis(), results)
+        putBounded(searchCache, cacheKey, results, SEARCH_TTL_MS)
         return formatSearch(cleanQuery, results)
     }
 
@@ -169,7 +210,7 @@ object WebTools {
         }
 
         return WebToolResult(output, listOf(source)).also {
-            fetchCache[url] = CacheEntry(System.currentTimeMillis(), it)
+            putBounded(fetchCache, url, it, FETCH_TTL_MS)
         }
     }
 

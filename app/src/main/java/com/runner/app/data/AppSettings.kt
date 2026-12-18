@@ -280,8 +280,8 @@ data class AppSettings(
         val TRASH_RETENTION_PRESETS = listOf(1, 3, 7, 30, 0)
 
         val TEMPERATURE_RANGE = 0f..1.5f
-        val STEPS_RANGE = 1..100
-        val STEPS_PRESETS = listOf(10, 25, 50, 100)
+        val STEPS_RANGE = 0..100
+        val STEPS_PRESETS = listOf(0, 10, 25, 50, 100)
         val TEXT_SCALES = listOf(0.9f, 1f, 1.15f)
         val CONNECT_TIMEOUT_PRESETS = listOf(10, 15, 30)
         val RESPONSE_TIMEOUT_PRESETS = listOf(60, 120, 180)
@@ -298,7 +298,7 @@ data class AppSettings(
         @Deprecated("Используйте RESPONSE_TIMEOUT_PRESETS")
         val TIMEOUT_PRESETS = RESPONSE_TIMEOUT_PRESETS
 
-        const val MANDATORY_PROMPT_SUFFIX = "Числа и единицы пиши обычным текстом: 51.6 GB, 89%. Не используй LaTeX, формулы и эмодзи. Не заканчивай ответ фразой 'При необходимости могу...'."
+        const val MANDATORY_PROMPT_SUFFIX = "Обычные числа, проценты и единицы пиши простым текстом (51.6 GB, 89%), без LaTeX; LaTeX (\$...\$ / \$\$...\$\$) используй только для настоящих математических формул. Не используй эмодзи и не заканчивай ответ фразой 'При необходимости могу...'."
 
         /** Дописывается в промпт, когда включён режим «только чтение». */
         const val READ_ONLY_NOTE =
@@ -712,11 +712,15 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_LIVE_FULL_ACCESS, settings.liveFullAccess)
             .putBoolean(KEY_LIVE_CONFIRM_EVERY_STEP, settings.liveConfirmEveryStep)
 
-        if (encryptedHeaders != null) {
+        if (settings.customHeaders.isBlank()) {
+            editor.remove(KEY_CUSTOM_HEADERS_ENCRYPTED)
+            editor.remove(KEY_CUSTOM_HEADERS)
+        } else if (encryptedHeaders != null) {
             editor.putString(KEY_CUSTOM_HEADERS_ENCRYPTED, encryptedHeaders)
             editor.remove(KEY_CUSTOM_HEADERS) // Очищаем plain text
         } else {
             editor.putString(KEY_CUSTOM_HEADERS, settings.customHeaders)
+            editor.remove(KEY_CUSTOM_HEADERS_ENCRYPTED)
         }
 
         if (settings.webSearchApiKey.isBlank()) {

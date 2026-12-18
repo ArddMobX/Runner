@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
@@ -51,6 +52,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +65,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,11 +87,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runner.app.MainActivity
-import com.runner.app.ui.components.ChatInputBar
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
-import com.runner.app.ui.components.MarkdownView
+import com.runner.app.ui.commands.SlashCommand
+import com.runner.app.ui.commands.SlashCommandRequests
+import com.runner.app.ui.commands.SlashCommands
 import com.runner.app.ui.components.AgentStatusIndicator
+import com.runner.app.ui.components.ChatInputBar
+import com.runner.app.ui.components.MarkdownView
+import com.runner.app.ui.components.RunnerIcons
 import com.runner.app.ui.components.rememberChatInputState
 import com.runner.app.ui.theme.ApplyAccessibilitySetting
 import com.runner.app.ui.theme.ApplyMotionSetting
@@ -96,8 +101,9 @@ import com.runner.app.ui.theme.RunnerTheme
 import com.runner.app.ui.theme.SecondaryMint
 import com.runner.app.ui.theme.bounceClick
 import com.runner.app.util.ScreenCaptureManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.runner.app.ui.components.RunnerIcons
+import kotlin.math.roundToInt
 
 /**
  * Плавающее окно-ассистент поверх всех приложений (Quick Assist Overlay).
@@ -108,23 +114,39 @@ class OverlayActivity : ComponentActivity() {
     companion object {
         const val EXTRA_AUTO_SCREENSHOT = "extra_auto_screenshot"
         const val EXTRA_SCREENSHOT_URI = "extra_screenshot_uri"
+        const val EXTRA_SCREENSHOT_ONLY = "extra_screenshot_only"
     }
 
     private val viewModel: MainViewModel by viewModels()
     private val pendingScreenshotUri = mutableStateOf<Uri?>(null)
+    private val autoScreenshotNonce = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        viewModel.startAssistantSession()
-        extractScreenshotUri(intent)
-        val isAssist = intent?.action == Intent.ACTION_ASSIST
-        val autoScreenshot = isAssist || (intent?.getBooleanExtra(EXTRA_AUTO_SCREENSHOT, false) ?: false)
+        // Согласованность с supportsLaunchVoiceAssistFromKeyguard="true"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+        }
+
+        // Не сбрасываем активный чат ассистента при повороте экрана.
+        if (savedInstanceState == null) {
+            viewModel.startAssistantSession()
+            extractScreenshotUri(intent)
+            // MediaProjection авто-захват запускаем только для Quick Settings Tile
+            // (EXTRA_AUTO_SCREENSHOT), но не для системного ACTION_ASSIST: последний
+            // присылает скриншот через VoiceInteractionSession.onHandleScreenshot.
+            val wantsTileScreenshot = intent?.getBooleanExtra(EXTRA_AUTO_SCREENSHOT, false) == true
+            if (wantsTileScreenshot && pendingScreenshotUri.value == null) {
+                autoScreenshotNonce.intValue++
+            }
+        }
 
         setContent {
             val themeConfig by viewModel.themeConfig.collectAsState()
             val appSettings by viewModel.settings.collectAsState()
             val screenshotUri by pendingScreenshotUri
+            val screenshotNonce by autoScreenshotNonce
 
             ApplyMotionSetting(appSettings.motionEnabled)
             ApplyAccessibilitySetting(appSettings.accessibilityEnhanced)
@@ -141,7 +163,7 @@ class OverlayActivity : ComponentActivity() {
             RunnerTheme(themeConfig = themeConfig) {
                 OverlayScreen(
                     viewModel = viewModel,
-                    initialAutoScreenshot = autoScreenshot && screenshotUri == null,
+                    autoScreenshotNonce = screenshotNonce,
                     initialScreenshotUri = screenshotUri,
                     onOpenInFullChat = { sessionId ->
                         val fullIntent = Intent(this, MainActivity::class.java).apply {
@@ -159,29 +181,43 @@ class OverlayActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        // Оверлей — тоже передний план: иначе подтверждение и завершение
-        // задачи в нём не дают системного уведомления, а isAppInForeground
-        // остаётся true после сворачивания.
-        viewModel.setAppInForeground(true)
+        // Оверлей — тоже передний план, но не стирает уведомление подтверждения
+        // от параллельной задачи в MainActivity.
+        viewModel.setAppInForeground(inForeground = true, cancelNotifications = false)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.reloadExternalState()
     }
 
     override fun onStop() {
         super.onStop()
-        viewModel.setAppInForeground(false)
+        viewModel.setAppInForeground(inForeground = false, cancelNotifications = false)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val screenshotOnly = intent.getBooleanExtra(EXTRA_SCREENSHOT_ONLY, false)
         extractScreenshotUri(intent)
+        if (screenshotOnly) return
+
         if (intent.action == Intent.ACTION_ASSIST) {
             viewModel.startAssistantSession()
+        }
+        if (intent.getBooleanExtra(EXTRA_AUTO_SCREENSHOT, false) &&
+            intent.getStringExtra(EXTRA_SCREENSHOT_URI).isNullOrBlank()
+        ) {
+            autoScreenshotNonce.intValue++
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        com.runner.app.service.RunnerVoiceInteractionSession.activeSession?.finish()
+        if (!isChangingConfigurations) {
+            com.runner.app.service.RunnerVoiceInteractionSession.activeSession?.finish()
+        }
     }
 
     private fun extractScreenshotUri(intent: Intent?) {
@@ -197,7 +233,7 @@ class OverlayActivity : ComponentActivity() {
 @Composable
 private fun OverlayScreen(
     viewModel: MainViewModel,
-    initialAutoScreenshot: Boolean,
+    autoScreenshotNonce: Int,
     initialScreenshotUri: Uri?,
     onOpenInFullChat: (String?) -> Unit,
     onDismiss: () -> Unit
@@ -207,6 +243,7 @@ private fun OverlayScreen(
     val inputState = rememberChatInputState()
 
     val currentSessionId by viewModel.currentSessionId.collectAsState()
+    val appSettings by viewModel.settings.collectAsState()
     val messages by viewModel.messages.collectAsState()
     val streamingText by viewModel.streamingText.collectAsState()
     val streamStartedAt by viewModel.streamStartedAt.collectAsState()
@@ -220,6 +257,10 @@ private fun OverlayScreen(
 
     var isCapturingScreen by remember { mutableStateOf(false) }
     var capturedScreenshotUri by remember { mutableStateOf<Uri?>(initialScreenshotUri) }
+
+    val overlayCommands = remember {
+        SlashCommands.all.filter { it.name in setOf("stop", "new", "plan", "search") }
+    }
 
     LaunchedEffect(initialScreenshotUri) {
         if (initialScreenshotUri != null) {
@@ -250,11 +291,24 @@ private fun OverlayScreen(
             isCapturingScreen = true
             scope.launch {
                 val act = context as? Activity ?: return@launch
-                val uri = ScreenCaptureManager.captureScreen(
-                    act,
-                    result.resultCode,
-                    result.data!!
-                )
+                val win = act.window
+                val originalAlpha = win?.attributes?.alpha ?: 1f
+                val uri = try {
+                    // Временно прячем оверлей на момент снимка, чтобы он не закрывал экран.
+                    win?.let { w ->
+                        w.attributes = w.attributes.apply { alpha = 0f }
+                    }
+                    delay(120)
+                    ScreenCaptureManager.captureScreen(
+                        act,
+                        result.resultCode,
+                        result.data!!
+                    )
+                } finally {
+                    win?.let { w ->
+                        w.attributes = w.attributes.apply { alpha = originalAlpha }
+                    }
+                }
                 isCapturingScreen = false
                 if (uri != null) {
                     capturedScreenshotUri = uri
@@ -277,9 +331,50 @@ private fun OverlayScreen(
         }
     }
 
-    LaunchedEffect(initialAutoScreenshot) {
-        if (initialAutoScreenshot && capturedScreenshotUri == null) {
+    LaunchedEffect(autoScreenshotNonce) {
+        if (autoScreenshotNonce > 0) {
             triggerScreenCapture()
+        }
+    }
+
+    fun runOverlayCommand(command: SlashCommand, args: String): Boolean {
+        if (isRunning && !command.availableWhileRunning) {
+            Toast.makeText(context, "Дождитесь завершения задачи или введите /stop", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return when (command.name) {
+            "stop" -> {
+                viewModel.stopGeneration()
+                true
+            }
+            "new" -> {
+                inputState.clear()
+                capturedScreenshotUri = null
+                viewModel.startAssistantSession()
+                true
+            }
+            "plan", "search" -> {
+                val request = SlashCommandRequests.from(command, args)
+                if (request == null) {
+                    Toast.makeText(context, "Использование: ${command.invocation} запрос", Toast.LENGTH_SHORT).show()
+                    false
+                } else {
+                    val started = viewModel.sendMessage(
+                        prompt = request.prompt,
+                        images = inputState.selectedImages,
+                        forceSearch = request.forceSearch || inputState.webSearch,
+                        forceThinking = inputState.think,
+                        forcePlan = request.forcePlan,
+                        files = inputState.selectedFiles
+                    )
+                    if (started) {
+                        inputState.clear()
+                        capturedScreenshotUri = null
+                    }
+                    started
+                }
+            }
+            else -> false
         }
     }
 
@@ -515,17 +610,27 @@ private fun OverlayScreen(
                         items(quickPrompts) { prompt ->
                             QuickPromptChip(label = prompt) {
                                 val images = inputState.selectedImages
-                                viewModel.sendMessage(prompt, images)
-                                inputState.clear()
-                                capturedScreenshotUri = null
+                                val files = inputState.selectedFiles
+                                val started = viewModel.sendMessage(
+                                    prompt = prompt,
+                                    images = images,
+                                    forceSearch = inputState.webSearch,
+                                    forceThinking = inputState.think,
+                                    files = files
+                                )
+                                if (started) {
+                                    inputState.clear()
+                                    capturedScreenshotUri = null
+                                }
                             }
                         }
                     }
                 }
 
-                // Область ответов (если есть стрим или последнее сообщение)
+                // Область ответов (если есть стрим, последнее сообщение ассистента или системное предупреждение)
                 val lastAssistant = messages.lastOrNull { it.role == MessageRole.ASSISTANT }
-                val hasResponseContent = streamingText.isNotBlank() || (lastAssistant != null)
+                val lastSystemInfo = messages.lastOrNull { it.role == MessageRole.SYSTEM_INFO }
+                val hasResponseContent = streamingText.isNotBlank() || lastAssistant != null || lastSystemInfo != null
 
                 if (hasResponseContent) {
                     Surface(
@@ -555,7 +660,13 @@ private fun OverlayScreen(
                                 Spacer(modifier = Modifier.height(4.dp))
                             }
 
-                            val displayText = if (streamingText.isNotBlank()) streamingText else lastAssistant?.content.orEmpty()
+                            val displayText = when {
+                                streamingText.isNotBlank() -> streamingText
+                                lastAssistant != null && (lastSystemInfo == null || lastAssistant.timestamp >= lastSystemInfo.timestamp) ->
+                                    lastAssistant.content
+                                lastSystemInfo != null -> lastSystemInfo.content
+                                else -> ""
+                            }
                             MarkdownView(text = displayText, isStreaming = streamingText.isNotBlank())
 
                             if (!isRunning && lastAssistant != null) {
@@ -606,9 +717,36 @@ private fun OverlayScreen(
                     isRunning = isRunning,
                     isListening = isListening,
                     rmsLevel = rmsLevel,
+                    sendOnEnter = appSettings.sendOnEnter,
+                    commands = overlayCommands,
+                    workingDir = appSettings.defaultWorkingDir,
+                    onCommand = { cmd, args -> runOverlayCommand(cmd, args) },
+                    onQueue = { text, images, files ->
+                        val queued = viewModel.enqueueMessage(
+                            prompt = text,
+                            images = images,
+                            files = files,
+                            forceSearch = inputState.webSearch,
+                            forceThinking = inputState.think
+                        )
+                        if (queued) {
+                            capturedScreenshotUri = null
+                            Toast.makeText(context, "Поставлено в очередь", Toast.LENGTH_SHORT).show()
+                        }
+                        queued
+                    },
                     onSend = { text, images, files ->
-                        viewModel.sendMessage(text, images, files = files)
-                        capturedScreenshotUri = null
+                        val started = viewModel.sendMessage(
+                            prompt = text,
+                            images = images,
+                            forceSearch = inputState.webSearch,
+                            forceThinking = inputState.think,
+                            files = files
+                        )
+                        if (started) {
+                            capturedScreenshotUri = null
+                        }
+                        started
                     },
                     onStop = { viewModel.stopGeneration() },
                     onStartListening = {
@@ -622,7 +760,8 @@ private fun OverlayScreen(
                             micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
-                    onStopListening = { viewModel.stopVoiceInput() }
+                    onStopListening = { viewModel.stopVoiceInput() },
+                    onCancelListening = { viewModel.cancelVoiceInput() }
                 )
             }
         }
@@ -640,6 +779,11 @@ private fun OverlayTaskApprovalDialogs(viewModel: MainViewModel) {
     val pendingPlan by viewModel.pendingPlan.collectAsState()
 
     pendingConfirmation?.let { request ->
+        var selectedIds by remember(request.id) {
+            mutableStateOf(request.items.mapTo(LinkedHashSet()) { it.id } as Set<String>)
+        }
+        var rememberChoice by remember(request.id) { mutableStateOf(false) }
+
         AlertDialog(
             onDismissRequest = { viewModel.resolveConfirmation(false) },
             title = { Text(request.title) },
@@ -662,16 +806,87 @@ private fun OverlayTaskApprovalDialogs(viewModel: MainViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    if (request.items.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        request.items.forEach { item ->
+                            val checked = item.id in selectedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedIds = if (checked) {
+                                            selectedIds - item.id
+                                        } else {
+                                            selectedIds + item.id
+                                        }
+                                    }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChecked ->
+                                        selectedIds = if (isChecked) {
+                                            selectedIds + item.id
+                                        } else {
+                                            selectedIds - item.id
+                                        }
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.label,
+                                        fontSize = TypeScale.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (item.detail.isNotBlank()) {
+                                        Text(
+                                            text = item.detail,
+                                            fontSize = TypeScale.micro,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = request.warning,
                         fontSize = TypeScale.caption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (request.canRemember) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { rememberChoice = !rememberChoice },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = rememberChoice,
+                                onCheckedChange = { rememberChoice = it }
+                            )
+                            Text(
+                                text = "Больше не спрашивать это действие",
+                                fontSize = TypeScale.caption
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { viewModel.resolveConfirmation(true) }) {
+                TextButton(
+                    onClick = {
+                        viewModel.resolveConfirmation(
+                            confirmed = true,
+                            selectedIds = if (request.items.isNotEmpty()) selectedIds else null,
+                            remember = rememberChoice && request.canRemember
+                        )
+                    }
+                ) {
                     Text("Разрешить")
                 }
             },
@@ -759,9 +974,9 @@ private fun QuickPromptChip(
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
         )
     }
 }

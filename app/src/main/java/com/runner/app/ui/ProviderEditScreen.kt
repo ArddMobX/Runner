@@ -49,6 +49,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,9 +88,9 @@ fun ProviderEditScreen(
     val provider = providers.firstOrNull { it.id == providerId } ?: return
     val context = LocalContext.current
 
-    var name by remember(providerId) { mutableStateOf(provider.name) }
-    var baseUrl by remember(providerId) { mutableStateOf(provider.baseUrl) }
-    var apiKey by remember(providerId) { mutableStateOf(provider.apiKey) }
+    var name by rememberSaveable(providerId) { mutableStateOf(provider.name) }
+    var baseUrl by rememberSaveable(providerId) { mutableStateOf(provider.baseUrl) }
+    var apiKey by rememberSaveable(providerId) { mutableStateOf(provider.apiKey) }
     var keyVisible by remember { mutableStateOf(false) }
     val status = remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -356,7 +357,23 @@ fun ProviderEditScreen(
 
                     if (!isActive) {
                         OutlinedButton(
-                            onClick = { viewModel.selectProvider(provider.id) },
+                            onClick = {
+                                if (isDirty) {
+                                    val cleanUrl = UrlSanitizer.sanitizeBaseUrl(baseUrl)
+                                    val cleanKey = apiKey.trim()
+                                    viewModel.saveProvider(
+                                        provider.copy(
+                                            name = name.trim().ifBlank { "Без названия" },
+                                            baseUrl = cleanUrl,
+                                            apiKey = cleanKey
+                                        )
+                                    )
+                                    baseUrl = cleanUrl
+                                    apiKey = cleanKey
+                                    status.value = "Сохранено и выбрано активным"
+                                }
+                                viewModel.selectProvider(provider.id)
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 44.dp),

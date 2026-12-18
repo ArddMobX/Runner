@@ -1,5 +1,6 @@
 package com.runner.app.data
 
+import com.runner.app.util.UrlSanitizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -42,6 +43,10 @@ object ModelCatalog {
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
+
+    private val BLOCKED_TOKEN_PATTERNS = listOf("tts", "veo").map { token ->
+        Regex("""(^|[-_./:\s])$token($|[-_./:\s0-9])""")
+    }
 
     /**
      * Фильтрует не-чат модели:
@@ -88,10 +93,8 @@ object ModelCatalog {
         val blockedKeywords = listOf(
             "embed",
             "moderation",
-            "tts",
             "chirp",
             "lyria",
-            "veo",
             "whisper",
             "dall-e",
             "imagen",
@@ -106,6 +109,14 @@ object ModelCatalog {
             }
         }
 
+        // Короткие маркеры (tts, veo) проверяем по границам токенов, чтобы не
+        // скрывать обычные чат-модели с совпадением внутри слова (например mattshumer/...).
+        for (pattern in BLOCKED_TOKEN_PATTERNS) {
+            if (pattern.containsMatchIn(cleanId) || pattern.containsMatchIn(cleanName)) {
+                return false
+            }
+        }
+
         return true
     }
 
@@ -116,7 +127,7 @@ object ModelCatalog {
         timeoutSeconds: Int = 30,
         customHeaders: String = ""
     ): Result<List<ModelInfo>> = withContext(Dispatchers.IO) {
-        val target = com.runner.app.util.UrlSanitizer.sanitizeBaseUrl(
+        val target = UrlSanitizer.sanitizeBaseUrl(
             if (reverseProxyUrl.isNotBlank()) reverseProxyUrl else baseUrl
         )
         if (target.isBlank()) {
@@ -124,26 +135,40 @@ object ModelCatalog {
         }
 
         val endpoint = if (target.endsWith("/models")) target else "$target/models"
-        val requestBuilder = Request.Builder()
-            .url(endpoint)
-            .get()
-            .addHeader("Accept", "application/json")
-            .apply {
-                if (apiKey.isNotBlank()) {
-                    addHeader("Authorization", "Bearer ${apiKey.trim()}")
-                    // Нативный Gemini-эндпоинт Bearer не принимает — ключ едет
-                    // в x-goog-api-key (остальные провайдеры лишний заголовок игнорят).
-                    if (target.contains("googleapis.com", ignoreCase = true)) {
-                        addHeader("x-goog-api-key", apiKey.trim())
+        val cleanKey = UrlSanitizer.sanitizeHeaderValue(apiKey)
+        val request = try {
+            val requestBuilder = Request.Builder()
+                .url(endpoint)
+                .get()
+                .addHeader("Accept", "application/json")
+                .apply {
+                    if (cleanKey.isNotBlank()) {
+                        addHeader("Authorization", "Bearer $cleanKey")
+                        // Нативный Gemini-эндпоинт Bearer не принимает — ключ едет
+                        // в x-goog-api-key (остальные провайдеры лишний заголовок игнорят).
+                        if (target.contains("googleapis.com", ignoreCase = true)) {
+                            addHeader("x-goog-api-key", cleanKey)
+                        }
                     }
                 }
+
+            parseCustomHeaders(customHeaders).forEach { (name, value) ->
+                requestBuilder.header(
+                    UrlSanitizer.sanitizeHeaderValue(name),
+                    UrlSanitizer.sanitizeHeaderValue(value)
+                )
             }
 
-        parseCustomHeaders(customHeaders).forEach { (name, value) ->
-            requestBuilder.header(name, value)
+            requestBuilder.build()
+        } catch (e: IllegalArgumentException) {
+            return@withContext Result.failure(
+                IOException(
+                    "Некорректный URL или недопустимые символы в API-ключе/заголовках: " +
+                            (e.localizedMessage ?: "проверьте настройки провайдера")
+                )
+            )
         }
 
-        val request = requestBuilder.build()
         val requestClient = client.newBuilder()
             .connectTimeout(timeoutSeconds.coerceIn(5, 60).toLong().coerceAtMost(20), TimeUnit.SECONDS)
             .readTimeout(timeoutSeconds.coerceIn(5, 120).toLong(), TimeUnit.SECONDS)

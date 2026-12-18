@@ -24,7 +24,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -53,6 +56,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -62,6 +66,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
@@ -101,6 +106,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -111,12 +117,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.SpanStyle
@@ -152,6 +164,10 @@ import com.runner.app.ui.components.ChatInputBar
 import com.runner.app.ui.components.CommandStatusSheet
 import com.runner.app.ui.components.CommandToolsSheet
 import com.runner.app.ui.components.ConnectionCheckDialog
+import com.runner.app.ui.components.ContextualSuggestions
+import com.runner.app.ui.components.LiveEmptyHint
+import com.runner.app.ui.components.LiveHintKind
+import com.runner.app.ui.components.SwipeableMessageWrapper
 import com.runner.app.ui.components.MarkdownView
 import com.runner.app.service.RunnerAccessibilityService
 import com.runner.app.ui.components.LiveModeTopButton
@@ -198,6 +214,7 @@ fun ChatScreen(
     viewModel: MainViewModel,
     onOpenDrawer: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenProvider: (String?) -> Unit = { onOpenSettings() },
     onOpenStorageSettings: () -> Unit
 ) {
     val messages by viewModel.messages.collectAsState()
@@ -235,6 +252,8 @@ fun ChatScreen(
     val rmsLevel by viewModel.rmsLevel.collectAsState()
     val isSpeaking by viewModel.isSpeaking.collectAsState()
     val activeUtteranceId by viewModel.activeUtteranceId.collectAsState()
+    val queuedMessages by viewModel.queuedMessages.collectAsState()
+    val contextUsage by viewModel.contextUsage.collectAsState()
     val context = LocalContext.current
     // Журнал нужен в шапке: кнопка «Отменить последнее» показывает самую свежую
     // обратимую операцию, и она же — самая заметная.
@@ -255,7 +274,24 @@ fun ChatScreen(
     }
     var showModelPicker by remember { mutableStateOf(false) }
     var showFolderSheet by remember { mutableStateOf(false) }
+    var showContextSheet by remember { mutableStateOf(false) }
+    var retryProviderChoices by remember { mutableStateOf<List<com.runner.app.data.Provider>>(emptyList()) }
     val listState = rememberLazyListState()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val dismissImeOnScrollUp = remember(keyboardController, focusManager) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // В обычной ленте движение пальца вниз (available.y > 0) мотает чат вверх
+                // в историю — сразу убираем клавиатуру и снимаем фокус с поля ввода.
+                if (source == NestedScrollSource.Drag && available.y > 4f) {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -284,7 +320,9 @@ fun ChatScreen(
     var toolsSheet by remember { mutableStateOf<CommandToolsInfo?>(null) }
     var showConnectionCheck by remember { mutableStateOf(false) }
 
-    val isEmptyChat = messages.none { it.role != MessageRole.SYSTEM_INFO }
+    // Показываем системные сообщения (нет API-ключа, не выбрана модель, ошибки /init и /fork)
+    // даже в новом чате: иначе баннеры с кнопками действий прятались под EmptyChatState.
+    val isEmptyChat = messages.isEmpty()
     val scope = rememberCoroutineScope()
 
     fun buildStatusInfo(): CommandStatusInfo {
@@ -401,7 +439,7 @@ fun ChatScreen(
                 "Дождитесь завершения задачи или нажмите /stop",
                 Toast.LENGTH_SHORT
             ).show()
-            return true
+            return false
         }
 
         return when (command.name) {
@@ -693,6 +731,72 @@ fun ChatScreen(
         )
     }
 
+    if (retryProviderChoices.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { retryProviderChoices = emptyList() },
+            title = { Text("Повторить на другом провайдере", fontSize = TypeScale.headline) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    retryProviderChoices.forEach { alt ->
+                        Surface(
+                            onClick = {
+                                retryProviderChoices = emptyList()
+                                val started = viewModel.retryLastUserOnProvider(
+                                    providerId = alt.id,
+                                    forceSearch = inputState.webSearch,
+                                    forceThinking = inputState.think
+                                )
+                                if (started) {
+                                    Toast.makeText(context, "Повторяю через ${alt.name}…", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            shape = RunnerShapes.small,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                Text(
+                                    text = alt.name,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = TypeScale.body,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = formatModelName(alt.activeModel),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = TypeScale.caption
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { retryProviderChoices = emptyList() }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    if (showContextSheet) {
+        ContextUsageDialog(
+            usage = contextUsage,
+            isRunning = isRunning,
+            onCompact = {
+                showContextSheet = false
+                viewModel.compactContext()
+            },
+            onNewChatWithSummary = {
+                showContextSheet = false
+                viewModel.startNewChatWithSummary()
+            },
+            onDismiss = { showContextSheet = false }
+        )
+    }
+
     if (showFolderSheet && pendingConfirmation == null) {
         WorkspaceFolderSheet(
             workingDir = appSettings.defaultWorkingDir,
@@ -880,6 +984,13 @@ fun ChatScreen(
                     )
                 },
                 actions = {
+                    if (!isEmptyChat && contextUsage.usedChars > 0) {
+                        ContextUsageBadge(
+                            usage = contextUsage,
+                            onClick = { showContextSheet = true }
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
                     // Индикатор режима: без него отклонённые операции выглядят
                     // как поломка агента, а не как включённая пользователем защита.
                     // Кнопка переключения Live-режима (автопилот по экрану)
@@ -991,11 +1102,13 @@ fun ChatScreen(
                         ClassicEmptyChatState(
                             settings = appSettings,
                             sessionId = currentSessionId,
+                            hasStoragePermission = hasStoragePermission,
                             onSuggestion = { inputState.setText(it) },
                             modifier = Modifier.weight(1f)
                         )
                     } else {
                         EmptyChatState(
+                            hasStoragePermission = hasStoragePermission,
                             settings = appSettings,
                             onSuggestion = { inputState.setText(it) },
                             modifier = Modifier.weight(1f)
@@ -1024,7 +1137,9 @@ fun ChatScreen(
                         Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nestedScroll(dismissImeOnScrollUp),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(Spacing.md)
                         ) {
@@ -1055,7 +1170,16 @@ fun ChatScreen(
                                                             item.message.timestamp < lastUserTimestamp ||
                                                                     (!isRunning && streamingText.isBlank())
                                                             ),
-                                            onFollowUpClick = { prompt -> viewModel.sendMessage(prompt) },
+                                            onFollowUpClick = { prompt ->
+                                                val started = viewModel.sendMessage(
+                                                    prompt = prompt,
+                                                    forceSearch = inputState.webSearch,
+                                                    forceThinking = inputState.think
+                                                )
+                                                if (started && appSettings.liveModeEnabled) {
+                                                    (context as? android.app.Activity)?.moveTaskToBack(true)
+                                                }
+                                            },
                                             showToolDetails = appSettings.showToolDetails,
                                             showStats = appSettings.showStats,
                                             classicLook = appSettings.chatClassicLook,
@@ -1066,6 +1190,8 @@ fun ChatScreen(
                                             onApprovePlan = { viewModel.resolvePlan(true) },
                                             onRejectPlan = { viewModel.resolvePlan(false) },
                                             onEditMessage = { inputState.setText(it) },
+                                            canFork = !isRunning,
+                                            onForkMessage = { viewModel.forkFromMessage(it) },
                                             onRetryMessage = {
                                                 viewModel.retryFromUserMessage(
                                                     it,
@@ -1079,12 +1205,44 @@ fun ChatScreen(
                                             onAction = { action ->
                                                 when (action) {
                                                     MessageAction.OPEN_SETTINGS -> onOpenSettings()
+                                                    MessageAction.OPEN_PROVIDER -> onOpenProvider(activeProviderId.ifBlank { null })
                                                     MessageAction.OPEN_MODELS -> showModelPicker = true
                                                     MessageAction.GRANT_STORAGE -> onOpenStorageSettings()
                                                     MessageAction.EXECUTE_DRY_RUN -> viewModel.confirmDryRun()
                                                     MessageAction.TEST_CONNECTION -> {
                                                         showConnectionCheck = true
                                                         viewModel.testConnection()
+                                                    }
+                                                    MessageAction.RETRY_OTHER_PROVIDER -> {
+                                                        val alternatives = viewModel.alternativeReadyProviders()
+                                                        when {
+                                                            alternatives.size == 1 -> {
+                                                                val alt = alternatives.first()
+                                                                val started = viewModel.retryLastUserOnProvider(
+                                                                    providerId = alt.id,
+                                                                    forceSearch = inputState.webSearch,
+                                                                    forceThinking = inputState.think
+                                                                )
+                                                                if (started) {
+                                                                    Toast.makeText(
+                                                                        context,
+                                                                        "Повторяю через ${alt.name}…",
+                                                                        Toast.LENGTH_SHORT
+                                                                    ).show()
+                                                                }
+                                                            }
+                                                            alternatives.size > 1 -> {
+                                                                retryProviderChoices = alternatives
+                                                            }
+                                                            else -> {
+                                                                Toast.makeText(
+                                                                    context,
+                                                                    "Настройте ещё одного провайдера для быстрого повтора",
+                                                                    Toast.LENGTH_SHORT
+                                                                ).show()
+                                                                onOpenSettings()
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1121,18 +1279,50 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        if (!stickToBottom && chatItems.isNotEmpty() && !appSettings.chatClassicLook) {
+                        val showScrollToBottom by remember(chatItems.size, hasStreaming) {
+                            derivedStateOf {
+                                if (chatItems.isEmpty() || !listState.canScrollForward) {
+                                    false
+                                } else {
+                                    val info = listState.layoutInfo
+                                    val lastVisible = info.visibleItemsInfo.lastOrNull()
+                                    val total = info.totalItemsCount
+                                    val farFromEnd = lastVisible == null ||
+                                            lastVisible.index < total - 1 ||
+                                            (lastVisible.offset + lastVisible.size - info.viewportEndOffset) > 160
+                                    !stickToBottom || farFromEnd
+                                }
+                            }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showScrollToBottom,
+                            enter = fadeIn(animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast)) +
+                                    scaleIn(initialScale = 0.85f, animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast)),
+                            exit = fadeOut(animationSpec = MotionTokens.fluidTween(MotionTokens.DurationMicro)) +
+                                    scaleOut(targetScale = 0.85f, animationSpec = MotionTokens.fluidTween(MotionTokens.DurationMicro)),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 12.dp, bottom = 12.dp)
+                        ) {
                             ScrollToBottomButton(
                                 onClick = {
                                     stickToBottom = true
                                     scope.launch {
-                                        val target = if (hasStreaming) chatItems.size else chatItems.lastIndex
-                                        if (target >= 0) listState.animateScrollToItem(target)
+                                        val total = listState.layoutInfo.totalItemsCount
+                                        val target = (total - 1).coerceAtLeast(0)
+                                        if (total > 0) {
+                                            listState.animateScrollToItem(target)
+                                            val info = listState.layoutInfo
+                                            val last = info.visibleItemsInfo.lastOrNull()
+                                            if (last != null) {
+                                                val extra = (last.offset + last.size - info.viewportEndOffset).toFloat()
+                                                if (extra > 0f) {
+                                                    listState.animateScrollBy(extra)
+                                                }
+                                            }
+                                        }
                                     }
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 8.dp, bottom = 8.dp)
+                                }
                             )
                         }
                         }
@@ -1219,6 +1409,15 @@ fun ChatScreen(
                 }
             }
 
+            if (queuedMessages.isNotEmpty()) {
+                QueuedMessagesBar(
+                    items = queuedMessages,
+                    isRunning = isRunning,
+                    onRemove = { viewModel.removeQueuedMessage(it) },
+                    onRunNow = { viewModel.runNextQueuedMessageNow() }
+                )
+            }
+
             ChatInputBar(
                 inputState = inputState,
                 isRunning = isRunning,
@@ -1227,17 +1426,28 @@ fun ChatScreen(
                 sendOnEnter = appSettings.sendOnEnter,
                 placeholder = if (appSettings.liveModeEnabled) "Опишите действие на экране…" else "Задать задачу или сказать голосом…",
                 isLiveMode = appSettings.liveModeEnabled,
+                workingDir = appSettings.defaultWorkingDir,
+                onQueue = { text, images, files ->
+                    viewModel.enqueueMessage(
+                        prompt = text,
+                        images = images,
+                        files = files,
+                        forceSearch = inputState.webSearch,
+                        forceThinking = inputState.think
+                    )
+                },
                 onSend = { text, images, files ->
-                    if (appSettings.liveModeEnabled) {
-                        (context as? android.app.Activity)?.moveTaskToBack(true)
-                    }
-                    viewModel.sendMessage(
+                    val started = viewModel.sendMessage(
                         text,
                         images,
                         forceSearch = inputState.webSearch,
                         forceThinking = inputState.think,
                         files = files
                     )
+                    if (started && appSettings.liveModeEnabled) {
+                        (context as? android.app.Activity)?.moveTaskToBack(true)
+                    }
+                    started
                 },
                 onStop = { viewModel.stopGeneration() },
                 commands = allCommands,
@@ -1253,7 +1463,8 @@ fun ChatScreen(
                         micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 },
-                onStopListening = { viewModel.stopVoiceInput() }
+                onStopListening = { viewModel.stopVoiceInput() },
+                onCancelListening = { viewModel.cancelVoiceInput() }
             )
         }
         }
@@ -1392,11 +1603,17 @@ private fun ModelChip(
  */
 @Composable
 private fun EmptyChatState(
+    hasStoragePermission: Boolean = false,
     settings: AppSettings,
     onSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isLive = settings.liveModeEnabled
+    val liveContext = LocalContext.current
+    val liveHints = rememberLiveEmptyHints(
+        hasStoragePermission = hasStoragePermission,
+        isLiveMode = isLive
+    )
 
     val defaultSuggestions = listOf(
         EmptyStateSuggestion(
@@ -1466,7 +1683,7 @@ private fun EmptyChatState(
                     prompt = promptText
                 )
             }
-        defaultSuggestions + custom
+        mergeWithLiveHints(liveHints, defaultSuggestions, custom)
     }
 
     Column(
@@ -1524,10 +1741,20 @@ private fun EmptyChatState(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(allSuggestions, key = { it.title + "_" + it.prompt }) { suggestion ->
+                itemsIndexed(
+                    items = allSuggestions,
+                    key = { index, it -> "${index}_${it.title}_${it.prompt}" }
+                ) { _, suggestion ->
                     EmptyStateChip(
                         suggestion = suggestion,
-                        onClick = { onSuggestion(suggestion.prompt) }
+                        onClick = {
+                            val resolved = if (suggestion.liveHintKind == LiveHintKind.CLIPBOARD_URL) {
+                                ContextualSuggestions.resolveClipboardUrlPrompt(liveContext, suggestion.prompt)
+                            } else {
+                                suggestion.prompt
+                            }
+                            onSuggestion(resolved)
+                        }
                     )
                 }
             }
@@ -1569,12 +1796,18 @@ private val CLASSIC_LIVE_GREETING_TEMPLATES = listOf(
 
 @Composable
 private fun ClassicEmptyChatState(
+    hasStoragePermission: Boolean = false,
     settings: AppSettings,
     sessionId: String?,
     onSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isLive = settings.liveModeEnabled
+    val liveContext = LocalContext.current
+    val liveHints = rememberLiveEmptyHints(
+        hasStoragePermission = hasStoragePermission,
+        isLiveMode = isLive
+    )
     val greeting = remember(sessionId, isLive) {
         if (isLive) {
             CLASSIC_LIVE_GREETING_TEMPLATES.random()
@@ -1735,7 +1968,7 @@ private fun ClassicEmptyChatState(
                 isMint = index % 2 == 1
             )
         }
-        defaultSuggestions + custom
+        mergeWithLiveHints(liveHints, defaultSuggestions, custom)
     }
 
     Column(
@@ -1876,10 +2109,20 @@ private fun ClassicEmptyChatState(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(allSuggestions, key = { it.title + "_" + it.prompt }) { suggestion ->
+                itemsIndexed(
+                    items = allSuggestions,
+                    key = { index, it -> "${index}_${it.title}_${it.prompt}" }
+                ) { _, suggestion ->
                     EmptyStateChip(
                         suggestion = suggestion,
-                        onClick = { onSuggestion(suggestion.prompt) },
+                        onClick = {
+                            val resolved = if (suggestion.liveHintKind == LiveHintKind.CLIPBOARD_URL) {
+                                ContextualSuggestions.resolveClipboardUrlPrompt(liveContext, suggestion.prompt)
+                            } else {
+                                suggestion.prompt
+                            }
+                            onSuggestion(resolved)
+                        },
                         useMint = true
                     )
                 }
@@ -1889,11 +2132,69 @@ private fun ClassicEmptyChatState(
     }
 }
 
+@Composable
+private fun rememberLiveEmptyHints(
+    hasStoragePermission: Boolean,
+    isLiveMode: Boolean
+): List<LiveEmptyHint> {
+    if (isLiveMode) return emptyList()
+    val context = LocalContext.current
+    var resumeNonce by remember { mutableIntStateOf(0) }
+    val activity = context as? androidx.activity.ComponentActivity
+    DisposableEffect(activity) {
+        if (activity == null) return@DisposableEffect onDispose {}
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                resumeNonce++
+            }
+        }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
+    var hints by remember { mutableStateOf<List<LiveEmptyHint>>(emptyList()) }
+    LaunchedEffect(hasStoragePermission, resumeNonce) {
+        hints = withContext(Dispatchers.IO) {
+            ContextualSuggestions.collectLiveEmptyHints(context, hasStoragePermission)
+        }
+    }
+    return hints
+}
+
+@Composable
+private fun mergeWithLiveHints(
+    liveHints: List<LiveEmptyHint>,
+    baseSuggestions: List<EmptyStateSuggestion>,
+    customSuggestions: List<EmptyStateSuggestion>
+): List<EmptyStateSuggestion> {
+    val hasDownloadLive = liveHints.any { it.kind == LiveHintKind.DOWNLOAD_FILES }
+    val hasClipboardLive = liveHints.any { it.kind == LiveHintKind.CLIPBOARD_URL }
+    val liveChips = liveHints.map { hint ->
+        EmptyStateSuggestion(
+            icon = when (hint.kind) {
+                LiveHintKind.CLIPBOARD_URL -> RunnerIcons.Public
+                LiveHintKind.DOWNLOAD_FILES -> RunnerIcons.FolderOpen
+            },
+            title = hint.title,
+            prompt = hint.prompt,
+            isMint = hint.kind == LiveHintKind.DOWNLOAD_FILES,
+            liveHintKind = hint.kind
+        )
+    }
+    val filteredBase = baseSuggestions.filterNot { item ->
+        (hasDownloadLive && item.title.contains("Download", ignoreCase = true)) ||
+                (hasClipboardLive && item.title.contains("Буфер", ignoreCase = true))
+    }
+    return (liveChips + filteredBase + customSuggestions).distinctBy {
+        it.liveHintKind?.name ?: it.prompt
+    }
+}
+
 private data class EmptyStateSuggestion(
     val icon: ImageVector,
     val title: String,
     val prompt: String,
-    val isMint: Boolean = false
+    val isMint: Boolean = false,
+    val liveHintKind: LiveHintKind? = null
 )
 
 /**
@@ -1938,6 +2239,18 @@ private fun EmptyStateChip(
                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                 ),
                 RunnerShapes.pill
+            )
+            .then(
+                if (suggestion.liveHintKind != null) {
+                    Modifier
+                        .background(accent.copy(alpha = 0.09f))
+                        .border(
+                            BorderStroke(0.8.dp, accent.copy(alpha = 0.45f)),
+                            RunnerShapes.pill
+                        )
+                } else {
+                    Modifier
+                }
             )
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2026,6 +2339,80 @@ private fun MessageActionIcon(
 @Composable
 private fun MessageItem(
     message: ChatMessage,
+    isLastUserMessage: Boolean = false,
+    isLastAssistantMessage: Boolean = false,
+    isFinalAnswer: Boolean = false,
+    canFork: Boolean = false,
+    onFollowUpClick: (String) -> Unit = {},
+    showToolDetails: Boolean,
+    showStats: Boolean,
+    classicLook: Boolean = false,
+    planAwaitingId: String?,
+    isSpeaking: Boolean = false,
+    activeUtteranceId: String? = null,
+    onToggleSpeak: (String, String) -> Unit = { _, _ -> },
+    onApprovePlan: () -> Unit,
+    onRejectPlan: () -> Unit,
+    onEditMessage: (String) -> Unit,
+    onRetryMessage: (String) -> Unit,
+    onForkMessage: (String) -> Unit = {},
+    onUndoTrash: (String) -> Unit,
+    onOpenPreview: (WebPreviewSource) -> Unit,
+    onOpenSources: (List<WebSource>) -> Unit,
+    onAction: (MessageAction) -> Unit
+) {
+    val canSwipeEdit = message.role == MessageRole.USER && message.content.isNotBlank()
+    val canSwipeFork = message.role == MessageRole.ASSISTANT &&
+            canFork &&
+            isFinalAnswer &&
+            message.content.isNotBlank() &&
+            !PrefatoryText.isPrefatory(message.content)
+
+    SwipeableMessageWrapper(
+        enabled = canSwipeEdit || canSwipeFork,
+        icon = if (canSwipeEdit) RunnerIcons.Edit else RunnerIcons.Layers,
+        contentDescription = if (canSwipeEdit) "Изменить сообщение" else "Ветка отсюда",
+        onTrigger = {
+            if (canSwipeEdit) {
+                onEditMessage(message.content)
+            } else if (canSwipeFork) {
+                onForkMessage(message.id)
+            }
+        }
+    ) {
+        MessageItemContent(
+            message = message,
+            isLastUserMessage = isLastUserMessage,
+            isLastAssistantMessage = isLastAssistantMessage,
+            isFinalAnswer = isFinalAnswer,
+            canFork = canFork,
+            onFollowUpClick = onFollowUpClick,
+            showToolDetails = showToolDetails,
+            showStats = showStats,
+            classicLook = classicLook,
+            planAwaitingId = planAwaitingId,
+            isSpeaking = isSpeaking,
+            activeUtteranceId = activeUtteranceId,
+            onToggleSpeak = onToggleSpeak,
+            onApprovePlan = onApprovePlan,
+            onRejectPlan = onRejectPlan,
+            onEditMessage = onEditMessage,
+            onRetryMessage = onRetryMessage,
+            onForkMessage = onForkMessage,
+            onUndoTrash = onUndoTrash,
+            onOpenPreview = onOpenPreview,
+            onOpenSources = onOpenSources,
+            onAction = onAction
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MessageItemContent(
+    canFork: Boolean = false,
+    onForkMessage: (String) -> Unit = {},
+    message: ChatMessage,
     @Suppress("UNUSED_PARAMETER") isLastUserMessage: Boolean = false,
     isLastAssistantMessage: Boolean = false,
     isFinalAnswer: Boolean = false,
@@ -2113,6 +2500,29 @@ private fun MessageItem(
                         onDismissRequest = { showContextMenu = false },
                         modifier = Modifier.clip(RunnerShapes.large)
                     ) {
+                        if (canFork) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Ветка отсюда",
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = TypeScale.body
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = RunnerIcons.Layers,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showContextMenu = false
+                                    onForkMessage(message.id)
+                                }
+                            )
+                        }
                         if (message.content.isNotBlank()) {
                             DropdownMenuItem(
                                 text = {
@@ -2259,6 +2669,13 @@ private fun MessageItem(
                                     Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
                                 }
                             )
+                            if (canFork) {
+                                MessageActionIcon(
+                                    icon = RunnerIcons.Layers,
+                                    label = "Ветка отсюда",
+                                    onClick = { onForkMessage(message.id) }
+                                )
+                            }
                             if (message.isError) {
                                 MessageActionIcon(
                                     icon = RunnerIcons.BugReport,
@@ -2336,27 +2753,15 @@ private fun MessageImageGrid(imagePaths: List<String>) {
 
 @Composable
 private fun MessageImageItem(path: String) {
-    val bitmapState = produceState<ImageBitmap?>(initialValue = null, key1 = path) {
-        value = withContext(Dispatchers.IO) {
-            try {
-                val file = File(path)
-                if (!file.exists()) return@withContext null
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, options)
-                var sampleSize = 1
-                while (options.outWidth / sampleSize > 400 || options.outHeight / sampleSize > 400) {
-                    sampleSize *= 2
-                }
-                options.inJustDecodeBounds = false
-                options.inSampleSize = sampleSize
-                BitmapFactory.decodeFile(file.absolutePath, options)?.asImageBitmap()
-            } catch (e: Exception) {
-                null
-            }
+    val context = LocalContext.current
+    val loadState = produceState<Pair<Boolean, ImageBitmap?>>(initialValue = false to null, key1 = path) {
+        val decoded = withContext(Dispatchers.IO) {
+            com.runner.app.util.ImageUtils.decodeOrientedBitmap(context, path, 400)?.asImageBitmap()
         }
+        value = true to decoded
     }
 
-    val bitmap = bitmapState.value
+    val (loaded, bitmap) = loadState.value
     if (bitmap != null) {
         Image(
             bitmap = bitmap,
@@ -2374,7 +2779,16 @@ private fun MessageImageItem(path: String) {
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center
         ) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            if (!loaded) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(
+                    imageVector = RunnerIcons.BrokenImage,
+                    contentDescription = "Изображение недоступно",
+                    tint = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
     }
 }
@@ -3568,12 +3982,22 @@ private fun TimelineStepRow(
     val undoRef = remember(message.toolOutput) {
         TrashStore.undoRefFromOutput(message.toolOutput)
     }
-    val preview = remember(message.toolArgs, message.toolOutput) {
-        findWebPreviewInToolCall(
-            toolName = message.toolName.orEmpty(),
-            args = message.toolArgs,
-            output = message.toolOutput
-        )
+    val preview = remember(
+        message.toolArgs,
+        message.toolOutput,
+        message.isRunning,
+        message.isError,
+        message.isDeclined
+    ) {
+        if (message.isRunning || message.isError || message.isDeclined) {
+            null
+        } else {
+            findWebPreviewInToolCall(
+                toolName = message.toolName.orEmpty(),
+                args = message.toolArgs,
+                output = message.toolOutput
+            )
+        }
     }
     val shape = RunnerShapes.small
     val runningBackground = if (message.isRunning) {
@@ -3934,12 +4358,22 @@ private fun ToolCard(
 
             // Превью показываем и в свёрнутой карточке: агент только что создал
             // страницу, и лишний тап для её открытия ни к чему
-            val preview = remember(message.toolArgs, message.toolOutput) {
-                findWebPreviewInToolCall(
-                    toolName = message.toolName.orEmpty(),
-                    args = message.toolArgs,
-                    output = message.toolOutput
-                )
+            val preview = remember(
+                message.toolArgs,
+                message.toolOutput,
+                message.isRunning,
+                message.isError,
+                message.isDeclined
+            ) {
+                if (message.isRunning || message.isError || message.isDeclined) {
+                    null
+                } else {
+                    findWebPreviewInToolCall(
+                        toolName = message.toolName.orEmpty(),
+                        args = message.toolArgs,
+                        output = message.toolOutput
+                    )
+                }
             }
             if (preview != null) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -4808,6 +5242,7 @@ private fun getErrorHint(text: String): String? {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NoticeBanner(
     text: String,
@@ -4857,17 +5292,19 @@ private fun NoticeBanner(
 
         if (action != null || isError) {
             val context = LocalContext.current
-            Row(
+            FlowRow(
                 modifier = Modifier.padding(start = 24.dp, top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (action != null) {
                     val label = when (action) {
                         MessageAction.OPEN_SETTINGS -> "Открыть настройки"
-                        MessageAction.OPEN_MODELS -> "Выбрать модель"
+                        MessageAction.OPEN_PROVIDER -> "Открыть провайдера"
+                        MessageAction.OPEN_MODELS -> if (isError) "Сменить модель" else "Выбрать модель"
                         MessageAction.GRANT_STORAGE -> "Выдать доступ"
                         MessageAction.EXECUTE_DRY_RUN -> "Выполнить"
                         MessageAction.TEST_CONNECTION -> "Проверить соединение"
+                        MessageAction.RETRY_OTHER_PROVIDER -> "Повторить на другом провайдере"
                     }
                     TextButton(onClick = { onAction(action) }) {
                         Text(label, color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
@@ -5605,6 +6042,266 @@ private fun SmartFollowUpRow(
                     maxLines = 1,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
+            }
+        }
+    }
+}
+
+
+/**
+ * Компактный живой индикатор заполнения бюджета контекста в шапке чата.
+ * Нейтральный до 75%, жёлтый/янтарный после 75%, красный после 90%.
+ */
+@Composable
+private fun ContextUsageBadge(
+    usage: ContextUsage,
+    onClick: () -> Unit
+) {
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val accent = when {
+        usage.isCritical -> MaterialTheme.colorScheme.error
+        usage.isWarning -> if (isDarkSurface) StatusWarning else Color(0xFFB45309)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val fillFraction = (usage.percent / 100f).coerceIn(0.04f, 1f)
+    val label = if (usage.percent == 0) "<1%" else "${usage.percent}%"
+
+    Surface(
+        onClick = onClick,
+        shape = RunnerShapes.small,
+        color = when {
+            usage.isCritical -> MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+            usage.isWarning -> accent.copy(alpha = 0.14f)
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
+        },
+        border = BorderStroke(0.6.dp, accent.copy(alpha = if (usage.isWarning || usage.isCritical) 0.55f else 0.35f)),
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            role = Role.Button
+        }
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                color = accent,
+                fontSize = TypeScale.micro,
+                fontWeight = if (usage.isWarning || usage.isCritical) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Box(
+                modifier = Modifier
+                    .width(26.dp)
+                    .height(2.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fillFraction)
+                        .height(2.dp)
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+            }
+        }
+    }
+}
+
+/** Диалог подробностей заполнения контекста с быстрыми действиями `/compact` и «Новый чат со сводкой». */
+@Composable
+private fun ContextUsageDialog(
+    usage: ContextUsage,
+    isRunning: Boolean,
+    onCompact: () -> Unit,
+    onNewChatWithSummary: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val accent = when {
+        usage.isCritical -> MaterialTheme.colorScheme.error
+        usage.isWarning -> if (isDarkSurface) StatusWarning else Color(0xFFB45309)
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val usedKb = (usage.usedChars / 1024f)
+    val budgetKb = (usage.budgetChars / 1024f)
+    val approxTokens = (usage.usedChars / 4).coerceAtLeast(1)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Заполнение контекста · ${usage.percent}%",
+                fontSize = TypeScale.headline,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth((usage.percent / 100f).coerceIn(0.02f, 1f))
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(accent)
+                    )
+                }
+                Text(
+                    text = String.format(
+                        java.util.Locale.US,
+                        "Занято %.1f КБ из %.0f КБ (~%d токенов).",
+                        usedKb,
+                        budgetKb,
+                        approxTokens
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = TypeScale.label
+                )
+                Text(
+                    text = when {
+                        usage.isCritical -> "Контекст почти заполнен — старые сообщения начнут обрезаться автоматически. Рекомендуем сжать историю или перенести сводку в новый чат."
+                        usage.isWarning -> "История занимает больше 75% бюджета. Сжатие освободит память и снизит расход токенов."
+                        else -> "По достижении 100% старые сообщения автоматически обрезаются, чтобы запрос помещался в окно модели."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption,
+                    lineHeight = 16.sp
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onCompact,
+                        enabled = !isRunning,
+                        shape = RunnerShapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Сжать историю (/compact)", fontSize = TypeScale.label)
+                    }
+                    OutlinedButton(
+                        onClick = onNewChatWithSummary,
+                        enabled = !isRunning,
+                        shape = RunnerShapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Новый чат со сводкой", fontSize = TypeScale.label)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Закрыть")
+            }
+        }
+    )
+}
+
+/** Панель сообщений в очереди над `ChatInputBar` — запускаются сразу после завершения текущего хода. */
+@Composable
+private fun QueuedMessagesBar(
+    items: List<QueuedMessage>,
+    isRunning: Boolean,
+    onRemove: (String) -> Unit,
+    onRunNow: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RunnerShapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (isRunning) {
+                        "В очереди (${items.size}) · запустится после текущего хода"
+                    } else {
+                        "В очереди (${items.size}) · приостановлено"
+                    },
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = TypeScale.micro,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!isRunning) {
+                    TextButton(
+                        onClick = onRunNow,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp)
+                    ) {
+                        Text("Запустить", fontSize = TypeScale.micro)
+                    }
+                }
+            }
+            items.forEach { queued ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RunnerShapes.small)
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val preview = buildString {
+                        val firstLine = queued.prompt.lineSequence()
+                            .map { it.trim() }
+                            .firstOrNull { it.isNotEmpty() }
+                            .orEmpty()
+                        if (firstLine.isNotEmpty()) append(firstLine)
+                        val extra = buildList {
+                            if (queued.images.isNotEmpty()) add("фото: ${queued.images.size}")
+                            if (queued.files.isNotEmpty()) add("файлы: ${queued.files.size}")
+                        }
+                        if (extra.isNotEmpty()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(extra.joinToString(", "))
+                        }
+                    }.ifBlank { "Сообщение в очереди" }
+
+                    Text(
+                        text = preview,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = TypeScale.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .clickable { onRemove(queued.id) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = RunnerIcons.Close,
+                            contentDescription = "Убрать из очереди",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
             }
         }
     }

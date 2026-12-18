@@ -1,6 +1,8 @@
 package com.runner.app.ui
 
 import com.runner.app.data.SettingsStore
+import com.runner.app.data.ThemeConfig
+import com.runner.app.data.ThemeStore
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.TypeScale
@@ -55,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
@@ -153,7 +156,9 @@ object LiveFloatingOverlay {
                 setViewTreeSavedStateRegistryOwner(owner)
 
                 setContent {
-                    RunnerTheme {
+                    val themeStore = remember(context) { ThemeStore(context) }
+                    val themeConfig by themeStore.themeFlow.collectAsState(initial = ThemeConfig())
+                    RunnerTheme(themeConfig = themeConfig) {
                         FloatingOverlayContent(
                             onToggleExpand = { toggleExpand() },
                             onPause = { LiveAgentManager.pause() },
@@ -402,26 +407,30 @@ object LiveFloatingOverlay {
             }
         }
 
-        // Статусные цвета берём из темы, а не из Tailwind-палитры: карточка
-        // должна жить в той же цветовой системе, что и остальное приложение.
+        // Статусные цвета берём из темы и адаптируем под светлый/тёмный фон,
+        // чтобы на светлой карточке текст и бордеры оставались контрастными.
+        val isDarkSurface = colors.surface.luminance() < 0.5f
+        val successColor = if (isDarkSurface) StatusSuccess else Color(0xFF2E7D32)
+        val warningColor = if (isDarkSurface) StatusWarning else Color(0xFFB45309)
+        val errorColor = if (isDarkSurface) StatusError else colors.error
         val visuals = when {
             state.status == LiveAgentManager.StepStatus.SUCCESS -> StatusVisuals(
-                color = StatusSuccess,
+                color = successColor,
                 icon = RunnerIcons.Check,
                 title = "Готово"
             )
             state.status == LiveAgentManager.StepStatus.STOPPED -> StatusVisuals(
-                color = StatusWarning,
+                color = warningColor,
                 icon = RunnerIcons.PauseCircle,
                 title = "Остановлено"
             )
             state.status == LiveAgentManager.StepStatus.ERROR -> StatusVisuals(
-                color = StatusError,
+                color = errorColor,
                 icon = RunnerIcons.Error,
                 title = "Ошибка"
             )
             state.isPaused -> StatusVisuals(
-                color = StatusWarning,
+                color = warningColor,
                 icon = RunnerIcons.PauseCircle,
                 title = "Пауза"
             )

@@ -41,4 +41,10 @@ class ShellPathParserTest {
     fun wordsThatAreNotPathsAreIgnored() {
         assertTrue(ShellPathParser.pathTokens("""echo "не путь" && ls -la""").isEmpty())
     }
+
+    @Test
+    fun parenthesesSubshellsAreSplitCleanly() {
+        val paths = ShellPathParser.pathTokens("(cat /data/local/tmp/a.txt)")
+        assertEquals(listOf("/data/local/tmp/a.txt"), paths)
+    }
 }

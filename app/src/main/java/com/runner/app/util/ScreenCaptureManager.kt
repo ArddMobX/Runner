@@ -73,21 +73,45 @@ object ScreenCaptureManager {
             var imageReader: ImageReader? = null
             var virtualDisplay: VirtualDisplay? = null
             var mediaProjection: MediaProjection? = null
+            var projectionCallback: MediaProjection.Callback? = null
+            var timeoutRunnable: Runnable? = null
             val mainHandler = Handler(Looper.getMainLooper())
+
+            /** Освобождает ресурсы строго на main-потоке, без гонок с созданием. */
+            fun cleanupResources() {
+                timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                timeoutRunnable = null
+                try {
+                    virtualDisplay?.release()
+                } catch (_: Exception) {}
+                virtualDisplay = null
+                try {
+                    imageReader?.close()
+                } catch (_: Exception) {}
+                imageReader = null
+                val projection = mediaProjection
+                val callback = projectionCallback
+                mediaProjection = null
+                projectionCallback = null
+                if (projection != null && callback != null) {
+                    try {
+                        projection.unregisterCallback(callback)
+                    } catch (_: Exception) {}
+                }
+                try {
+                    projection?.stop()
+                } catch (_: Exception) {}
+                ScreenCaptureService.stop(context)
+            }
 
             /** Единая точка выхода: освобождает всё и резюмирует ровно один раз. */
             fun finish(result: Uri?) {
                 if (!finished.compareAndSet(false, true)) return
-                try {
-                    virtualDisplay?.release()
-                } catch (_: Exception) {}
-                try {
-                    imageReader?.close()
-                } catch (_: Exception) {}
-                try {
-                    mediaProjection?.stop()
-                } catch (_: Exception) {}
-                ScreenCaptureService.stop(context)
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    cleanupResources()
+                } else {
+                    mainHandler.post { cleanupResources() }
+                }
                 if (continuation.isActive) continuation.resume(result)
             }
 
@@ -100,18 +124,31 @@ object ScreenCaptureManager {
             }
 
             mainHandler.post {
+                if (finished.get()) return@post
                 try {
                     val mpManager =
                         context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    mediaProjection = mpManager.getMediaProjection(resultCode, data)
-                    if (mediaProjection == null) {
+                    val projection = mpManager.getMediaProjection(resultCode, data)
+                    mediaProjection = projection
+                    if (projection == null) {
                         finish(null)
                         return@post
                     }
 
+                    // На Android 14+ (API 34+, targetSdk >= 34) createVirtualDisplay без
+                    // предварительно зарегистрированного MediaProjection.Callback
+                    // гарантированно бросает IllegalStateException.
+                    val callback = object : MediaProjection.Callback() {
+                        override fun onStop() {
+                            finish(null)
+                        }
+                    }
+                    projectionCallback = callback
+                    projection.registerCallback(callback, mainHandler)
+
                     val windowManager = activity.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                    val (width, height, density) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val bounds = windowManager.currentWindowMetrics.bounds
+                    val (rawWidth, rawHeight, density) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val bounds = windowManager.maximumWindowMetrics.bounds
                         val densityDpi = context.resources.configuration.densityDpi
                         Triple(bounds.width(), bounds.height(), densityDpi)
                     } else {
@@ -120,19 +157,22 @@ object ScreenCaptureManager {
                         windowManager.defaultDisplay.getRealMetrics(metrics)
                         Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
                     }
+                    val width = rawWidth.coerceAtLeast(1)
+                    val height = rawHeight.coerceAtLeast(1)
 
                     val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
                     imageReader = reader
 
                     reader.setOnImageAvailableListener({ source ->
+                        if (finished.get()) return@setOnImageAvailableListener
                         var image: Image? = null
                         try {
                             image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
                             val planes = image.planes
                             val buffer = planes[0].buffer
-                            val pixelStride = planes[0].pixelStride
+                            val pixelStride = planes[0].pixelStride.coerceAtLeast(1)
                             val rowStride = planes[0].rowStride
-                            val rowPadding = rowStride - pixelStride * width
+                            val rowPadding = (rowStride - pixelStride * width).coerceAtLeast(0)
 
                             val bitmap = Bitmap.createBitmap(
                                 width + rowPadding / pixelStride,
@@ -155,7 +195,7 @@ object ScreenCaptureManager {
                         }
                     }, mainHandler)
 
-                    virtualDisplay = mediaProjection?.createVirtualDisplay(
+                    virtualDisplay = projection.createVirtualDisplay(
                         "runner_screen_capture",
                         width,
                         height,
@@ -167,7 +207,9 @@ object ScreenCaptureManager {
                     )
 
                     // Страховка на случай, если кадр так и не придёт.
-                    mainHandler.postDelayed({ finish(null) }, CAPTURE_TIMEOUT_MS)
+                    val timeout = Runnable { finish(null) }
+                    timeoutRunnable = timeout
+                    mainHandler.postDelayed(timeout, CAPTURE_TIMEOUT_MS)
                 } catch (e: Exception) {
                     // Проекция не создалась (на Android 14+ это бывает, если
                     // foreground-служба ещё не поднялась): без лога причина

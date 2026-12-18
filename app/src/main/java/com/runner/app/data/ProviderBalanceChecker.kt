@@ -1,5 +1,6 @@
 package com.runner.app.data
 
+import com.runner.app.util.UrlSanitizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -24,6 +25,8 @@ data class ProviderBalanceResult(
  */
 object ProviderBalanceChecker {
 
+    private val sharedClient = OkHttpClient()
+
     fun supports(provider: Provider): Boolean = when (hostOf(provider.baseUrl)) {
         "openrouter.ai", "api.deepseek.com" -> true
         else -> false
@@ -44,7 +47,8 @@ object ProviderBalanceChecker {
                 detail = "Этот провайдер не отдаёт баланс через API."
             )
         }
-        if (provider.apiKey.isBlank()) {
+        val cleanKey = UrlSanitizer.sanitizeHeaderValue(provider.apiKey)
+        if (cleanKey.isBlank()) {
             return@withContext ProviderBalanceResult(
                 success = false,
                 title = "Нет ключа",
@@ -53,26 +57,38 @@ object ProviderBalanceChecker {
         }
 
         val timeout = timeoutSeconds.coerceIn(5, 60).toLong()
-        val client = OkHttpClient.Builder()
+        val client = sharedClient.newBuilder()
             .connectTimeout(timeout, TimeUnit.SECONDS)
             .readTimeout(timeout, TimeUnit.SECONDS)
             .callTimeout(timeout + 2, TimeUnit.SECONDS)
             .build()
 
-        val requestbuilder = Request.Builder()
-            .url(url)
-            .get()
-            .addHeader("Accept", "application/json")
-            .addHeader("Authorization", "Bearer ${provider.apiKey.trim()}")
-            .addHeader("HTTP-Referer", "https://github.com/ArddMobX/Runner")
-            .addHeader("X-Title", "Runner Android Agent")
+        val request = try {
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .get()
+                .addHeader("Accept", "application/json")
+                .addHeader("Authorization", "Bearer $cleanKey")
+                .addHeader("HTTP-Referer", "https://github.com/ArddMobX/Runner")
+                .addHeader("X-Title", "Runner Android Agent")
 
-        parseCustomHeaders(customHeaders).forEach { (name, value) ->
-            requestbuilder.header(name, value)
+            parseCustomHeaders(customHeaders).forEach { (name, value) ->
+                requestBuilder.header(
+                    UrlSanitizer.sanitizeHeaderValue(name),
+                    UrlSanitizer.sanitizeHeaderValue(value)
+                )
+            }
+            requestBuilder.build()
+        } catch (e: IllegalArgumentException) {
+            return@withContext ProviderBalanceResult(
+                success = false,
+                title = "Некорректные данные",
+                detail = "Проверьте API-ключ и кастомные заголовки на лишние символы: ${e.localizedMessage ?: "недопустимое значение"}"
+            )
         }
 
         try {
-            client.newCall(requestbuilder.build()).execute().use { response ->
+            client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     return@use when (response.code) {
@@ -173,7 +189,7 @@ object ProviderBalanceChecker {
     private fun money(value: Double): String = String.format(java.util.Locale.US, "\$%.2f", value)
 
     private fun hostOf(url: String): String? = try {
-        java.net.URI(url.trim()).host?.lowercase()
+        java.net.URI(UrlSanitizer.sanitizeBaseUrl(url)).host?.lowercase()
     } catch (_: Exception) {
         null
     }

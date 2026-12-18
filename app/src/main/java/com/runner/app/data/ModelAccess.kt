@@ -36,8 +36,8 @@ object ModelAccess {
         "kimi"
     )
 
-    /** Не-чат варианты, которые не должны попадать в бесплатную группу. */
-    private val nonChatMarkers = listOf("image", "tts", "audio", "live")
+    /** Не-чат варианты, которые не должны попадать в бесплатную группу (проверяем по границам токена). */
+    private val nonChatMarkerPattern = Regex("""(^|[-_./:\s])(image|tts|audio|live)($|[-_./:\s0-9])""")
 
     fun isFreeWithLimits(providerId: String, modelId: String): Boolean {
         val model = modelId.removePrefix("models/").lowercase()
@@ -47,7 +47,7 @@ object ModelAccess {
             "openrouter" -> model.contains(":free")
 
             "gemini" -> {
-                val isChat = nonChatMarkers.none { model.contains(it) }
+                val isChat = !nonChatMarkerPattern.containsMatchIn(model)
                 isChat && freeGeminiModels.any { known ->
                     model == known || model.startsWith("$known-")
                 }

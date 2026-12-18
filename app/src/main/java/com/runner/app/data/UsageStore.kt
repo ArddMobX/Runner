@@ -44,9 +44,14 @@ class UsageStore(context: Context) {
 
     private val prefs = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val lock = Any()
-    private val _events = MutableStateFlow(load())
+    private val _events = MutableStateFlow(synchronized(processLock) { load() })
     val events: StateFlow<List<UsageEvent>> = _events.asStateFlow()
+
+    /** Перечитывает события с диска (синхронизация между MainActivity и OverlayActivity). */
+    fun refresh() {
+        val fresh = synchronized(processLock) { load() }
+        _events.value = fresh
+    }
 
     fun record(
         provider: Provider,
@@ -65,8 +70,10 @@ class UsageStore(context: Context) {
             promptTokens = promptTokens.coerceAtLeast(0),
             completionTokens = completionTokens.coerceAtLeast(0)
         )
-        synchronized(lock) {
-            val updated = (_events.value + event).takeLast(MAX_EVENTS)
+        // Перечитываем актуальный список из SharedPreferences под общим lock процесса,
+        // чтобы конкурентные записи из MainActivity и OverlayActivity не теряли события.
+        synchronized(processLock) {
+            val updated = (load() + event).takeLast(MAX_EVENTS)
             _events.value = updated
             save(updated)
         }
@@ -122,6 +129,7 @@ class UsageStore(context: Context) {
         const val PREFS_NAME = "runner_usage"
         const val KEY_EVENTS = "usage_events"
         const val MAX_EVENTS = 1200
+        val processLock = Any()
     }
 }
 

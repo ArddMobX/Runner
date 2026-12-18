@@ -6,7 +6,6 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.io.ByteArrayInputStream
-import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
@@ -64,7 +63,10 @@ internal object WebPageParser {
         val lowerHost = host.lowercase(Locale.ROOT)
             .removePrefix("[")
             .removeSuffix("]")
-        if (lowerHost == "localhost" ||
+            .trimEnd('.')
+        if (lowerHost.isEmpty() ||
+            lowerHost == "localhost" ||
+            lowerHost.endsWith(".localhost") ||
             lowerHost.endsWith(".local") ||
             lowerHost.endsWith(".internal") ||
             lowerHost.endsWith(".home")
@@ -96,7 +98,13 @@ internal object WebPageParser {
         return uri.toString()
     }
 
-    private fun isPrivateAddress(address: InetAddress): Boolean {
+    /**
+     * Проверяет, принадлежит ли IP-адрес локальному, приватному, CGNAT,
+     * служебному или туннелированному (IPv4-mapped / NAT64 / 6to4 / Teredo)
+     * диапазону. Используется и при первичной валидации URL, и в [WebTools]
+     * на уровне OkHttp Dns (защита от DNS rebinding TOCTOU).
+     */
+    internal fun isPrivateAddress(address: InetAddress): Boolean {
         if (address.isAnyLocalAddress ||
             address.isLoopbackAddress ||
             address.isLinkLocalAddress ||
@@ -105,12 +113,77 @@ internal object WebPageParser {
         ) {
             return true
         }
-        // IPv6 unique local (fc00::/7) не всегда помечен как site-local.
-        if (address is Inet6Address) {
-            val first = address.address.firstOrNull()?.toInt()?.and(0xFF) ?: return false
-            if (first and 0xFE == 0xFC) return true
+        val bytes = address.address ?: return true
+        if (bytes.size == 4) {
+            return isPrivateIpv4(
+                bytes[0].toInt() and 0xFF,
+                bytes[1].toInt() and 0xFF,
+                bytes[2].toInt() and 0xFF,
+                bytes[3].toInt() and 0xFF
+            )
+        }
+        if (bytes.size == 16) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            // IPv6 unique local (fc00::/7), link-local (fe80::/10), deprecated site-local (fec0::/10).
+            if (b0 and 0xFE == 0xFC) return true
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+            if (b0 == 0xFE && (b1 and 0xC0) == 0xC0) return true
+
+            // IPv4-mapped (::ffff:0:0/96) и IPv4-compatible (::/96)
+            val prefixZero10 = (0 until 10).all { bytes[it].toInt() == 0 }
+            val b10 = bytes[10].toInt() and 0xFF
+            val b11 = bytes[11].toInt() and 0xFF
+            if (prefixZero10 && ((b10 == 0xFF && b11 == 0xFF) || (b10 == 0 && b11 == 0))) {
+                return isPrivateIpv4(
+                    bytes[12].toInt() and 0xFF,
+                    bytes[13].toInt() and 0xFF,
+                    bytes[14].toInt() and 0xFF,
+                    bytes[15].toInt() and 0xFF
+                )
+            }
+            // NAT64 well-known prefix (64:ff9b::/96)
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B &&
+                (4 until 12).all { bytes[it].toInt() == 0 }
+            ) {
+                return isPrivateIpv4(
+                    bytes[12].toInt() and 0xFF,
+                    bytes[13].toInt() and 0xFF,
+                    bytes[14].toInt() and 0xFF,
+                    bytes[15].toInt() and 0xFF
+                )
+            }
+            // 6to4 (2002::/16) — встроенный IPv4 в байтах 2..5
+            if (b0 == 0x20 && b1 == 0x02) {
+                return isPrivateIpv4(
+                    b2,
+                    b3,
+                    bytes[4].toInt() and 0xFF,
+                    bytes[5].toInt() and 0xFF
+                )
+            }
+            // Teredo tunneling (2001:0000::/32)
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) {
+                return true
+            }
         }
         return false
+    }
+
+    private fun isPrivateIpv4(b0: Int, b1: Int, b2: Int, b3: Int): Boolean {
+        if (b0 == 0) return true // 0.0.0.0/8 ("this network", включая 0.0.0.1)
+        if (b0 == 10) return true // 10.0.0.0/8 RFC1918
+        if (b0 == 100 && (b1 and 0xC0) == 64) return true // 100.64.0.0/10 CGNAT / Tailscale
+        if (b0 == 127) return true // 127.0.0.0/8 loopback
+        if (b0 == 169 && b1 == 254) return true // 169.254.0.0/16 link-local / cloud metadata
+        if (b0 == 172 && b1 in 16..31) return true // 172.16.0.0/12 RFC1918
+        if (b0 == 192 && b1 == 0 && b2 == 0) return true // 192.0.0.0/24 IETF protocol assignments
+        if (b0 == 192 && b1 == 168) return true // 192.168.0.0/16 RFC1918
+        if (b0 == 198 && (b1 == 18 || b1 == 19)) return true // 198.18.0.0/15 benchmarking
+        if (b0 >= 224) return true // 224.0.0.0/4 multicast, 240.0.0.0/4 reserved, 255.255.255.255 broadcast
+        return b0 == 0 && b1 == 0 && b2 == 0 && b3 == 0
     }
 
     /**

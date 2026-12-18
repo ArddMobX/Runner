@@ -34,14 +34,31 @@ object ContactManager {
     /**
      * Нормализация телефонного номера:
      * - Удаление пробелов, скобок, тире;
-     * - Приведение российского 11-значного 89... к международному +79... для надежного сравнения.
+     * - Приведение российских 11-значных номеров 8XXXXXXXXXX (мобильных 89...,
+     *   бесплатных 8800..., городских 8495... и т. д., кроме международного префикса 810...)
+     *   к международному виду +7XXXXXXXXXX.
      */
     fun normalizePhoneNumber(rawNumber: String): String {
         val cleaned = rawNumber.trim().replace(Regex("[^0-9+*#,]"), "")
-        if (cleaned.length == 11 && cleaned.startsWith("8") && cleaned[1] == '9') {
+        if (cleaned.length == 11 &&
+            cleaned[0] == '8' &&
+            cleaned[1] in '2'..'9' &&
+            cleaned.all { it.isDigit() }
+        ) {
             return "+7" + cleaned.substring(1)
         }
         return cleaned
+    }
+
+    /**
+     * Проверяет, является ли строка USSD/MMI-кодом (например, `*21*...#`, `*#06#`, `*100#`, `#31#...`).
+     * Такие коды нельзя запускать через прямой ACTION_CALL без ручного подтверждения пользователя
+     * в системной звонилке (риск скрытой переадресации вызовов или сервисных команд).
+     */
+    fun isUssdOrMmiCode(rawNumber: String): Boolean {
+        val cleaned = rawNumber.trim().replace(Regex("[^0-9+*#,]"), "")
+        if (cleaned.isEmpty()) return false
+        return cleaned.startsWith("*") || cleaned.startsWith("#") || cleaned.contains('#')
     }
 
     /**
@@ -184,12 +201,13 @@ object ContactManager {
 
         val targetLabel = if (!displayName.isNullOrBlank()) "$displayName ($cleanNumber)" else cleanNumber
         val callUri = Uri.fromParts("tel", cleanNumber, null)
+        val isUssd = isUssdOrMmiCode(cleanNumber)
         val hasCallPermission = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (hasCallPermission) {
+        if (hasCallPermission && !isUssd) {
             try {
                 val callIntent = Intent(Intent.ACTION_CALL, callUri).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -206,15 +224,20 @@ object ContactManager {
             }
         }
 
-        // Fallback на ACTION_DIAL
+        // Fallback на ACTION_DIAL (в том числе всегда для USSD/MMI-кодов)
         try {
             val dialIntent = Intent(Intent.ACTION_DIAL, callUri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(dialIntent)
+            val msg = if (isUssd) {
+                "USSD/MMI-коды не выполняются прямым вызовом из соображений безопасности — открыт экран набора для $targetLabel."
+            } else {
+                "Открыт экран набора номера для $targetLabel. Для совершения прямых звонков без открытия звонилки предоставьте разрешение «Телефон» в настройках Android."
+            }
             return CallResult.Success(
                 directCall = false,
-                message = "Открыт экран набора номера для $targetLabel. Для совершения прямых звонков без открытия звонилки предоставьте разрешение «Телефон» в настройках Android."
+                message = msg
             )
         } catch (e: ActivityNotFoundException) {
             return CallResult.Failure("На устройстве не найдено приложение для телефонных вызовов.")

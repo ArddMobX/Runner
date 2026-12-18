@@ -1,6 +1,7 @@
 package com.runner.app.tools
 
 import android.content.Context
+import com.runner.app.util.SecretRedactor
 import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -34,12 +35,13 @@ object ShellLog {
      * выполнение команды, поэтому ошибки записи молча игнорируются.
      */
     fun append(context: Context, status: String, command: String) {
+        val redactedCommand = SecretRedactor.redact(command)
         val line = buildString {
             append(LocalDateTime.now().format(timeFormat))
             append(" · ")
             append(status)
             append(" · ")
-            append(command.replace('\n', ' ').replace('\r', ' ').trim().take(MAX_COMMAND_CHARS))
+            append(redactedCommand.replace('\n', ' ').replace('\r', ' ').trim().take(MAX_COMMAND_CHARS))
         }
         synchronized(lock) {
             try {

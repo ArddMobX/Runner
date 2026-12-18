@@ -80,31 +80,44 @@ class AgentExecutionService : Service() {
                 if (!status.isNullOrBlank()) {
                     currentStatusText = status
                 }
+                // Если прежний экземпляр службы уничтожался в момент старта новой задачи
+                // и onDestroy обнулил счётчик, восстанавливаем его минимум до 1.
+                activeTasks.updateAndGet { current -> if (current <= 0) 1 else current }
                 acquireLocks()
                 // Продление на случай задачи длиннее таймаута блокировки.
                 scheduleLockRenewal()
-                val notification = createNotification(currentStatusText)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                    } else {
-                        0
-                    }
-                    startForeground(NOTIFICATION_ID, notification, type)
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
+                enterForeground(createNotification(currentStatusText))
             }
             else -> {
                 if (wakeLock == null) {
                     acquireLocks()
                     scheduleLockRenewal()
-                    val notification = createNotification(currentStatusText)
-                    startForeground(NOTIFICATION_ID, notification)
+                    enterForeground(createNotification(currentStatusText))
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun enterForeground(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15 (API 35) ограничивает dataSync foreground-службы 6 часами за 24ч
+        // и вызывает onTimeout: без немедленной остановки система роняет процесс
+        // с RemoteServiceException.
+        Log.w(TAG, "достигнут системный таймаут foreground-службы (type=$fgsType), останавливаемся")
+        activeTasks.set(0)
+        stopForegroundAndSelf()
     }
 
     private fun acquireLocks() {
@@ -204,6 +217,10 @@ class AgentExecutionService : Service() {
     override fun onDestroy() {
         cancelLockRenewal()
         releaseLocks()
+        // Если система уничтожила службу извне, сбрасываем счётчик активных задач,
+        // иначе будущие вызовы release() не совпадут с previous == 1 и FGS/WakeLock
+        // останутся зажатыми навсегда.
+        activeTasks.set(0)
         super.onDestroy()
     }
 

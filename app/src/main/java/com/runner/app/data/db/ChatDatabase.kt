@@ -114,11 +114,24 @@ data class MessageMatch(
     val createdAt: Long
 )
 
+/** Лёгкая проекция путей к файлам сообщения для безопасной очистки при удалении сессии. */
+data class MessageMediaPaths(
+    val imageUris: String?,
+    val attachmentsJson: String?
+)
+
 @Dao
 interface ChatDao {
 
+    // Не тянем многомегабайтный contextJson в CursorWindow ради списка чатов:
+    // иначе единственная длинная сессия роняет старт с SQLiteBlobTooBigException.
+    // Признак Live-сессии («"ui_») вычисляем прямо в SQLite.
     @Query("""
-        SELECT s.* FROM sessions s
+        SELECT s.id, s.title, s.createdAt, s.updatedAt, s.isPinned,
+               CASE WHEN instr(s.contextJson, '"ui_') > 0 THEN '"ui_' ELSE '' END AS contextJson,
+               s.lastModel,
+               NULL AS compactSummary
+        FROM sessions s
         WHERE (SELECT COUNT(*) FROM messages m WHERE m.sessionId = s.id) > 0
         ORDER BY s.isPinned DESC, s.updatedAt DESC
     """)
@@ -138,7 +151,11 @@ interface ChatDao {
      * попадает сюда.
      */
     @Query("""
-        SELECT s.* FROM sessions s
+        SELECT s.id, s.title, s.createdAt, s.updatedAt, s.isPinned,
+               CASE WHEN instr(s.contextJson, '"ui_') > 0 THEN '"ui_' ELSE '' END AS contextJson,
+               s.lastModel,
+               NULL AS compactSummary
+        FROM sessions s
         WHERE (SELECT COUNT(*) FROM messages m WHERE m.sessionId = s.id) > 0
           AND (
             s.title LIKE '%' || :query || '%' ESCAPE '\'
@@ -160,8 +177,39 @@ interface ChatDao {
     """)
     suspend fun findMessageMatches(query: String): List<MessageMatch>
 
+    /** Поиск вариантов регистра для не-ASCII (кириллица): SQLite LIKE регистронезависим только для ASCII. */
     @Query("""
-        SELECT s.* FROM sessions s
+        SELECT sessionId, content, createdAt FROM messages
+        WHERE content LIKE '%' || :qLower || '%' ESCAPE '\'
+           OR content LIKE '%' || :qTitle || '%' ESCAPE '\'
+           OR content LIKE '%' || :qUpper || '%' ESCAPE '\'
+        ORDER BY createdAt DESC
+        LIMIT 400
+    """)
+    suspend fun findMessageMatchesCaseVariants(
+        qLower: String,
+        qTitle: String,
+        qUpper: String
+    ): List<MessageMatch>
+
+    /** Свежие сообщения для регистронезависимого Unicode-поиска на уровне Kotlin. */
+    @Query("""
+        SELECT sessionId, content, createdAt FROM messages
+        ORDER BY createdAt DESC
+        LIMIT 4000
+    """)
+    suspend fun loadRecentMessagesForSearch(): List<MessageMatch>
+
+    /** Все пути к изображениям, на которые ссылаются сохранённые чаты (для безопасной очистки кэша). */
+    @Query("SELECT DISTINCT imageUris FROM messages WHERE imageUris IS NOT NULL AND imageUris != ''")
+    suspend fun loadAllReferencedImageUris(): List<String>
+
+    @Query("""
+        SELECT s.id, s.title, s.createdAt, s.updatedAt, s.isPinned,
+               '' AS contextJson,
+               s.lastModel,
+               NULL AS compactSummary
+        FROM sessions s
         WHERE (SELECT COUNT(*) FROM messages m WHERE m.sessionId = s.id) = 0
         ORDER BY s.updatedAt DESC LIMIT 1
     """)
@@ -170,8 +218,25 @@ interface ChatDao {
     @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt ASC")
     suspend fun loadMessages(sessionId: String): List<MessageEntity>
 
+    @Query("""
+        SELECT imageUris, attachmentsJson FROM messages
+        WHERE sessionId = :sessionId
+          AND (imageUris IS NOT NULL OR attachmentsJson IS NOT NULL)
+    """)
+    suspend fun loadMessageMediaPaths(sessionId: String): List<MessageMediaPaths>
+
     @Query("SELECT * FROM sessions WHERE id = :id LIMIT 1")
     suspend fun getSession(id: String): SessionEntity?
+
+    /** Резервное чтение метаданных без contextJson при SQLiteBlobTooBigException. */
+    @Query("""
+        SELECT id, title, createdAt, updatedAt, isPinned,
+               '' AS contextJson,
+               lastModel,
+               compactSummary
+        FROM sessions WHERE id = :id LIMIT 1
+    """)
+    suspend fun getSessionMetadata(id: String): SessionEntity?
 
     @Query("UPDATE sessions SET contextJson = :context WHERE id = :id")
     suspend fun updateContext(id: String, context: String)
@@ -183,6 +248,18 @@ interface ChatDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: MessageEntity)
+
+    @Transaction
+    suspend fun insertMessageAndTouchSession(message: MessageEntity, updatedAt: Long) {
+        insertMessage(message)
+        touchSession(message.sessionId, updatedAt)
+    }
+
+    @Transaction
+    suspend fun insertForkedSession(session: SessionEntity, messages: List<MessageEntity>) {
+        insertSession(session)
+        messages.forEach { insertMessage(it) }
+    }
 
     @Query("UPDATE sessions SET title = :title, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateSessionTitle(id: String, title: String, updatedAt: Long)

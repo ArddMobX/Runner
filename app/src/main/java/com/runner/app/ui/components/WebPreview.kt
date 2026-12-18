@@ -2,7 +2,10 @@ package com.runner.app.ui.components
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.TypeScale
 
+import android.net.Uri
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
@@ -46,6 +49,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONObject
 import com.runner.app.ui.components.RunnerIcons
+import java.io.ByteArrayInputStream
+import java.io.File
 
 /**
  * Источник превью: либо разметка прямо из сообщения, либо файл на диске,
@@ -227,6 +232,11 @@ fun WebPreviewDialog(
     var webView by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
     var reloadToken by remember { mutableStateOf(0) }
+    val allowedDirCanonical = remember(source.filePath) {
+        source.filePath?.let { path ->
+            runCatching { File(path).canonicalFile.parentFile?.canonicalPath }.getOrNull()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -320,11 +330,42 @@ fun WebPreviewDialog(
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
                                 // Доступ к файлам нужен только когда грузим файл с диска;
-                                // для разметки из сообщения он выключен
+                                // для разметки из сообщения он выключен, а кросс-файловые
+                                // запросы (XHR/fetch на file://) запрещены всегда.
                                 settings.allowFileAccess = source.filePath != null
                                 settings.allowContentAccess = false
+                                @Suppress("DEPRECATION")
+                                settings.allowFileAccessFromFileURLs = false
+                                @Suppress("DEPRECATION")
+                                settings.allowUniversalAccessFromFileURLs = false
                                 setBackgroundColor(0xFF0A0A0C.toInt())
                                 webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val uri = request?.url ?: return true
+                                        return !isPreviewUrlAllowed(uri, allowedDirCanonical)
+                                    }
+
+                                    override fun shouldInterceptRequest(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): WebResourceResponse? {
+                                        val uri = request?.url ?: return null
+                                        val scheme = uri.scheme?.lowercase().orEmpty()
+                                        if (scheme == "content" ||
+                                            (scheme == "file" && !isFileUriInsideDir(uri, allowedDirCanonical))
+                                        ) {
+                                            return WebResourceResponse(
+                                                "text/plain",
+                                                "UTF-8",
+                                                ByteArrayInputStream(ByteArray(0))
+                                            )
+                                        }
+                                        return super.shouldInterceptRequest(view, request)
+                                    }
+
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         loading = false
                                     }
@@ -363,10 +404,26 @@ fun WebPreviewDialog(
     }
 }
 
+private fun isFileUriInsideDir(uri: Uri, allowedDirCanonical: String?): Boolean {
+    if (allowedDirCanonical.isNullOrBlank()) return false
+    val path = uri.path ?: return false
+    val canonical = runCatching { File(path).canonicalPath }.getOrNull() ?: return false
+    return canonical == allowedDirCanonical || canonical.startsWith("$allowedDirCanonical/")
+}
+
+private fun isPreviewUrlAllowed(uri: Uri, allowedDirCanonical: String?): Boolean {
+    return when (uri.scheme?.lowercase().orEmpty()) {
+        "about" -> true
+        "http", "https" -> true
+        "file" -> isFileUriInsideDir(uri, allowedDirCanonical)
+        else -> false
+    }
+}
+
 private fun WebView.load(source: WebPreviewSource) {
     val path = source.filePath
     if (path != null) {
-        loadUrl("file://$path")
+        loadUrl(Uri.fromFile(File(path)).toString())
     } else {
         // null как baseUrl: страница получает изолированный origin и не тянет
         // относительные ресурсы с диска

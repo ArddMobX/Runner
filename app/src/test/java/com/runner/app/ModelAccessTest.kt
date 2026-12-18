@@ -1,6 +1,7 @@
 package com.runner.app
 
 import com.runner.app.data.ModelAccess
+import com.runner.app.data.ModelCatalog
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,5 +42,15 @@ class ModelAccessTest {
         assertFalse(ModelAccess.isFreeWithLimits("deepseek", "deepseek-flash"))
         assertFalse(ModelAccess.isFreeWithLimits("custom", "gpt-4o:free"))
         assertFalse(ModelAccess.isFreeWithLimits("", "qwen/qwen3.8-27b:free"))
+    }
+
+    @Test
+    fun modelCatalogUsesTokenBoundariesForShortMarkers() {
+        assertTrue(ModelCatalog.isChatAndToolModel("mattshumer/reflection-70b"))
+        assertTrue(ModelCatalog.isChatAndToolModel("vendor/aveo-chat-7b"))
+        assertFalse(ModelCatalog.isChatAndToolModel("openai/tts-1"))
+        assertFalse(ModelCatalog.isChatAndToolModel("gemini-2.5-flash-preview-tts"))
+        assertFalse(ModelCatalog.isChatAndToolModel("veo-2.0-generate-001"))
+        assertFalse(ModelCatalog.isChatAndToolModel("veo3"))
     }
 }

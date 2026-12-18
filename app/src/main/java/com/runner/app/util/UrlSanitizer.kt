@@ -4,12 +4,13 @@ object UrlSanitizer {
 
     /**
      * Очищает и нормализует Base URL:
-     * - trim пробелов
+     * - trim пробелов и невидимых Unicode-символов
      * - заменяет случайные обратные слэши на прямые
      * - удаляет висящие концевые слэши и обратные слэши (например "googleapis.com/\" -> "googleapis.com")
+     * - добавляет "https://", если пользователь указал домен без схемы (например "api.openai.com/v1")
      */
     fun sanitizeBaseUrl(raw: String): String {
-        var url = raw.trim()
+        var url = sanitizeHeaderValue(raw)
         if (url.isBlank()) return ""
 
         // Нормализация схемы: если ввели "http:\" или "https:\"
@@ -29,13 +30,34 @@ object UrlSanitizer {
         }
         val remainder = if (schemePrefix.isNotEmpty()) url.substring(schemePrefix.length) else url
         val cleanedRemainder = remainder.split('/').filter { it.isNotEmpty() }.joinToString("/")
+        if (cleanedRemainder.isEmpty()) return ""
 
         val result = if (schemePrefix.isNotEmpty()) {
             "$schemePrefix$cleanedRemainder"
+        } else if (!cleanedRemainder.contains("://")) {
+            val hostPart = cleanedRemainder.substringBefore('/')
+            val hostOnly = hostPart.substringBefore(':')
+            if (hostPart.contains('.') || hostOnly.equals("localhost", ignoreCase = true)) {
+                "https://$cleanedRemainder"
+            } else {
+                cleanedRemainder
+            }
         } else {
             cleanedRemainder
         }
 
         return result.trimEnd('/')
     }
+
+    /**
+     * Убирает невидимые Unicode-символы (BOM, zero-width, NBSP) и крайние пробелы
+     * из значений HTTP-заголовков и API-ключей, часто попадающие при вставке из браузера/чата.
+     */
+    fun sanitizeHeaderValue(raw: String): String = raw
+        .replace("\uFEFF", "")
+        .replace("\u200B", "")
+        .replace("\u200C", "")
+        .replace("\u200D", "")
+        .replace("\u00A0", " ")
+        .trim()
 }

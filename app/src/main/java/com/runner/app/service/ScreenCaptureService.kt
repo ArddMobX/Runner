@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -20,6 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class ScreenCaptureService : Service() {
 
     companion object {
+        private const val TAG = "RunnerScreenCaptureSvc"
         const val CHANNEL_ID = "runner_screen_capture"
         const val NOTIFICATION_ID = 1001
 
@@ -29,13 +31,13 @@ class ScreenCaptureService : Service() {
          * Начиная с Android 14 проекцию нельзя запрашивать, пока foreground-служба
          * нужного типа не работает. Раньше здесь стояла пауза 150 мс «на глазок»:
          * на медленном старте проекция не создавалась, и захват молча возвращал
-         * null. Теперь ждём настоящего события.
+         * null. Теперь ждём настоящего события (true — служба в foreground, false — сбой).
          */
         @Volatile
-        private var readySignal = CompletableDeferred<Unit>()
+        private var readySignal = CompletableDeferred<Boolean>()
 
-        fun start(context: Context): CompletableDeferred<Unit> {
-            val signal = CompletableDeferred<Unit>()
+        fun start(context: Context): CompletableDeferred<Boolean> {
+            val signal = CompletableDeferred<Boolean>()
             readySignal = signal
             try {
                 val intent = Intent(context, ScreenCaptureService::class.java)
@@ -44,19 +46,19 @@ class ScreenCaptureService : Service() {
                 } else {
                     context.startService(intent)
                 }
-            } catch (_: Exception) {
-                // Служба не поднялась: не держим вызывающего в ожидании,
-                // проекция всё равно не создастся.
-                signal.complete(Unit)
+            } catch (e: Exception) {
+                // Служба не поднялась: немедленно сигнализируем об ошибке, чтобы
+                // вызывающий не пытался создавать проекцию и не ждал таймаут.
+                Log.w(TAG, "не удалось запустить службу захвата экрана", e)
+                signal.complete(false)
             }
             return signal
         }
 
-        /** Ждёт, пока служба войдёт в foreground. false — не успела. */
+        /** Ждёт, пока служба войдёт в foreground. false — не успела или упала при старте. */
         suspend fun awaitForeground(timeoutMs: Long = 3_000L): Boolean =
             withTimeoutOrNull(timeoutMs) {
                 readySignal.await()
-                true
             } ?: false
 
         fun stop(context: Context) {
@@ -69,20 +71,37 @@ class ScreenCaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Переводим в foreground именно в onStartCommand, а не только в onCreate:
+        // при повторном запуске уже живой службы onCreate не вызывается, и без этого
+        // readySignal зависал бы до таймаута (и рисковал ForegroundServiceDidNotStartInTimeException).
         val notification = createNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
             } else {
-                0
+                startForeground(NOTIFICATION_ID, notification)
             }
-            startForeground(NOTIFICATION_ID, notification, type)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+            // Только после startForeground: до этого система ещё не считает
+            // службу foreground, и проекция не создастся.
+            readySignal.complete(true)
+        } catch (e: Exception) {
+            Log.w(TAG, "не удалось перевести службу захвата в foreground", e)
+            readySignal.complete(false)
+            stopSelf()
         }
-        // Только после startForeground: до этого система ещё не считает
-        // службу foreground, и проекция не создастся.
-        readySignal.complete(Unit)
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        readySignal.complete(false)
+        super.onDestroy()
     }
 
     private fun createNotificationChannel() {

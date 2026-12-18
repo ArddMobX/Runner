@@ -5,7 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
@@ -34,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -470,10 +474,20 @@ private fun CodeBlockElement(
                         .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
                     val primaryColor = MaterialTheme.colorScheme.primary
-                    val codeAnnotated = remember(element.code, isStreaming) {
-                        val highlighted = highlightCodeSyntax(
-                            code = element.code
-                        )
+                    val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                    val codeAnnotated = remember(element.code, isStreaming, isDarkTheme) {
+                        val highlighted = if (isDarkTheme) {
+                            highlightCodeSyntax(code = element.code)
+                        } else {
+                            highlightCodeSyntax(
+                                code = element.code,
+                                keywordColor = Color(0xFF7C2D9B),
+                                stringColor = Color(0xFF1B6E2D),
+                                commentColor = Color(0xFF5C6478),
+                                numberColor = Color(0xFFB45309),
+                                functionColor = Color(0xFF1565C0)
+                            )
+                        }
                         if (isStreaming) {
                             buildAnnotatedString {
                                 append(highlighted)
@@ -531,6 +545,11 @@ private fun MathBlockElement(
             Spacer(modifier = Modifier.height(6.dp))
 
             // KaTeX WebView Renderer
+            val textColorHex = "#" + (MaterialTheme.colorScheme.onSurface.toArgb() and 0xFFFFFF)
+                .toString(16)
+                .padStart(6, '0')
+            val renderKey = "$textColorHex\u0000${element.latex}"
+
             AndroidView(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -538,17 +557,40 @@ private fun MathBlockElement(
                 factory = { ctx ->
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
+                        settings.domStorageEnabled = false
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        settings.allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        settings.allowUniversalAccessFromFileURLs = false
                         setBackgroundColor(0) // Transparent
                         isVerticalScrollBarEnabled = false
                         isHorizontalScrollBarEnabled = false
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean = true
+                        }
                     }
                 },
                 update = { webView ->
+                    if (webView.tag == renderKey) return@AndroidView
+                    webView.tag = renderKey
+
+                    // Экранируем спецсимволы JS и последовательности закрытия тега </script>,
+                    // чтобы LaTeX из ответа модели или недоверенного файла не выполнил XSS.
                     val cleanLatex = element.latex
                         .replace("\\", "\\\\")
                         .replace("\"", "\\\"")
+                        .replace("'", "\\'")
+                        .replace("\r", " ")
                         .replace("\n", " ")
+                        .replace("\u2028", " ")
+                        .replace("\u2029", " ")
+                        .replace("</", "<\\/")
+                        .replace("<!--", "<\\!--")
 
                     val html = """
                         <!DOCTYPE html>
@@ -560,14 +602,14 @@ private fun MathBlockElement(
                         <style>
                           body {
                             background-color: transparent;
-                            color: #EDEDEF;
+                            color: $textColorHex;
                             margin: 0;
                             padding: 6px;
                             display: flex;
                             justify-content: center;
                             font-size: 16px;
                           }
-                          .katex { color: #EDEDEF; }
+                          .katex { color: $textColorHex; }
                         </style>
                         </head>
                         <body>
@@ -579,7 +621,7 @@ private fun MathBlockElement(
                               throwOnError: false
                             });
                           } catch (e) {
-                            document.getElementById("math").innerText = "$cleanLatex";
+                            document.getElementById("math").textContent = "$cleanLatex";
                           }
                         </script>
                         </body>
@@ -587,6 +629,10 @@ private fun MathBlockElement(
                     """.trimIndent()
 
                     webView.loadDataWithBaseURL("https://cdn.jsdelivr.net", html, "text/html", "UTF-8", null)
+                },
+                onRelease = { webView ->
+                    webView.stopLoading()
+                    webView.destroy()
                 }
             )
         }
@@ -1636,7 +1682,7 @@ internal class StreamingMarkdownCache {
                 inFence -> if (trimmed.startsWith("```")) inFence = false
 
                 mathDelimiter != null -> {
-                    if (trimmed.contains(mathDelimiter!!)) mathDelimiter = null
+                    if (trimmed.contains(mathDelimiter)) mathDelimiter = null
                 }
 
                 trimmed.startsWith("```") -> inFence = true

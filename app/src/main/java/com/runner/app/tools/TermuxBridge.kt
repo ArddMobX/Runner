@@ -49,6 +49,7 @@ object TermuxBridge {
     private const val MAX_SHOWN_OUTPUT = 8_000
 
     private val ANSI_ESCAPES = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
+    private val LEADING_DIGITS = Regex("^\\d+")
 
     private val nextExecutionId = AtomicInteger(1000)
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<TermuxResult>>()
@@ -146,9 +147,17 @@ object TermuxBridge {
         }
 
         try {
-            context.startService(intent)
+            // На Android 8+ (API 26+) com.termux.app.RunCommandService должен запускаться
+            // через startForegroundService: обычный startService падает с
+            // BackgroundServiceStartNotAllowedException, когда Termux не на переднем плане.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         } catch (e: Exception) {
             pending.remove(executionId)
+            runCatching { pendingIntent.cancel() }
             return "Не удалось запустить Termux: ${e.localizedMessage}. " +
                     "Откройте Runner на экране и повторите команду."
         }
@@ -170,13 +179,18 @@ object TermuxBridge {
                     "Команда могла продолжить выполняться внутри Termux."
         } finally {
             pending.remove(executionId)
+            runCatching { pendingIntent.cancel() }
         }
     }
 
-    private fun supportsResultCallback(version: String?): Boolean {
+    internal fun supportsResultCallback(version: String?): Boolean {
         if (version.isNullOrBlank()) return true
-        val parts = version.split('.').mapNotNull { it.toIntOrNull() }
-        val major = parts.getOrNull(0) ?: 0
+        // Берём ведущие цифры каждого сегмента: версии F-Droid/beta вида
+        // «0.118+fdroid» или «0.118-beta.1» раньше давали toIntOrNull() == null.
+        val parts = version.trim().split('.').mapNotNull { segment ->
+            LEADING_DIGITS.find(segment)?.value?.toIntOrNull()
+        }
+        val major = parts.getOrNull(0) ?: return true
         val minor = parts.getOrNull(1) ?: 0
         return major > 0 || minor >= 109
     }

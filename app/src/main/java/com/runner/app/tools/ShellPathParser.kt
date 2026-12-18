@@ -53,6 +53,7 @@ object ShellPathParser {
                 ch.isWhitespace() -> flush()
                 ch == ';' || ch == '|' || ch == '&' -> flush()
                 ch == '>' || ch == '<' -> flush()
+                ch == '(' || ch == ')' -> flush()
                 else -> current.append(ch)
             }
         }

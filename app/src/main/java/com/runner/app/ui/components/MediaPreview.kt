@@ -2,12 +2,10 @@ package com.runner.app.ui.components
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.TypeScale
 
-import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -27,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,18 +38,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.runner.app.ui.theme.MotionTokens
+import com.runner.app.util.ImageUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.runner.app.ui.components.RunnerIcons
 
 /** Что за файл по расширению. От этого зависит, что показывать в строке. */
 enum class MediaKind { IMAGE, AUDIO, VIDEO, OTHER }
@@ -98,6 +95,7 @@ val FileEntry.absolutePath: String?
 object AudioPreviewPlayer {
 
     private var player: MediaPlayer? = null
+    private var prepared: Boolean = false
 
     var activePath by mutableStateOf<String?>(null)
         private set
@@ -110,33 +108,50 @@ object AudioPreviewPlayer {
 
     fun toggle(path: String) {
         if (activePath == path && player != null) {
+            if (!prepared) {
+                release()
+                return
+            }
             if (isPlaying) pause() else resume()
             return
         }
         release()
         try {
-            val created = MediaPlayer().apply {
+            val created = MediaPlayer()
+            player = created
+            prepared = false
+            activePath = path
+            isPlaying = false
+            lastError = null
+            created.apply {
                 setDataSource(path)
+                setOnPreparedListener { mp ->
+                    if (player !== mp) return@setOnPreparedListener
+                    prepared = true
+                    runCatching { mp.start() }
+                        .onSuccess { AudioPreviewPlayer.isPlaying = true }
+                        .onFailure { err ->
+                            AudioPreviewPlayer.lastError = err.localizedMessage ?: "Не удалось воспроизвести файл"
+                            release()
+                        }
+                }
                 // Явный получатель обязателен: у самого MediaPlayer есть
                 // синтетическое свойство isPlaying без сеттера, и без префикса
                 // компилятор ругается «Val cannot be reassigned»
-                setOnCompletionListener {
+                setOnCompletionListener { mp ->
+                    if (player !== mp) return@setOnCompletionListener
                     AudioPreviewPlayer.isPlaying = false
                     AudioPreviewPlayer.activePath = null
                 }
-                setOnErrorListener { _, _, _ ->
+                setOnErrorListener { mp, _, _ ->
+                    if (player !== mp) return@setOnErrorListener true
                     AudioPreviewPlayer.lastError = "Не удалось воспроизвести файл"
-                    AudioPreviewPlayer.isPlaying = false
-                    AudioPreviewPlayer.activePath = null
+                    release()
                     true
                 }
-                prepare()
-                start()
+                // Асинхронная подготовка не блокирует UI-поток на больших/удалённых файлах.
+                prepareAsync()
             }
-            player = created
-            activePath = path
-            isPlaying = true
-            lastError = null
         } catch (e: Exception) {
             lastError = e.localizedMessage ?: "Не удалось открыть файл"
             release()
@@ -158,6 +173,7 @@ object AudioPreviewPlayer {
     private fun release() {
         player?.let { runCatching { it.release() } }
         player = null
+        prepared = false
         isPlaying = false
         activePath = null
     }
@@ -253,37 +269,18 @@ fun MediaKindBadge(kind: MediaKind) {
 }
 
 /**
- * Уменьшенная копия картинки. Декодируем с даунсэмплингом: полноразмерный
- * снимок с телефона иначе съест память на первом же списке.
+ * Уменьшенная копия картинки. Декодируем с даунсэмплингом и учётом EXIF-ориентации:
+ * полноразмерный снимок с телефона иначе съест память и окажется повёрнут на 90°.
  */
 @Composable
 fun rememberThumbnail(path: String?, targetSize: Int): ImageBitmap? {
+    val context = LocalContext.current
     val state by produceState<ImageBitmap?>(initialValue = null, path, targetSize) {
         value = if (path == null) null else withContext(Dispatchers.IO) {
-            decodeDownsampled(path, targetSize)
+            ImageUtils.decodeOrientedBitmap(context, path, targetSize)?.asImageBitmap()
         }
     }
     return state
-}
-
-private fun decodeDownsampled(path: String, targetSize: Int): ImageBitmap? = try {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, bounds)
-
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-        null
-    } else {
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= targetSize &&
-            bounds.outHeight / (sample * 2) >= targetSize
-        ) {
-            sample *= 2
-        }
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        BitmapFactory.decodeFile(path, options)?.asImageBitmap()
-    }
-} catch (e: Exception) {
-    null
 }
 
 /** Миниатюра в строке списка. Тап открывает картинку целиком. */
@@ -335,6 +332,7 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.88f))
                 .padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
@@ -343,11 +341,16 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f))
+                ) {
                     Icon(
                         imageVector = RunnerIcons.Close,
                         contentDescription = "Закрыть",
-                        tint = MaterialTheme.colorScheme.onSurface
+                        tint = Color.White
                     )
                 }
             }
@@ -368,7 +371,7 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
             } else {
                 Text(
                     text = "Не удалось открыть изображение",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = Color.White.copy(alpha = 0.8f),
                     fontSize = TypeScale.body,
                     modifier = Modifier.weight(1f)
                 )
@@ -378,7 +381,7 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
 
             Text(
                 text = path.substringAfterLast('/'),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = Color.White.copy(alpha = 0.78f),
                 fontSize = TypeScale.caption,
                 modifier = Modifier.padding(bottom = 8.dp)
             )

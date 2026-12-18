@@ -41,8 +41,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -150,23 +152,29 @@ fun OnboardingWizard(
         )
     )
 
-    var step by remember { mutableStateOf(OnboardingStep.WELCOME) }
-    var providerId by remember { mutableStateOf<String?>(null) }
-    var providerName by remember { mutableStateOf("") }
-    var baseUrl by remember { mutableStateOf("") }
-    var apiKey by remember { mutableStateOf("") }
-    var isCustom by remember { mutableStateOf(false) }
-    var showBaseUrl by remember { mutableStateOf(false) }
+    var step by rememberSaveable { mutableStateOf(OnboardingStep.WELCOME) }
+    var providerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var providerName by rememberSaveable { mutableStateOf("") }
+    var baseUrl by rememberSaveable { mutableStateOf("") }
+    var apiKey by rememberSaveable { mutableStateOf("") }
+    var isCustom by rememberSaveable { mutableStateOf(false) }
+    var showBaseUrl by rememberSaveable { mutableStateOf(false) }
     var isChecking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var selectedModel by remember { mutableStateOf("") }
+    var selectedModel by rememberSaveable { mutableStateOf("") }
     var isTestingModel by remember { mutableStateOf(false) }
     var modelError by remember { mutableStateOf<String?>(null) }
+    var requestGeneration by remember { mutableIntStateOf(0) }
 
     val currentOption = providerOptions.firstOrNull { it.id == providerId }
     val currentProvider = providers.firstOrNull { it.id == providerId }
 
     fun goBack() {
+        requestGeneration++
+        isChecking = false
+        isTestingModel = false
+        error = null
+        modelError = null
         if (step == OnboardingStep.WELCOME) {
             onDone()
         } else {
@@ -175,6 +183,9 @@ fun OnboardingWizard(
     }
 
     fun chooseProvider(option: OnboardingProviderOption) {
+        requestGeneration++
+        isChecking = false
+        isTestingModel = false
         providerId = option.id
         providerName = option.title
         isCustom = option.custom
@@ -244,11 +255,13 @@ fun OnboardingWizard(
                         )
                         isChecking = true
                         error = null
+                        val gen = ++requestGeneration
                         viewModel.connectProviderForOnboarding(
                             provider = provider,
                             baseUrl = baseUrl,
                             apiKey = apiKey
                         ) { ok, message ->
+                            if (gen != requestGeneration) return@connectProviderForOnboarding
                             isChecking = false
                             if (!ok) {
                                 error = message
@@ -287,7 +300,9 @@ fun OnboardingWizard(
                         if (id != null && provider != null && model.isNotBlank()) {
                             isTestingModel = true
                             modelError = null
+                            val gen = ++requestGeneration
                             viewModel.testOnboardingModel(provider, model) { ok, message ->
+                                if (gen != requestGeneration) return@testOnboardingModel
                                 isTestingModel = false
                                 if (ok) {
                                     viewModel.selectModel(id, model)
@@ -296,6 +311,16 @@ fun OnboardingWizard(
                                     modelError = message
                                 }
                             }
+                        }
+                    },
+                    onOpenChatWithoutCheck = {
+                        val id = providerId
+                        val model = selectedModel.trim()
+                        if (id != null && model.isNotBlank()) {
+                            requestGeneration++
+                            isTestingModel = false
+                            viewModel.selectModel(id, model)
+                            onDone()
                         }
                     }
                 )
@@ -773,7 +798,8 @@ private fun WizardModelStep(
     onSelectModel: (String) -> Unit,
     isChecking: Boolean,
     error: String?,
-    onOpenChat: () -> Unit
+    onOpenChat: () -> Unit,
+    onOpenChatWithoutCheck: () -> Unit
 ) {
     val models = remember(provider?.models) {
         val all = provider?.models.orEmpty()
@@ -883,17 +909,34 @@ private fun WizardModelStep(
         }
 
         if (models.isEmpty()) {
-            Box(
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.Center
+                verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = "Провайдер не вернул ни одной модели. Вернитесь назад и проверьте ключ.",
+                    text = "Провайдер не вернул список моделей. Введите ID модели вручную или вернитесь назад и проверьте ключ.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = TypeScale.label
+                    fontSize = TypeScale.label,
+                    lineHeight = 18.sp
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = selectedModel,
+                    onValueChange = onSelectModel,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("ID модели", fontSize = TypeScale.label) },
+                    placeholder = {
+                        Text(
+                            text = "Например: gpt-4o-mini или llama-3.3-70b",
+                            fontSize = TypeScale.label
+                        )
+                    },
+                    singleLine = true,
+                    shape = RunnerShapes.medium,
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = TypeScale.label)
                 )
             }
         } else {
@@ -944,15 +987,33 @@ private fun WizardModelStep(
 
                 if (freeResults.isEmpty() && paidResults.isEmpty()) {
                     item(key = "empty_search") {
-                        Text(
-                            text = "Ничего не нашлось. Попробуйте другое название или ID.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = TypeScale.label,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 24.dp)
-                        )
+                                .padding(vertical = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Ничего не нашлось. Попробуйте другое название или используйте введённый ID вручную.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = TypeScale.label,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            val candidate = query.trim()
+                            if (candidate.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                TextButton(onClick = { onSelectModel(candidate) }) {
+                                    Text(
+                                        text = if (selectedModel == candidate) {
+                                            "Выбрана модель «$candidate»"
+                                        } else {
+                                            "Использовать «$candidate»"
+                                        },
+                                        fontSize = TypeScale.label
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1017,6 +1078,22 @@ private fun WizardModelStep(
             } else {
                 Text("Проверить и открыть", fontSize = TypeScale.body, fontWeight = FontWeight.Medium)
             }
+        }
+
+        if (error != null && selectedModel.isNotBlank() && !isChecking) {
+            TextButton(
+                onClick = onOpenChatWithoutCheck,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+            ) {
+                Text(
+                    text = "Продолжить без проверки",
+                    fontSize = TypeScale.label,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }

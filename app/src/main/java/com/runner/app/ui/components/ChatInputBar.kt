@@ -1,19 +1,33 @@
 package com.runner.app.ui.components
 
 import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,13 +35,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -44,9 +64,14 @@ import java.io.File
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,23 +79,29 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -86,10 +117,14 @@ import com.runner.app.ui.commands.SlashCommand
 import com.runner.app.ui.commands.SlashCommandParser
 import com.runner.app.ui.commands.SlashCommands
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import com.runner.app.ui.theme.MotionSettings
 import com.runner.app.ui.theme.MotionTokens
+import kotlin.math.abs
+import kotlin.math.sin
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.Spacing
 import com.runner.app.ui.theme.TypeScale
@@ -120,6 +155,9 @@ class ChatInputState(initialText: String = "") {
 
     /** Документы: PDF, DOCX, таблицы, текст и код. */
     var selectedFiles by mutableStateOf<List<SelectedFile>>(emptyList())
+
+    /** Фрагменты из буфера обмена, добавленные через `@clipboard` / `@буфер`. */
+    var clipboardSnippets by mutableStateOf<List<ClipboardSnippet>>(emptyList())
 
     /** Принудительный веб-поиск перед ответом. */
     var webSearch by mutableStateOf(false)
@@ -153,16 +191,52 @@ class ChatInputState(initialText: String = "") {
         selectedFiles = selectedFiles.filter { it.uri != file.uri }
     }
 
+    fun addClipboardSnippet(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        if (clipboardSnippets.any { it.text == clean }) return
+        clipboardSnippets = (clipboardSnippets + ClipboardSnippet(text = clean)).take(3)
+    }
+
+    fun removeClipboardSnippet(id: String) {
+        clipboardSnippets = clipboardSnippets.filterNot { it.id == id }
+    }
+
     fun clear() {
         textFieldValue = TextFieldValue("")
         selectedImages = emptyList()
         selectedFiles = emptyList()
+        clipboardSnippets = emptyList()
     }
 }
 
+private val ChatInputStateSaver = listSaver<ChatInputState, Any>(
+    save = { state ->
+        listOf(
+            state.text,
+            state.webSearch,
+            state.think,
+            ArrayList(state.selectedImages.map { it.toString() }),
+            ArrayList(state.clipboardSnippets.map { it.text })
+        )
+    },
+    restore = { saved ->
+        ChatInputState(saved.getOrNull(0) as? String ?: "").apply {
+            webSearch = saved.getOrNull(1) as? Boolean ?: false
+            think = saved.getOrNull(2) as? Boolean ?: false
+            @Suppress("UNCHECKED_CAST")
+            val uriStrings = saved.getOrNull(3) as? List<String> ?: emptyList()
+            selectedImages = uriStrings.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+            @Suppress("UNCHECKED_CAST")
+            val clipTexts = saved.getOrNull(4) as? List<String> ?: emptyList()
+            clipboardSnippets = clipTexts.map { ClipboardSnippet(text = it) }
+        }
+    }
+)
+
 @Composable
 fun rememberChatInputState(initialText: String = ""): ChatInputState =
-    remember { ChatInputState(initialText) }
+    rememberSaveable(saver = ChatInputStateSaver) { ChatInputState(initialText) }
 
 /**
  * Полностью изолированный компонент панели ввода сообщений.
@@ -181,14 +255,20 @@ fun ChatInputBar(
     isListening: Boolean = false,
     rmsLevel: Float = 0f,
     sendOnEnter: Boolean = false,
-    onSend: (String, List<Uri>, List<SelectedFile>) -> Unit,
+    /** Возвращает true, если отправка принята и черновик можно очистить. */
+    onSend: (String, List<Uri>, List<SelectedFile>) -> Boolean,
+    /** Необязательный обработчик очереди, пока агент занят текущим ходом. */
+    onQueue: ((String, List<Uri>, List<SelectedFile>) -> Boolean)? = null,
     onStop: () -> Unit,
     /** Встроенные и свои команды. Свои приходят из Room и меняются на лету. */
     commands: List<SlashCommand> = SlashCommands.all,
     /** Возвращает true, если команда выполнена и текст можно очистить. */
     onCommand: ((SlashCommand, String) -> Boolean)? = null,
+    /** Рабочая директория для быстрого поиска файлов по триггеру `@`. */
+    workingDir: String = "",
     onStartListening: (() -> Unit)? = null,
     onStopListening: (() -> Unit)? = null,
+    onCancelListening: (() -> Unit)? = null,
     placeholder: String? = null,
     isLiveMode: Boolean = false,
     modifier: Modifier = Modifier
@@ -201,10 +281,20 @@ fun ChatInputBar(
     val rawText = textValue.text
     val selectedImages = inputState.selectedImages
     val selectedFiles = inputState.selectedFiles
+    val clipboardSnippets = inputState.clipboardSnippets
     val hasContent = rawText.isNotBlank() ||
             selectedImages.isNotEmpty() ||
-            selectedFiles.isNotEmpty()
+            selectedFiles.isNotEmpty() ||
+            clipboardSnippets.isNotEmpty()
+    val allowInputWhileRunning = onQueue != null
+    val controlsEnabled = !isRunning || allowInputWhileRunning
     val canSend = canSendMessage(hasContent = hasContent, isRunning = isRunning, isListening = isListening)
+    val canQueue = canQueueMessage(
+        hasContent = hasContent,
+        isRunning = isRunning,
+        isListening = isListening,
+        allowQueue = allowInputWhileRunning
+    )
     var isFocused by remember { mutableStateOf(false) }
     val isActive = isFocused || hasContent || isListening
     val paletteCommands = if (onCommand == null) {
@@ -212,9 +302,32 @@ fun ChatInputBar(
     } else {
         SlashCommandParser.paletteMatches(rawText, commands)
     }
+    val activeMention = remember(textValue, paletteCommands.isEmpty()) {
+        if (paletteCommands.isEmpty()) {
+            MentionParser.findActiveMention(textValue.text, textValue.selection.end)
+        } else {
+            null
+        }
+    }
+    var mentionFiles by remember { mutableStateOf<List<WorkspaceMentionEntry>>(emptyList()) }
+    LaunchedEffect(activeMention?.query, workingDir) {
+        val mention = activeMention
+        if (mention == null) {
+            mentionFiles = emptyList()
+            return@LaunchedEffect
+        }
+        delay(60)
+        mentionFiles = withContext(Dispatchers.IO) {
+            MentionParser.scanWorkspaceMentions(workingDir, mention.query)
+        }
+    }
+    val showClipboardMention = activeMention != null && MentionParser.matchesClipboardMention(activeMention.query)
+    val showMentionPalette = activeMention != null && (showClipboardMention || mentionFiles.isNotEmpty())
 
     var showAttachMenu by remember { mutableStateOf(false) }
-    var currentCameraUri by remember { mutableStateOf<Uri?>(null) }
+    // Сохраняем URI временного фото камеры через rememberSaveable: на устройствах
+    // с нехваткой RAM Activity может пересоздаться, пока открыта системная камера.
+    var currentCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     val attachAction = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         showAttachMenu = true
@@ -235,24 +348,36 @@ fun ChatInputBar(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        val accepted = mutableListOf<SelectedFile>()
+        val acceptedFiles = mutableListOf<SelectedFile>()
+        val acceptedImages = mutableListOf<Uri>()
         var rejected = 0
         uris.forEach { uri ->
-            val file = DocumentExtractor.readMeta(context, uri) ?: return@forEach
+            val file = DocumentExtractor.readMeta(context, uri)
+            if (file != null && com.runner.app.util.ImageUtils.isImageFile(file.name, file.mime)) {
+                acceptedImages += uri
+                return@forEach
+            }
+            if (file == null) {
+                rejected++
+                return@forEach
+            }
             val tooBig = file.sizeBytes > DocumentExtractor.MAX_FILE_BYTES
             if (tooBig || !DocumentExtractor.isSupported(file.name, file.mime)) {
                 rejected++
             } else {
-                accepted += file
+                acceptedFiles += file
             }
         }
-        if (accepted.isNotEmpty()) {
-            inputState.addFiles(accepted)
+        if (acceptedImages.isNotEmpty()) {
+            inputState.addImages(acceptedImages)
+        }
+        if (acceptedFiles.isNotEmpty()) {
+            inputState.addFiles(acceptedFiles)
         }
         if (rejected > 0) {
             Toast.makeText(
                 context,
-                "Пропущено файлов: $rejected. Поддерживаются PDF, DOCX, XLSX, PPTX, текст и код до 25 МБ.",
+                "Пропущено файлов: $rejected. Поддерживаются изображения, PDF, DOCX, XLSX, PPTX, текст и код до 25 МБ.",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -263,11 +388,13 @@ fun ChatInputBar(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         if (success) {
-            currentCameraUri?.let { uri ->
-                inputState.addImages(listOf(uri))
+            currentCameraUriString?.let { raw ->
+                runCatching { Uri.parse(raw) }.getOrNull()?.let { uri ->
+                    inputState.addImages(listOf(uri))
+                }
             }
         }
-        currentCameraUri = null
+        currentCameraUriString = null
     }
 
     fun launchCamera() {
@@ -276,10 +403,34 @@ fun ChatInputBar(
             val photoFile = File(cameraDir, "photo_${System.currentTimeMillis()}.jpg")
             val authority = "${context.packageName}.fileprovider"
             val uri = FileProvider.getUriForFile(context, authority, photoFile)
-            currentCameraUri = uri
+            currentCameraUriString = uri.toString()
             cameraLauncher.launch(uri)
         } catch (e: Exception) {
             Toast.makeText(context, "Не удалось открыть камеру: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    var voiceLocked by remember { mutableStateOf(false) }
+    var voiceDraftBackup by remember { mutableStateOf("") }
+    var voiceDragX by remember { mutableFloatStateOf(0f) }
+    var voiceDragY by remember { mutableFloatStateOf(0f) }
+    var voiceElapsedSec by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val cancelThresholdPx = remember(density) { with(density) { 84.dp.toPx() } }
+    val lockThresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
+
+    LaunchedEffect(isListening) {
+        if (isListening) {
+            voiceElapsedSec = 0
+            while (true) {
+                delay(1000L)
+                voiceElapsedSec++
+            }
+        } else {
+            voiceLocked = false
+            voiceDragX = 0f
+            voiceDragY = 0f
+            voiceElapsedSec = 0
         }
     }
 
@@ -287,6 +438,8 @@ fun ChatInputBar(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
+            voiceDraftBackup = inputState.text
+            voiceLocked = true
             onStartListening?.invoke()
         } else {
             Toast.makeText(context, "Для голосового ввода нужен доступ к микрофону", Toast.LENGTH_SHORT).show()
@@ -332,10 +485,64 @@ fun ChatInputBar(
         }
     }
 
+    fun pickClipboardMention() {
+        val mention = activeMention ?: return
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = manager?.primaryClip
+        val clipText = if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+        } else {
+            ""
+        }
+        if (clipText.isEmpty()) {
+            Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+            return
+        }
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val (updatedText, cursor) = MentionParser.replaceMention(textValue.text, mention, "")
+        inputState.textFieldValue = TextFieldValue(updatedText, TextRange(cursor))
+        inputState.addClipboardSnippet(clipText)
+    }
+
+    fun pickWorkspaceMention(entry: WorkspaceMentionEntry) {
+        val mention = activeMention ?: return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val file = File(entry.path)
+        when {
+            !entry.isDirectory && file.isFile && com.runner.app.util.ImageUtils.isImageFile(entry.name) -> {
+                val (updatedText, cursor) = MentionParser.replaceMention(textValue.text, mention, "")
+                inputState.textFieldValue = TextFieldValue(updatedText, TextRange(cursor))
+                inputState.addImages(listOf(Uri.fromFile(file)))
+            }
+            !entry.isDirectory && file.isFile &&
+                    DocumentExtractor.isSupported(entry.name, "") &&
+                    entry.sizeBytes <= DocumentExtractor.MAX_FILE_BYTES -> {
+                val (updatedText, cursor) = MentionParser.replaceMention(textValue.text, mention, "")
+                inputState.textFieldValue = TextFieldValue(updatedText, TextRange(cursor))
+                inputState.addFiles(
+                    listOf(
+                        SelectedFile(
+                            uri = Uri.fromFile(file),
+                            name = entry.name,
+                            mime = "",
+                            sizeBytes = entry.sizeBytes
+                        )
+                    )
+                )
+            }
+            else -> {
+                val insertion = if (entry.isDirectory) "${entry.relativePath}/ " else "${entry.relativePath} "
+                val (updatedText, cursor) = MentionParser.replaceMention(textValue.text, mention, insertion)
+                inputState.textFieldValue = TextFieldValue(updatedText, TextRange(cursor))
+            }
+        }
+    }
+
     fun handleSend() {
         val trimmed = inputState.text.trim()
         val images = inputState.selectedImages
         val files = inputState.selectedFiles
+        val clips = inputState.clipboardSnippets
 
         // Команда перехватывается до отправки. Неизвестный слэш остаётся
         // обычным текстом, чтобы пути вида /storage/... не ломались.
@@ -365,28 +572,73 @@ fun ChatInputBar(
             }
         }
 
-        if ((trimmed.isNotEmpty() || images.isNotEmpty() || files.isNotEmpty()) && !isRunning) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            inputState.clear()
-            onSend(trimmed, images, files)
+        val composedPrompt = MentionParser.composePromptWithClipboard(trimmed, clips)
+        if (composedPrompt.isNotEmpty() || images.isNotEmpty() || files.isNotEmpty()) {
+            if (!isRunning) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                // Очищаем черновик только если отправка принята (ключ и модель настроены).
+                if (onSend(composedPrompt, images, files)) {
+                    inputState.clear()
+                }
+            } else if (onQueue != null) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (onQueue(composedPrompt, images, files)) {
+                    inputState.clear()
+                }
+            }
         }
     }
 
-    fun handleMicClick() {
+    fun startVoiceHold(): Boolean {
+        val hasPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return false
+        }
+        val starter = onStartListening ?: return false
+        voiceDraftBackup = inputState.text
+        voiceLocked = false
+        voiceDragX = 0f
+        voiceDragY = 0f
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        if (isListening) {
-            onStopListening?.invoke()
-        } else {
-            val hasPermission = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
+        starter()
+        return true
+    }
 
-            if (hasPermission) {
-                onStartListening?.invoke()
-            } else {
-                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
+    fun finishVoiceSession() {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        voiceLocked = false
+        voiceDragX = 0f
+        voiceDragY = 0f
+        onStopListening?.invoke()
+    }
+
+    fun cancelVoiceSession() {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        voiceLocked = false
+        voiceDragX = 0f
+        voiceDragY = 0f
+        inputState.setText(voiceDraftBackup)
+        (onCancelListening ?: onStopListening)?.invoke()
+    }
+
+    fun lockVoiceSession() {
+        if (!voiceLocked) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        voiceLocked = true
+        voiceDragX = 0f
+        voiceDragY = 0f
+    }
+
+    fun handleMicClick() {
+        if (isListening) {
+            finishVoiceSession()
+        } else if (startVoiceHold()) {
+            voiceLocked = true
         }
     }
 
@@ -435,11 +687,66 @@ fun ChatInputBar(
             }
         }
 
+        if (clipboardSnippets.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp, start = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(clipboardSnippets, key = { it.id }) { snippet ->
+                    SelectedClipboardChip(
+                        snippet = snippet,
+                        onRemove = { inputState.removeClipboardSnippet(snippet.id) }
+                    )
+                }
+            }
+        }
+
         if (paletteCommands.isNotEmpty()) {
             SlashCommandPalette(
                 commands = paletteCommands,
                 isRunning = isRunning,
                 onPick = { pickPaletteCommand(it) },
+                modifier = Modifier.padding(bottom = 7.dp)
+            )
+        } else if (showMentionPalette) {
+            MentionPalette(
+                showClipboard = showClipboardMention,
+                entries = mentionFiles,
+                workingDir = workingDir,
+                onPickClipboard = { pickClipboardMention() },
+                onPickEntry = { pickWorkspaceMention(it) },
+                modifier = Modifier.padding(bottom = 7.dp)
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isListening,
+            enter = expandVertically(animationSpec = MotionTokens.fluidSpring()) +
+                    fadeIn(animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast)),
+            exit = shrinkVertically(animationSpec = MotionTokens.fluidSpring()) +
+                    fadeOut(animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast))
+        ) {
+            val cancelProgress = if (cancelThresholdPx > 0f) {
+                (-voiceDragX / cancelThresholdPx).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val lockProgress = if (lockThresholdPx > 0f) {
+                (-voiceDragY / lockThresholdPx).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            VoiceRecordingBar(
+                elapsedSec = voiceElapsedSec,
+                rmsLevel = rmsLevel,
+                isLocked = voiceLocked,
+                cancelProgress = cancelProgress,
+                lockProgress = lockProgress,
+                onCancel = { cancelVoiceSession() },
+                onDone = { finishVoiceSession() },
                 modifier = Modifier.padding(bottom = 7.dp)
             )
         }
@@ -458,7 +765,7 @@ fun ChatInputBar(
             InputModeChips(
                 webSearch = inputState.webSearch,
                 think = inputState.think,
-                enabled = !isRunning,
+                enabled = controlsEnabled,
                 onToggleSearch = { inputState.webSearch = !inputState.webSearch },
                 onToggleThink = { inputState.think = !inputState.think }
             )
@@ -479,12 +786,16 @@ fun ChatInputBar(
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f))
                         .semantics(mergeDescendants = true) {
                             role = Role.Button
-                            onClick(label = "Прикрепить файл") {
-                                attachAction()
-                                true
+                            if (!controlsEnabled) {
+                                disabled()
+                            } else {
+                                onClick(label = "Прикрепить файл") {
+                                    attachAction()
+                                    true
+                                }
                             }
                         }
-                        .bounceClick(enabled = !isRunning, scaleDown = 0.90f) {
+                        .bounceClick(enabled = controlsEnabled, scaleDown = 0.90f) {
                             attachAction()
                         },
                     contentAlignment = Alignment.Center
@@ -492,7 +803,7 @@ fun ChatInputBar(
                     Icon(
                         imageVector = RunnerIcons.Add,
                         contentDescription = "Прикрепить файл, фото или сделать снимок",
-                        tint = if (!isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                        tint = if (controlsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -572,7 +883,7 @@ fun ChatInputBar(
                     .onFocusChanged { isFocused = it.isFocused }
                     .onKeyEvent { keyEvent ->
                         if (sendOnEnter && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.Enter && !keyEvent.isShiftPressed) {
-                            if (canSend) {
+                            if (canSend || canQueue) {
                                 handleSend()
                             }
                             true
@@ -595,7 +906,7 @@ fun ChatInputBar(
                 ),
                 keyboardActions = KeyboardActions(
                     onSend = {
-                        if (sendOnEnter && canSend) {
+                        if (sendOnEnter && (canSend || canQueue)) {
                             handleSend()
                         }
                     }
@@ -604,7 +915,11 @@ fun ChatInputBar(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (rawText.isEmpty()) {
                             Text(
-                                text = if (isListening) "Слушаю речь…" else (placeholder ?: "Задать задачу или сказать голосом…"),
+                                text = when {
+                                    isListening -> "Слушаю речь…"
+                                    isRunning && allowInputWhileRunning -> "Напишите следующее сообщение (встанет в очередь)…"
+                                    else -> placeholder ?: "Задать задачу или сказать голосом…"
+                                },
                                 color = if (isListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                                 fontSize = TypeScale.bodyLarge,
                                 lineHeight = 22.sp
@@ -615,14 +930,32 @@ fun ChatInputBar(
                 }
             )
 
+            if (canQueue) {
+                QueueSendButton(onClick = { handleSend() })
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+
             SendMicStopButton(
                 isRunning = isRunning,
                 canSend = canSend,
                 isListening = isListening,
                 rmsLevel = rmsLevel,
+                voiceLocked = voiceLocked,
+                voiceDragX = voiceDragX,
+                voiceDragY = voiceDragY,
+                cancelThresholdPx = cancelThresholdPx,
+                lockThresholdPx = lockThresholdPx,
                 onSend = { handleSend() },
                 onStop = { handleStop() },
-                onMicClick = { handleMicClick() }
+                onMicClick = { handleMicClick() },
+                onVoiceHoldStart = { startVoiceHold() },
+                onVoiceDrag = { dx, dy ->
+                    voiceDragX = dx
+                    voiceDragY = dy
+                },
+                onVoiceLock = { lockVoiceSession() },
+                onVoiceCancel = { cancelVoiceSession() },
+                onVoiceFinish = { finishVoiceSession() }
             )
             }
         }
@@ -804,26 +1137,11 @@ private fun SelectedImageThumbnail(
     onRemove: () -> Unit
 ) {
     val context = LocalContext.current
-    val bitmapState = produceState<ImageBitmap?>(initialValue = null, key1 = uri) {
-        value = withContext(Dispatchers.IO) {
-            try {
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, options)
-                }
-                var sampleSize = 1
-                while (options.outWidth / sampleSize > 250 || options.outHeight / sampleSize > 250) {
-                    sampleSize *= 2
-                }
-                options.inJustDecodeBounds = false
-                options.inSampleSize = sampleSize
-                context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, options)?.asImageBitmap()
-                }
-            } catch (e: Exception) {
-                null
-            }
+    val loadState = produceState<Pair<Boolean, ImageBitmap?>>(initialValue = false to null, key1 = uri) {
+        val decoded = withContext(Dispatchers.IO) {
+            com.runner.app.util.ImageUtils.decodeOrientedBitmap(context, uri.toString(), 250)?.asImageBitmap()
         }
+        value = true to decoded
     }
 
     Box(
@@ -832,7 +1150,7 @@ private fun SelectedImageThumbnail(
             .clip(RunnerShapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
-        val bitmap = bitmapState.value
+        val (loaded, bitmap) = loadState.value
         if (bitmap != null) {
             Image(
                 bitmap = bitmap,
@@ -845,11 +1163,20 @@ private fun SelectedImageThumbnail(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                if (!loaded) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = RunnerIcons.BrokenImage,
+                        contentDescription = "Изображение недоступно",
+                        tint = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
@@ -896,6 +1223,13 @@ internal enum class ActionButtonMode {
 internal fun canSendMessage(hasContent: Boolean, isRunning: Boolean, isListening: Boolean): Boolean =
     hasContent && !isRunning && !isListening
 
+internal fun canQueueMessage(
+    hasContent: Boolean,
+    isRunning: Boolean,
+    isListening: Boolean,
+    allowQueue: Boolean
+): Boolean = allowQueue && hasContent && isRunning && !isListening
+
 internal fun resolveActionButtonMode(
     isRunning: Boolean,
     isListening: Boolean,
@@ -907,18 +1241,274 @@ internal fun resolveActionButtonMode(
     else -> ActionButtonMode.MIC
 }
 
+internal enum class VoiceGestureOutcome {
+    NONE,
+    CANCEL,
+    LOCK
+}
+
+internal fun evaluateVoiceSwipe(
+    dragX: Float,
+    dragY: Float,
+    cancelThresholdPx: Float,
+    lockThresholdPx: Float
+): VoiceGestureOutcome = when {
+    dragX <= -cancelThresholdPx && abs(dragX) >= abs(dragY) -> VoiceGestureOutcome.CANCEL
+    dragY <= -lockThresholdPx && abs(dragY) > abs(dragX) -> VoiceGestureOutcome.LOCK
+    else -> VoiceGestureOutcome.NONE
+}
+
+internal fun shouldLockOnQuickRelease(holdDurationMs: Long): Boolean = holdDurationMs < 320L
+
+internal fun formatVoiceDuration(elapsedSec: Int): String {
+    val safe = elapsedSec.coerceAtLeast(0)
+    val mins = safe / 60
+    val secs = safe % 60
+    return "$mins:${secs.toString().padStart(2, '0')}"
+}
+
+@Composable
+private fun VoiceRecordingBar(
+    elapsedSec: Int,
+    rmsLevel: Float,
+    isLocked: Boolean,
+    cancelProgress: Float,
+    lockProgress: Float,
+    onCancel: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pulseAlpha = if (MotionSettings.enabled) {
+        val transition = rememberInfiniteTransition(label = "voice_rec_pulse")
+        val anim by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.28f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "voice_dot_alpha"
+        )
+        anim
+    } else {
+        1f
+    }
+
+    val errorColor = MaterialTheme.colorScheme.error
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val borderColor = lerp(
+        primaryColor.copy(alpha = 0.45f),
+        errorColor.copy(alpha = 0.8f),
+        cancelProgress
+    )
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RunnerShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.8.dp, borderColor),
+        shadowElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .graphicsLayer { alpha = pulseAlpha }
+                    .clip(CircleShape)
+                    .background(errorColor)
+            )
+            Spacer(modifier = Modifier.width(7.dp))
+            Text(
+                text = formatVoiceDuration(elapsedSec),
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = TypeScale.caption,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+
+            VoiceWaveformBars(
+                rmsLevel = rmsLevel,
+                barColor = lerp(primaryColor, errorColor, cancelProgress),
+                modifier = Modifier.weight(1f)
+            )
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            if (isLocked) {
+                Box(
+                    modifier = Modifier
+                        .clip(RunnerShapes.pill)
+                        .clickable(onClick = onCancel)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Отмена",
+                        color = errorColor,
+                        fontSize = TypeScale.caption,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RunnerShapes.pill)
+                        .background(primaryColor.copy(alpha = 0.16f))
+                        .border(0.6.dp, primaryColor.copy(alpha = 0.5f), RunnerShapes.pill)
+                        .clickable(onClick = onDone)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = RunnerIcons.Check,
+                        contentDescription = null,
+                        tint = primaryColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Готово",
+                        color = primaryColor,
+                        fontSize = TypeScale.caption,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "‹ Отмена",
+                        color = lerp(
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                            errorColor,
+                            cancelProgress
+                        ),
+                        fontSize = TypeScale.micro,
+                        fontWeight = if (cancelProgress > 0.35f) FontWeight.SemiBold else FontWeight.Medium,
+                        modifier = Modifier.graphicsLayer {
+                            translationX = -cancelProgress * 10f
+                        }
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.graphicsLayer {
+                            translationY = -lockProgress * 6f
+                        }
+                    ) {
+                        Icon(
+                            imageVector = RunnerIcons.PushPin,
+                            contentDescription = null,
+                            tint = lerp(
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                primaryColor,
+                                lockProgress
+                            ),
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text(
+                            text = "↑",
+                            color = lerp(
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                primaryColor,
+                                lockProgress
+                            ),
+                            fontSize = TypeScale.micro,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceWaveformBars(
+    rmsLevel: Float,
+    barColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val phase = if (MotionSettings.enabled) {
+        val transition = rememberInfiniteTransition(label = "voice_wave")
+        val anim by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 6.2831855f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "voice_wave_phase"
+        )
+        anim
+    } else {
+        0f
+    }
+    val normalizedRms = (rmsLevel / 10f).coerceIn(0f, 1f)
+    val barWeights = remember { floatArrayOf(0.45f, 0.72f, 0.92f, 1.0f, 0.85f, 0.96f, 0.78f, 0.62f, 0.42f) }
+
+    Row(
+        modifier = modifier.height(20.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        barWeights.forEachIndexed { index, weight ->
+            val wave = ((sin(phase + index * 0.75f) + 1f) * 0.5f)
+            val targetFraction = (0.18f + (0.22f + normalizedRms * 0.6f) * weight * (0.45f + 0.55f * wave))
+                .coerceIn(0.18f, 1f)
+            val animatedFraction by animateFloatAsState(
+                targetValue = targetFraction,
+                animationSpec = tween(durationMillis = 90),
+                label = "wave_bar_$index"
+            )
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(20.dp * animatedFraction)
+                    .clip(CircleShape)
+                    .background(barColor.copy(alpha = 0.55f + 0.45f * animatedFraction))
+            )
+        }
+    }
+}
+
 @Composable
 private fun SendMicStopButton(
     isRunning: Boolean,
     canSend: Boolean,
     isListening: Boolean,
     rmsLevel: Float,
+    voiceLocked: Boolean,
+    voiceDragX: Float,
+    voiceDragY: Float,
+    cancelThresholdPx: Float,
+    lockThresholdPx: Float,
     onSend: () -> Unit,
     onStop: () -> Unit,
-    onMicClick: () -> Unit
+    onMicClick: () -> Unit,
+    onVoiceHoldStart: () -> Boolean,
+    onVoiceDrag: (Float, Float) -> Unit,
+    onVoiceLock: () -> Unit,
+    onVoiceCancel: () -> Unit,
+    onVoiceFinish: () -> Unit
 ) {
-    val enabled = true
     val mode = resolveActionButtonMode(isRunning = isRunning, isListening = isListening, canSend = canSend)
+    val isVoiceMode = mode == ActionButtonMode.MIC || mode == ActionButtonMode.RECORDING
+
+    val latestIsListening by rememberUpdatedState(isListening)
+    val latestOnHoldStart by rememberUpdatedState(onVoiceHoldStart)
+    val latestOnVoiceDrag by rememberUpdatedState(onVoiceDrag)
+    val latestOnVoiceLock by rememberUpdatedState(onVoiceLock)
+    val latestOnVoiceCancel by rememberUpdatedState(onVoiceCancel)
+    val latestOnVoiceFinish by rememberUpdatedState(onVoiceFinish)
 
     val background by animateColorAsState(
         targetValue = when (mode) {
@@ -942,7 +1532,7 @@ private fun SendMicStopButton(
     )
 
     val baseScale = when (mode) {
-        ActionButtonMode.RECORDING -> 1f + (rmsLevel / 10f).coerceIn(0f, 1f) * 0.15f
+        ActionButtonMode.RECORDING -> 1.06f + (rmsLevel / 10f).coerceIn(0f, 1f) * 0.16f
         ActionButtonMode.SEND, ActionButtonMode.STOP -> 1f
         ActionButtonMode.MIC -> 0.94f
     }
@@ -957,7 +1547,7 @@ private fun SendMicStopButton(
         ActionButtonMode.STOP -> "Остановить"
         ActionButtonMode.RECORDING -> "Остановить запись"
         ActionButtonMode.SEND -> "Отправить"
-        ActionButtonMode.MIC -> "Голосовой ввод"
+        ActionButtonMode.MIC -> "Удерживайте для записи голоса"
     }
     fun activate() {
         when (mode) {
@@ -967,12 +1557,96 @@ private fun SendMicStopButton(
         }
     }
 
+    val interactionModifier = if (isVoiceMode) {
+        Modifier.pointerInput(isVoiceMode, cancelThresholdPx, lockThresholdPx) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                down.consume()
+
+                if (latestIsListening) {
+                    var released = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            released = true
+                            break
+                        }
+                    }
+                    if (released) {
+                        latestOnVoiceFinish()
+                    }
+                    return@awaitEachGesture
+                }
+
+                if (!latestOnHoldStart()) {
+                    return@awaitEachGesture
+                }
+
+                val startTime = System.currentTimeMillis()
+                var totalDx = 0f
+                var totalDy = 0f
+                var outcome = VoiceGestureOutcome.NONE
+                var releasedNormally = false
+
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        change.consume()
+                        releasedNormally = true
+                        break
+                    }
+                    val delta = change.positionChange()
+                    if (delta != Offset.Zero) {
+                        change.consume()
+                        totalDx += delta.x
+                        totalDy += delta.y
+                        latestOnVoiceDrag(totalDx, totalDy)
+                        outcome = evaluateVoiceSwipe(
+                            dragX = totalDx,
+                            dragY = totalDy,
+                            cancelThresholdPx = cancelThresholdPx,
+                            lockThresholdPx = lockThresholdPx
+                        )
+                        if (outcome != VoiceGestureOutcome.NONE) {
+                            break
+                        }
+                    }
+                }
+
+                when (outcome) {
+                    VoiceGestureOutcome.CANCEL -> latestOnVoiceCancel()
+                    VoiceGestureOutcome.LOCK -> latestOnVoiceLock()
+                    VoiceGestureOutcome.NONE -> {
+                        if (!releasedNormally) {
+                            latestOnVoiceCancel()
+                        } else if (shouldLockOnQuickRelease(System.currentTimeMillis() - startTime)) {
+                            latestOnVoiceLock()
+                        } else {
+                            latestOnVoiceFinish()
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Modifier.bounceClick(enabled = true, scaleDown = 0.90f) {
+            activate()
+        }
+    }
+
     Box(
         modifier = Modifier
             .size(accessibleTouchSize(38.dp))
             .graphicsLayer {
                 scaleX = buttonScale
                 scaleY = buttonScale
+                if (isListening && !voiceLocked) {
+                    translationX = voiceDragX.coerceIn(-36f, 0f)
+                    translationY = voiceDragY.coerceIn(-28f, 0f)
+                }
             }
             .semantics(mergeDescendants = true) {
                 role = Role.Button
@@ -983,14 +1657,13 @@ private fun SendMicStopButton(
             }
             .clip(CircleShape)
             .background(background)
-            .bounceClick(enabled = enabled, scaleDown = 0.90f) {
-                activate()
-            },
+            .then(interactionModifier),
         contentAlignment = Alignment.Center
     ) {
         val icon = when (mode) {
             ActionButtonMode.STOP -> RunnerIcons.StopFilled
-            ActionButtonMode.RECORDING, ActionButtonMode.MIC -> RunnerIcons.Mic
+            ActionButtonMode.RECORDING -> if (voiceLocked) RunnerIcons.StopFilled else RunnerIcons.Mic
+            ActionButtonMode.MIC -> RunnerIcons.Mic
             ActionButtonMode.SEND -> RunnerIcons.ArrowUpward
         }
 
@@ -1000,5 +1673,236 @@ private fun SendMicStopButton(
             tint = iconTint,
             modifier = Modifier.size(19.dp)
         )
+    }
+}
+
+
+@Composable
+private fun QueueSendButton(onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(accessibleTouchSize(38.dp))
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick(label = "Поставить в очередь") {
+                    onClick()
+                    true
+                }
+            }
+            .bounceClick(scaleDown = 0.90f) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = RunnerIcons.ArrowUpward,
+            contentDescription = "Поставить в очередь",
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(19.dp)
+        )
+    }
+}
+
+/** Чип фрагмента буфера обмена, добавленного через `@clipboard` / `@буфер`. */
+@Composable
+private fun SelectedClipboardChip(
+    snippet: ClipboardSnippet,
+    onRemove: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RunnerShapes.medium)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(
+                BorderStroke(
+                    0.6.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                ),
+                RunnerShapes.medium
+            )
+            .padding(start = 8.dp, end = 3.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RunnerShapes.small)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = RunnerIcons.ContentPaste,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column {
+            Text(
+                text = "Буфер обмена · ${snippet.charCount} симв.",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = TypeScale.label,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+            Text(
+                text = snippet.preview,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = TypeScale.micro,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 170.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(3.dp))
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .semantics(mergeDescendants = true) { role = Role.Button }
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = RunnerIcons.Close,
+                contentDescription = "Убрать фрагмент буфера",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+    }
+}
+
+/** Палитра быстрого выбора `@clipboard` и файлов/папок рабочей директории. */
+@Composable
+private fun MentionPalette(
+    showClipboard: Boolean,
+    entries: List<WorkspaceMentionEntry>,
+    workingDir: String,
+    onPickClipboard: () -> Unit,
+    onPickEntry: (WorkspaceMentionEntry) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val folderLabel = remember(workingDir) {
+        workingDir.trim().trimEnd('/').substringAfterLast('/').ifBlank { "Память" }
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RunnerShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        shadowElevation = 4.dp
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 220.dp)
+                .padding(vertical = 4.dp)
+        ) {
+            if (showClipboard) {
+                item(key = "mention_clipboard") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onPickClipboard)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = RunnerIcons.ContentPaste,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "@clipboard · Буфер обмена",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = TypeScale.label,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "Вставить содержимое буфера аккуратным чипом-вложением",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = TypeScale.micro,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (entries.isNotEmpty()) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                            thickness = 0.5.dp
+                        )
+                    }
+                }
+            }
+
+            if (entries.isNotEmpty()) {
+                item(key = "mention_header") {
+                    Text(
+                        text = "Файлы · $folderLabel",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = TypeScale.micro,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+                items(entries, key = { it.path }) { entry ->
+                    val isImg = !entry.isDirectory && com.runner.app.util.ImageUtils.isImageFile(entry.name)
+                    val icon = when {
+                        entry.isDirectory -> RunnerIcons.Folder
+                        isImg -> RunnerIcons.Image
+                        else -> RunnerIcons.Article
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPickEntry(entry) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.name,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = TypeScale.label,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (entry.relativePath != entry.name) {
+                                Text(
+                                    text = entry.relativePath,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = TypeScale.micro,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (!entry.isDirectory && entry.sizeBytes > 0L) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = DocumentExtractor.formatSize(entry.sizeBytes),
+                                color = MaterialTheme.colorScheme.outline,
+                                fontSize = TypeScale.micro
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -67,6 +67,9 @@ fun Modifier.bounceClick(
     val currentOnClick by rememberUpdatedState(onClick)
     val currentEnabled by rememberUpdatedState(enabled)
     var isPressed by remember { mutableStateOf(false) }
+    LaunchedEffect(currentEnabled) {
+        if (!currentEnabled) isPressed = false
+    }
     val scale by animateFloatAsState(
         targetValue = if (isPressed && currentEnabled && MotionSettings.enabled) {
             scaleDown
@@ -87,8 +90,11 @@ fun Modifier.bounceClick(
             detectTapGestures(
                 onPress = {
                     isPressed = true
-                    tryAwaitRelease()
-                    isPressed = false
+                    try {
+                        tryAwaitRelease()
+                    } finally {
+                        isPressed = false
+                    }
                 },
                 onTap = {
                     if (currentEnabled) {

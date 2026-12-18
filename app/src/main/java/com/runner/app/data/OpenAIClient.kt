@@ -2,6 +2,7 @@ package com.runner.app.data
 
 import com.runner.app.tools.ToolDispatcher
 import com.runner.app.util.CrashReportManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -20,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ToolCall(
     val id: String,
@@ -138,6 +140,10 @@ class GenerationMetrics {
     fun noteReasoning(delta: String, now: Long) {
         if (reasoningStartedAt == 0L) reasoningStartedAt = now
         reasoningEndedAt = now
+        // completionTokens включает reasoning-токены, поэтому окно скорости генерации
+        // должно начинаться с первого токена вывода (размышления или текста).
+        if (firstTokenAt == 0L) firstTokenAt = now
+        lastTokenAt = now
         reasoningBuffer.append(delta)
     }
 
@@ -244,10 +250,10 @@ class OpenAIClient {
      */
     private fun extractReasoningText(source: JSONObject): String? {
         (source.opt("reasoning_content") as? String)
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotEmpty() }
             ?.let { return it }
         (source.opt("reasoning") as? String)
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotEmpty() }
             ?.let { return it }
 
         val details = source.optJSONArray("reasoning_details") ?: return null
@@ -255,20 +261,20 @@ class OpenAIClient {
         for (index in 0 until details.length()) {
             val item = details.optJSONObject(index) ?: continue
             (item.opt("text") as? String)
-                ?.takeIf { it.isNotBlank() }
+                ?.takeIf { it.isNotEmpty() }
                 ?.let { parts += it }
             (item.opt("summary") as? String)
-                ?.takeIf { it.isNotBlank() }
+                ?.takeIf { it.isNotEmpty() }
                 ?.let { parts += it }
             val content = item.optJSONArray("content") ?: continue
             for (partIndex in 0 until content.length()) {
                 val part = content.optJSONObject(partIndex) ?: continue
                 (part.opt("text") as? String)
-                    ?.takeIf { it.isNotBlank() }
+                    ?.takeIf { it.isNotEmpty() }
                     ?.let { parts += it }
             }
         }
-        return parts.joinToString("").takeIf { it.isNotBlank() }
+        return parts.joinToString("").takeIf { it.isNotEmpty() }
     }
 
     private val client = OkHttpClient.Builder()
@@ -373,8 +379,8 @@ class OpenAIClient {
 
         val isGemini = providerKind == ProviderKind.GEMINI ||
                 endpoint.contains("googleapis.com", ignoreCase = true) ||
-                effectiveBaseUrl.contains("googleapis.com", ignoreCase = true) ||
-                modelName.contains("gemini", ignoreCase = true)
+                effectiveBaseUrl.contains("googleapis.com", ignoreCase = true)
+        val isDeepSeek = providerKind == ProviderKind.DEEPSEEK || officialDeepSeekHost
 
         val effectiveModel = modelName.removePrefix("models/").trim().ifBlank {
             if (isGemini) "gemini-2.5-flash" else "openai/gpt-oss-120b"
@@ -387,6 +393,8 @@ class OpenAIClient {
         var allowStreamUsage = streamUsageSupported(endpoint)
         var allowTemperature = true
         var allowMaxTokens = maxTokens > 0
+        var useMaxCompletionTokens = supportsReasoningEffort(effectiveModel)
+        var maxTokensFlipped = false
         var allowThinking = providerKind == ProviderKind.DEEPSEEK && officialDeepSeekHost
         var allowReasoning = true
         var allowReasoningEffort = true
@@ -404,7 +412,13 @@ class OpenAIClient {
         var signatureFallback = false
         var attempt = 0
         while (attempt <= MAX_RETRIES) {
-            val sanitizedMessages = sanitizeMessages(messages, isGemini, forceSkipValidator)
+            val sanitizedMessages = sanitizeMessages(
+                messages = messages,
+                isGemini = isGemini,
+                forceSkipValidator = forceSkipValidator,
+                isDeepSeek = isDeepSeek,
+                allowTools = allowTools
+            )
             // Старые реплики отбрасываем до отправки: иначе длинная сессия
             // упирается в лимит модели и падает с 400 без пути восстановления.
             val contextMessages = trimMessagesToBudget(sanitizedMessages, contextBudgetChars)
@@ -424,8 +438,13 @@ class OpenAIClient {
                 }
                 if (allowTemperature) put("temperature", temperature)
                 if (allowMaxTokens && maxTokens > 0) {
-                    put("max_tokens", maxTokens)
-                    put("max_completion_tokens", maxTokens)
+                    // Отправляем строго одно поле лимита вывода: одновременная отправка
+                    // max_tokens + max_completion_tokens вызывает HTTP 400 у OpenAI o-серии и gpt-5+.
+                    if (useMaxCompletionTokens) {
+                        put("max_completion_tokens", maxTokens)
+                    } else {
+                        put("max_tokens", maxTokens)
+                    }
                 }
                 if (streaming) {
                     put("stream", true)
@@ -478,24 +497,36 @@ class OpenAIClient {
 
             val requestBody = buildBody()
 
-            val requestBuilder = Request.Builder()
-                .url(endpoint)
-                .addHeader("Authorization", "Bearer ${apiKey.trim()}")
-                .addHeader("Content-Type", "application/json")
-                .addHeader("HTTP-Referer", "https://github.com/ArddMobX/Runner")
-                .addHeader("X-Title", "Runner Android Agent")
+            val cleanApiKey = com.runner.app.util.UrlSanitizer.sanitizeHeaderValue(apiKey)
+            val request = try {
+                val requestBuilder = Request.Builder()
+                    .url(endpoint)
+                    .addHeader("Authorization", "Bearer $cleanApiKey")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("HTTP-Referer", "https://github.com/ArddMobX/Runner")
+                    .addHeader("X-Title", "Runner Android Agent")
 
-            if (isGemini) {
-                requestBuilder.addHeader("x-goog-api-key", apiKey.trim())
+                if (isGemini) {
+                    requestBuilder.addHeader("x-goog-api-key", cleanApiKey)
+                }
+
+                parseCustomHeaders(customHeaders).forEach { (name, value) ->
+                    requestBuilder.header(
+                        com.runner.app.util.UrlSanitizer.sanitizeHeaderValue(name),
+                        com.runner.app.util.UrlSanitizer.sanitizeHeaderValue(value)
+                    )
+                }
+
+                requestBuilder
+                    .post(requestBody.toString().toRequestBody(jsonMediaType))
+                    .build()
+            } catch (e: IllegalArgumentException) {
+                return@withContext AIResponseResult.Error(
+                    "Некорректный URL или недопустимые символы в API-ключе/заголовках: " +
+                            (e.localizedMessage ?: "проверьте настройки провайдера"),
+                    retryable = false
+                )
             }
-
-            parseCustomHeaders(customHeaders).forEach { (name, value) ->
-                requestBuilder.header(name, value)
-            }
-
-            val request = requestBuilder
-                .post(requestBody.toString().toRequestBody(jsonMediaType))
-                .build()
 
             val call = clientWithTimeout(connectTimeoutSeconds, responseTimeoutSeconds).newCall(request)
             activeCall = call
@@ -516,23 +547,49 @@ class OpenAIClient {
                 if (result is AIResponseResult.Error && result.optionalField != null &&
                     optionalStripped < MAX_OPTIONAL_STRIPS
                 ) {
-                    // Провайдер не знает такое поле. Убираем его и повторяем сразу:
-                    // это не ошибка пользователя и не повод расходовать попытку ретрая.
-                    when (result.optionalField) {
-                        "stream_options" -> {
+                    // Провайдер не знает такое поле. Убираем его только если оно реально
+                    // отправлялось в текущем запросе — иначе ложное совпадение вызвало бы цикл повторов.
+                    val stripped = when (result.optionalField) {
+                        "stream_options" -> if (streaming && allowStreamUsage) {
                             allowStreamUsage = false
                             noteStreamUsageRejected(endpoint)
-                        }
-                        "temperature" -> allowTemperature = false
-                        "max_tokens", "max_completion_tokens" -> allowMaxTokens = false
-                        "thinking" -> allowThinking = false
-                        "reasoning" -> allowReasoning = false
-                        "reasoning_effort" -> allowReasoningEffort = false
-                        "tools", "tool_choice" -> allowTools = false
-                        else -> Unit
+                            true
+                        } else false
+                        "temperature" -> if (allowTemperature) {
+                            allowTemperature = false
+                            true
+                        } else false
+                        "max_tokens", "max_completion_tokens" -> if (allowMaxTokens && maxTokens > 0) {
+                            if (!maxTokensFlipped) {
+                                useMaxCompletionTokens = !useMaxCompletionTokens
+                                maxTokensFlipped = true
+                            } else {
+                                allowMaxTokens = false
+                            }
+                            true
+                        } else false
+                        "thinking" -> if (allowThinking) {
+                            allowThinking = false
+                            true
+                        } else false
+                        "reasoning" -> if (allowReasoning && isOpenRouterHost && (forceThinking || liveMode) && supportsOpenRouterReasoning(effectiveModel)) {
+                            allowReasoning = false
+                            true
+                        } else false
+                        "reasoning_effort" -> if (allowReasoningEffort && !isOpenRouterHost && (forceThinking || liveMode) && supportsReasoningEffort(effectiveModel)) {
+                            allowReasoningEffort = false
+                            true
+                        } else false
+                        "tools", "tool_choice" -> if (allowTools) {
+                            allowTools = false
+                            true
+                        } else false
+                        else -> false
                     }
-                    optionalStripped++
-                    continue
+                    if (stripped) {
+                        optionalStripped++
+                        continue
+                    }
                 }
 
                 if (result is AIResponseResult.Error && result.retryable && attempt < MAX_RETRIES) {
@@ -576,6 +633,9 @@ class OpenAIClient {
                 return@withContext AIResponseResult.Error(
                     "Ответ сервера не распознан (битый JSON). Повторите запрос."
                 )
+            } catch (e: CancellationException) {
+                call.cancel()
+                throw e
             } catch (e: Exception) {
                 return@withContext AIResponseResult.Error(
                     "Ошибка обработки ответа: ${e.localizedMessage}"
@@ -599,18 +659,24 @@ class OpenAIClient {
         metrics: GenerationMetrics?
     ): AIResponseResult {
         val watchdog = StreamWatchdog()
+        val emitted = AtomicBoolean(false)
         watchdog.start(call)
         CrashReportManager.log("API", "Стрим начат")
         try {
-            val result = executeStreamingInner(call, listener, signatureFallback, metrics, watchdog)
+            val result = executeStreamingInner(call, listener, signatureFallback, metrics, watchdog, emitted)
             if (watchdog.stalled) {
                 CrashReportManager.log(
                     "API",
                     "Поток завис: ${STREAM_STALL_TIMEOUT_MS / 1000} с без полезных данных"
                 )
+                val canRetry = !emitted.get()
                 return AIResponseResult.Error(
-                    "Модель молчит уже ${STREAM_STALL_TIMEOUT_MS / 1000} секунд. Повторяю запрос.",
-                    retryable = true
+                    if (canRetry) {
+                        "Модель молчит уже ${STREAM_STALL_TIMEOUT_MS / 1000} секунд. Повторяю запрос."
+                    } else {
+                        "Поток оборвался после части ответа (${STREAM_STALL_TIMEOUT_MS / 1000} с тишины)."
+                    },
+                    retryable = canRetry
                 )
             }
             CrashReportManager.log("API", "Стрим завершён: ${result::class.simpleName}")
@@ -621,9 +687,14 @@ class OpenAIClient {
                     "API",
                     "Поток завис: ${STREAM_STALL_TIMEOUT_MS / 1000} с без полезных данных"
                 )
+                val canRetry = !emitted.get()
                 return AIResponseResult.Error(
-                    "Модель молчит уже ${STREAM_STALL_TIMEOUT_MS / 1000} секунд. Повторяю запрос.",
-                    retryable = true
+                    if (canRetry) {
+                        "Модель молчит уже ${STREAM_STALL_TIMEOUT_MS / 1000} секунд. Повторяю запрос."
+                    } else {
+                        "Поток оборвался после части ответа (${STREAM_STALL_TIMEOUT_MS / 1000} с тишины)."
+                    },
+                    retryable = canRetry
                 )
             }
             throw e
@@ -638,17 +709,18 @@ class OpenAIClient {
         listener: StreamListener?,
         signatureFallback: Boolean,
         metrics: GenerationMetrics?,
-        watchdog: StreamWatchdog
+        watchdog: StreamWatchdog,
+        emitted: AtomicBoolean
     ): AIResponseResult {
         val content = StringBuilder()
+        val reasoning = StringBuilder()
         val toolCallSlots = sortedMapOf<Int, ToolCallAccumulator>()
-        var emitted = false
 
         call.execute().use { response ->
             captureRateLimits(response)
             if (!response.isSuccessful) {
                 val errorBody = response.body?.string().orEmpty()
-                return withEmitted(httpError(response.code, errorBody, call), emitted)
+                return withEmitted(httpError(response.code, errorBody, call), emitted.get())
             }
 
             val responseBody = response.body
@@ -711,6 +783,7 @@ class OpenAIClient {
                 // или reasoning_details, у DeepSeek — reasoning_content.
                 val reasoningPiece = extractReasoningText(delta)
                 if (reasoningPiece != null) {
+                    reasoning.append(reasoningPiece)
                     metrics?.noteReasoning(reasoningPiece, now)
                     listener?.onReasoningDelta(reasoningPiece)
                     watchdog.touch()
@@ -719,7 +792,7 @@ class OpenAIClient {
                 (delta.opt("content") as? String)?.takeIf { it.isNotEmpty() }?.let { piece ->
                     metrics?.noteContent(now)
                     content.append(piece)
-                    emitted = true
+                    emitted.set(true)
                     listener?.onTextDelta(piece)
                     watchdog.touch()
                 }
@@ -742,13 +815,25 @@ class OpenAIClient {
                         val itemIndex = if (hasIndex) item.optInt("index", -1) else -1
                         val itemId = (item.opt("id") as? String)?.takeIf { it.isNotBlank() }
 
+                        val function = item.optJSONObject("function")
+                        val incomingName = (function?.opt("name") as? String)?.takeIf { it.isNotEmpty() }
+
                         val accumulator = when {
                             itemIndex >= 0 -> toolCallSlots.getOrPut(itemIndex) { ToolCallAccumulator() }
                             itemId != null -> {
                                 toolCallSlots.values.firstOrNull { it.id == itemId }
                                     ?: toolCallSlots.getOrPut(toolCallSlots.size) { ToolCallAccumulator() }
                             }
-                            toolCallSlots.isNotEmpty() -> toolCallSlots.values.last()
+                            toolCallSlots.isNotEmpty() -> {
+                                val last = toolCallSlots.values.last()
+                                // Параллельные вызовы без index/id: если в последнем слоте уже есть имя и
+                                // накопленные аргументы, новый function.name начинает следующий слот.
+                                if (incomingName != null && last.name.isNotBlank() && last.arguments.isNotEmpty()) {
+                                    toolCallSlots.getOrPut(toolCallSlots.size) { ToolCallAccumulator() }
+                                } else {
+                                    last
+                                }
+                            }
                             else -> toolCallSlots.getOrPut(0) { ToolCallAccumulator() }
                         }
 
@@ -756,16 +841,18 @@ class OpenAIClient {
                             accumulator.id = itemId
                         }
 
-                        val function = item.optJSONObject("function")
                         if (function != null) {
-                            (function.opt("name") as? String)?.takeIf { it.isNotBlank() }?.let { name ->
+                            if (incomingName != null) {
                                 if (accumulator.name.isBlank()) {
-                                    accumulator.name = name
-                                    listener?.onToolCallStarted(name)
+                                    accumulator.name = incomingName
+                                    listener?.onToolCallStarted(incomingName)
+                                } else if (incomingName != accumulator.name) {
+                                    // Часть провайдеров стримит имя функции по частям, часть повторяет целиком.
+                                    accumulator.name += incomingName
                                 }
                             }
-                            functionArgsToString(function).takeIf { it != "{}" }?.let {
-                                accumulator.arguments.append(it)
+                            functionArgsDeltaToString(function)?.let { piece ->
+                                accumulator.arguments.append(piece)
                             }
                         }
 
@@ -807,13 +894,13 @@ class OpenAIClient {
                         retryable = false
                     )
                 } else {
-                    AIResponseResult.Error("Модель вернула пустой ответ.", retryable = !emitted)
+                    AIResponseResult.Error("Модель вернула пустой ответ.", retryable = !emitted.get())
                 }
             } else {
                 AIResponseResult.TextResult(text)
             }
         }
-        return buildToolCallResult(content.toString(), toolCallSlots, signatureFallback)
+        return buildToolCallResult(content.toString(), toolCallSlots, signatureFallback, reasoning.toString())
     }
 
     private fun executeBlocking(
@@ -848,7 +935,7 @@ class OpenAIClient {
 
             // Размышления thinking-модели приходят в самом сообщении
             val reasoning = extractReasoningText(message)
-            if (reasoning != null && metrics != null) {
+            if (!reasoning.isNullOrBlank() && metrics != null) {
                 val now = System.currentTimeMillis()
                 metrics.noteReasoning(reasoning, now)
             }
@@ -923,6 +1010,18 @@ class OpenAIClient {
     }
 
     /**
+     * Извлекает кусок аргументов из SSE-дельты без потери пробельных токенов (`" "`, `"\n"`, `"\t"`)
+     * и литеральных фрагментов `"{}"`.
+     */
+    private fun functionArgsDeltaToString(function: JSONObject): String? {
+        return when (val args = function.opt("arguments")) {
+            is String -> args.takeIf { it.isNotEmpty() }
+            is JSONObject, is JSONArray -> args.toString()
+            else -> null
+        }
+    }
+
+    /**
      * Аргументы вызова в строку: Gemini иногда отдаёт arguments объектом,
      * а не строкой — приводим к JSON-строке вместо потери.
      */
@@ -937,7 +1036,8 @@ class OpenAIClient {
     private fun buildToolCallResult(
         text: String,
         slots: Map<Int, ToolCallAccumulator>,
-        signatureFallback: Boolean
+        signatureFallback: Boolean,
+        reasoningText: String = ""
     ): AIResponseResult {
         val calls = mutableListOf<ToolCall>()
         val jsonCalls = JSONArray()
@@ -999,6 +1099,12 @@ class OpenAIClient {
             put("role", "assistant")
             put("content", text)
             put("tool_calls", jsonCalls)
+            // DeepSeek в thinking-режиме строго требует возвращать reasoning_content
+            // у assistant-сообщений с tool_calls; для других провайдеров sanitizeMessages
+            // убирает это поле перед отправкой.
+            if (reasoningText.isNotBlank()) {
+                put("reasoning_content", reasoningText)
+            }
             if (firstSig != null) {
                 put(
                     "extra_content",
@@ -1016,14 +1122,60 @@ class OpenAIClient {
     private fun sanitizeMessages(
         messages: JSONArray,
         isGemini: Boolean,
-        forceSkipValidator: Boolean
+        forceSkipValidator: Boolean,
+        isDeepSeek: Boolean = false,
+        allowTools: Boolean = true
     ): JSONArray {
         val output = JSONArray()
         for (i in 0 until messages.length()) {
             val msg = messages.optJSONObject(i) ?: continue
             val copy = JSONObject(msg.toString())
+            val role = copy.optString("role")
 
-            if (isGemini && copy.optString("role") == "assistant") {
+            if (!isDeepSeek) {
+                copy.remove("reasoning_content")
+            }
+
+            if (!allowTools) {
+                // Если провайдер не принимает tools (или запрос планировочный),
+                // переводим tool_calls и role="tool" в обычный текст, чтобы не ловить 400.
+                if (role == "tool") {
+                    val toolName = copy.optString("name").ifBlank { "tool" }
+                    val toolBody = copy.optString("content").take(1_200)
+                    if (toolBody.isNotBlank()) {
+                        output.put(
+                            JSONObject().apply {
+                                put("role", "user")
+                                put("content", "[Результат инструмента $toolName]: $toolBody")
+                            }
+                        )
+                    }
+                    continue
+                }
+                if (role == "assistant" && copy.has("tool_calls")) {
+                    val toolCalls = copy.optJSONArray("tool_calls")
+                    copy.remove("tool_calls")
+                    copy.remove("extra_content")
+                    val existing = copy.optString("content").trim()
+                    if (existing.isBlank()) {
+                        val names = buildList {
+                            if (toolCalls != null) {
+                                for (k in 0 until toolCalls.length()) {
+                                    val name = toolCalls.optJSONObject(k)
+                                        ?.optJSONObject("function")
+                                        ?.optString("name")
+                                        .orEmpty()
+                                    if (name.isNotBlank()) add(name)
+                                }
+                            }
+                        }
+                        if (names.isEmpty()) continue
+                        copy.put("content", "[Вызваны инструменты: ${names.joinToString(", ")}]")
+                    }
+                }
+            }
+
+            if (isGemini && allowTools && role == "assistant") {
                 val toolCalls = copy.optJSONArray("tool_calls")
                 if (toolCalls != null && toolCalls.length() > 0) {
                     var defaultSig: String? = null
@@ -1038,17 +1190,17 @@ class OpenAIClient {
                                 ?: tc.optString("thought_signature").takeIf { it.isNotBlank() }
                                 ?: copy.optJSONObject("extra_content")?.optJSONObject("google")?.optString("thought_signature")?.takeIf { it.isNotBlank() }
                                 ?: copy.optJSONObject("extra_content")?.optString("thought_signature")?.takeIf { it.isNotBlank() }
-                                ?: GEMINI_THOUGHT_SIGNATURE_BYPASS
                         }
 
-                        if (defaultSig == null) defaultSig = sig
-
-                        val extra = tc.optJSONObject("extra_content") ?: JSONObject()
-                        val google = extra.optJSONObject("google") ?: JSONObject()
-                        google.put("thought_signature", sig)
-                        extra.put("google", google)
-                        tc.put("extra_content", extra)
-                        tc.put("thought_signature", sig)
+                        if (!sig.isNullOrBlank()) {
+                            if (defaultSig == null) defaultSig = sig
+                            val extra = tc.optJSONObject("extra_content") ?: JSONObject()
+                            val google = extra.optJSONObject("google") ?: JSONObject()
+                            google.put("thought_signature", sig)
+                            extra.put("google", google)
+                            tc.put("extra_content", extra)
+                            tc.put("thought_signature", sig)
+                        }
                     }
 
                     if (!copy.has("extra_content") && defaultSig != null) {
@@ -1156,6 +1308,11 @@ class OpenAIClient {
                 else "Лимит запросов исчерпан (429). Повторите запрос через несколько секунд.",
                 retryable = true
             )
+            code == 408 || code in 500..599 -> AIResponseResult.Error(
+                if (details != null) "Временная ошибка сервера ($code): $details"
+                else "Сервер временно недоступен ($code). Повторяю запрос…",
+                retryable = true
+            )
             isThoughtSignatureError -> AIResponseResult.Error("Ошибка API ($code): $details", retryable = true)
             details != null -> AIResponseResult.Error("Ошибка API ($code): $details")
             else -> AIResponseResult.Error("Ошибка сервера ($code): ответ не распознан, повторите запрос")
@@ -1195,18 +1352,22 @@ class OpenAIClient {
         if (lowered.contains("tools are not supported") ||
             lowered.contains("tool calling is not supported") ||
             lowered.contains("function calling is not supported") ||
-            (lowered.contains("tools") && lowered.contains("multimodal"))
+            ((lowered.contains("tool") || lowered.contains("function")) &&
+                    (lowered.contains("multimodal") || lowered.contains("image") || lowered.contains("vision")))
         ) {
             return "tools"
         }
 
-        if (lowered.contains("reasoning_effort") &&
+        fun mentionsParam(param: String): Boolean =
+            Regex("""(?<![a-z0-9_])${Regex.escape(param)}(?![a-z0-9_])""").containsMatchIn(lowered)
+
+        if (mentionsParam("reasoning_effort") &&
             (lowered.contains("not supported") || lowered.contains("unsupported") ||
                     lowered.contains("invalid") || lowered.contains("unknown"))
         ) {
             return "reasoning_effort"
         }
-        if (lowered.contains("reasoning") &&
+        if (mentionsParam("reasoning") && !mentionsParam("reasoning_content") &&
             (lowered.contains("not supported") || lowered.contains("unsupported") ||
                     lowered.contains("invalid") || lowered.contains("unknown"))
         ) {
@@ -1216,12 +1377,14 @@ class OpenAIClient {
         if (!lowered.contains("unknown name") &&
             !lowered.contains("unknown parameter") &&
             !lowered.contains("unrecognized") &&
-            !lowered.contains("unexpected")
+            !lowered.contains("unexpected") &&
+            !lowered.contains("unsupported") &&
+            !lowered.contains("not supported")
         ) {
             return null
         }
 
-        return OPTIONAL_PARAM_NAMES.firstOrNull { lowered.contains(it) }
+        return OPTIONAL_PARAM_NAMES.firstOrNull { mentionsParam(it) }
     }
 
     /** Экспоненциальная пауза 3-6-10 с: лимит успевает отпустить, ожидание терпимое. */
@@ -1274,35 +1437,43 @@ class OpenAIClient {
             .callTimeout(timeoutSec + 2, TimeUnit.SECONDS)
             .build()
 
-        val requestBuilder = try {
-            Request.Builder().url(testEndpoint)
+        val request = try {
+            val requestBuilder = Request.Builder()
+                .url(testEndpoint)
+                .get()
+                .addHeader("Accept", "application/json")
+                .addHeader("HTTP-Referer", "https://github.com/ArddMobX/Runner")
+                .addHeader("X-Title", "Runner Android Agent")
+
+            val cleanApiKey = com.runner.app.util.UrlSanitizer.sanitizeHeaderValue(apiKey)
+            if (cleanApiKey.isNotBlank()) {
+                requestBuilder.addHeader("Authorization", "Bearer $cleanApiKey")
+                if (cleanUrl.contains("googleapis.com", ignoreCase = true)) {
+                    requestBuilder.addHeader("x-goog-api-key", cleanApiKey)
+                }
+            }
+
+            parsedHeaders.forEach { (name, value) ->
+                requestBuilder.header(
+                    com.runner.app.util.UrlSanitizer.sanitizeHeaderValue(name),
+                    com.runner.app.util.UrlSanitizer.sanitizeHeaderValue(value)
+                )
+            }
+            requestBuilder.build()
         } catch (e: Exception) {
             return@withContext ConnectionTestResult(
                 isSuccess = false,
                 isReachable = false,
                 statusCode = null,
                 latencyMs = 0L,
-                message = "${providerPrefix}Некорректный адрес URL: ${e.localizedMessage ?: cleanUrl}",
+                message = "${providerPrefix}Некорректный адрес URL или символы в ключе/заголовках: ${e.localizedMessage ?: cleanUrl}",
                 targetEndpoint = testEndpoint
             )
         }
 
-        requestBuilder.get()
-            .addHeader("Accept", "application/json")
-            .addHeader("HTTP-Referer", "https://github.com/ArddMobX/Runner")
-            .addHeader("X-Title", "Runner Android Agent")
-
-        if (apiKey.isNotBlank()) {
-            requestBuilder.addHeader("Authorization", "Bearer ${apiKey.trim()}")
-        }
-
-        parsedHeaders.forEach { (name, value) ->
-            requestBuilder.header(name, value)
-        }
-
         val start = System.currentTimeMillis()
         try {
-            testClient.newCall(requestBuilder.build()).execute().use { response ->
+            testClient.newCall(request).execute().use { response ->
                 val latencyMs = System.currentTimeMillis() - start
                 val code = response.code
 
@@ -1360,7 +1531,7 @@ class OpenAIClient {
                         targetEndpoint = testEndpoint
                     )
                     else -> ConnectionTestResult(
-                        isSuccess = code < 500,
+                        isSuccess = false,
                         isReachable = true,
                         statusCode = code,
                         latencyMs = latencyMs,
@@ -1485,18 +1656,36 @@ class OpenAIClient {
      * 3. assistant с tool_calls и его ответы tool — неделимая группа: нельзя
      *    оставить tool-ответ без запроса или запрос без ответов.
      */
-    private fun trimMessagesToBudget(messages: JSONArray, budgetChars: Int): JSONArray {
-        if (budgetChars <= 0 || messages.length() <= 1) return messages
-
-        fun sizeOf(picked: List<JSONObject>): Int {
-            val array = JSONArray()
-            picked.forEach { array.put(it) }
-            return array.toString().toByteArray(Charsets.UTF_8).size
+    internal fun estimateMessageBudgetSize(message: JSONObject): Int {
+        val content = message.opt("content")
+        if (content !is JSONArray) {
+            return message.toString().toByteArray(Charsets.UTF_8).size + 1
         }
+        var size = 32
+        for (j in 0 until content.length()) {
+            val part = content.optJSONObject(j)
+            val url = part?.optJSONObject("image_url")?.optString("url").orEmpty()
+            size += if (part?.optString("type") == "image_url" && url.startsWith("data:")) {
+                IMAGE_BUDGET_EQUIVALENT_CHARS
+            } else {
+                (content.opt(j)?.toString() ?: "").toByteArray(Charsets.UTF_8).size + 2
+            }
+        }
+        return size
+    }
+
+    internal fun trimMessagesToBudget(messages: JSONArray, budgetChars: Int): JSONArray {
+        if (budgetChars <= 0 || messages.length() <= 1) return messages
 
         val all = (0 until messages.length()).mapNotNull { messages.optJSONObject(it) }
         if (all.size != messages.length()) return messages
-        if (sizeOf(all) <= budgetChars) return messages
+
+        // Считаем размер каждого сообщения один раз (O(N) вместо O(N^2) сериализаций).
+        val itemSizes = IntArray(all.size) { idx ->
+            estimateMessageBudgetSize(all[idx])
+        }
+        var totalSize = 2 + itemSizes.sum()
+        if (totalSize <= budgetChars) return messages
 
         // Последнее сообщение пользователя: всё от него и до конца — неприкосновенно.
         var tailStart = -1
@@ -1505,6 +1694,11 @@ class OpenAIClient {
                 tailStart = i
                 break
             }
+        }
+
+        // Не разрываем подряд идущие user-сообщения (например, исходный запрос с фото + planNote).
+        while (tailStart > 1 && all[tailStart - 1].optString("role") == "user") {
+            tailStart--
         }
 
         // Границы групп tool_calls: ведущий assistant и следующие за ним tool-ответы.
@@ -1530,9 +1724,18 @@ class OpenAIClient {
 
         val keep = BooleanArray(all.size) { true }
         var anyDropped = false
+
+        fun dropIndex(idx: Int) {
+            if (keep[idx]) {
+                keep[idx] = false
+                totalSize -= itemSizes[idx]
+                anyDropped = true
+            }
+        }
+
+        // 1. Сначала вытесняем старую историю ДО последнего сообщения пользователя.
         i = 0
-        while (i < all.size) {
-            if (sizeOf((0 until all.size).filter { keep[it] }.map { all[it] }) <= budgetChars) break
+        while (i < all.size && totalSize > budgetChars) {
             val protected = i == 0 || (tailStart >= 0 && i >= tailStart)
             if (protected) {
                 i++
@@ -1542,25 +1745,55 @@ class OpenAIClient {
             if (inGroup[i]) {
                 val group = groups.firstOrNull { it.start == i }
                 if (group != null) {
-                    // Группа целиком уходит или остаётся: половина сломает протокол.
                     val canDrop = (group.start..group.endInclusive).none { it == 0 || (tailStart >= 0 && it >= tailStart) }
                     if (canDrop) {
-                        for (k in group.start..group.endInclusive) keep[k] = false
-                        anyDropped = true
+                        for (k in group.start..group.endInclusive) dropIndex(k)
                     }
                     i = group.endInclusive + 1
                     continue
                 }
-                // tool-ответ без своего assistant — битая история, убираем.
-                keep[i] = false
-                anyDropped = true
+                dropIndex(i)
                 i++
                 continue
             }
 
-            keep[i] = false
-            anyDropped = true
+            dropIndex(i)
             i++
+        }
+
+        // 2. Если один длинный ход (например, 20+ шагов Live-агента) сам превышает бюджет,
+        // вытесняем старейшие завершённые tool-группы внутри хвоста, оставляя последний шаг.
+        if (totalSize > budgetChars && tailStart >= 0) {
+            val tailGroups = groups.filter { it.start > tailStart }
+            for (gIdx in 0 until (tailGroups.size - 1).coerceAtLeast(0)) {
+                if (totalSize <= budgetChars) break
+                val group = tailGroups[gIdx]
+                for (k in group.start..group.endInclusive) dropIndex(k)
+            }
+        }
+
+        // 3. Не оставляем после system-сообщения ведущий assistant/tool без user:
+        // Gemini, Anthropic и DeepSeek отклоняют последовательность [system, assistant, ...].
+        val firstNonSystem = if (all.first().optString("role") == "system") 1 else 0
+        var scan = firstNonSystem
+        while (scan < all.size) {
+            if (!keep[scan]) {
+                scan++
+                continue
+            }
+            val role = all[scan].optString("role")
+            if (role == "user" || role == "system") break
+            if (tailStart >= 0 && scan >= tailStart) break
+            if (inGroup[scan]) {
+                val group = groups.firstOrNull { it.start == scan }
+                if (group != null) {
+                    for (k in group.start..group.endInclusive) dropIndex(k)
+                    scan = group.endInclusive + 1
+                    continue
+                }
+            }
+            dropIndex(scan)
+            scan++
         }
 
         if (!anyDropped) return messages
@@ -1583,7 +1816,7 @@ class OpenAIClient {
         const val GEMINI_THOUGHT_SIGNATURE_BYPASS = "skip_thought_signature_validator"
 
         /** Сколько необязательных полей разрешено убрать в одном запросе. */
-        const val MAX_OPTIONAL_STRIPS = 3
+        const val MAX_OPTIONAL_STRIPS = 4
 
         /** Сколько раз пробуем stream_options у незнакомого провайдера. */
         const val STREAM_USAGE_PROBE_ATTEMPTS = 2
@@ -1593,15 +1826,15 @@ class OpenAIClient {
          * удалять из запроса произвольное поле, названное сервером, нельзя.
          */
         val OPTIONAL_PARAM_NAMES = listOf(
+            "max_completion_tokens",
+            "reasoning_effort",
             "stream_options",
+            "tool_choice",
             "temperature",
             "max_tokens",
-            "max_completion_tokens",
-            "thinking",
             "reasoning",
-            "reasoning_effort",
-            "tools",
-            "tool_choice"
+            "thinking",
+            "tools"
         )
 
         /** Хосты, про которые точно известно, что stream_options они принимают. */
@@ -1616,6 +1849,9 @@ class OpenAIClient {
          * с 400 «context length exceeded».
          */
         const val DEFAULT_CONTEXT_BUDGET_CHARS = 600_000
+
+        /** Эквивалент одной картинки в бюджете символов (~1 000 vision-токенов вместо 250 КБ base64). */
+        const val IMAGE_BUDGET_EQUIVALENT_CHARS = 4_000
 
         /** Шаг ожидания между ретраями: чаще — и Стоп реагирует быстрее. */
         const val RETRY_TICK_MS = 120L

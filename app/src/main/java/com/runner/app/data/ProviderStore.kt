@@ -1,6 +1,7 @@
 package com.runner.app.data
 
 import android.content.Context
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -77,16 +78,35 @@ class ProviderStore(context: Context) {
 
     fun loadProviders(): List<Provider> {
         val blob = prefs.getString(KEY_BLOB, null)
-        if (blob != null) {
-            val json = SecureStore.decrypt(blob) ?: prefs.getString(KEY_BLOB_FALLBACK, null)
-            if (json != null) {
-                val parsed = parse(json)
-                if (!parsed.isNullOrEmpty()) {
-                    val migrated = migrateStalePresets(parsed)
-                    if (migrated != parsed) saveProviders(migrated)
-                    return migrated
+        val fallback = prefs.getString(KEY_BLOB_FALLBACK, null)
+        val decrypted = blob?.let { SecureStore.decrypt(it) }
+        val json = decrypted ?: fallback
+        if (json != null) {
+            val parsed = parse(json)
+            if (!parsed.isNullOrEmpty()) {
+                val migrated = migrateStalePresets(parsed)
+                if (migrated != parsed) {
+                    saveProviders(migrated)
+                } else if (blob == null && fallback != null) {
+                    // Если ранее Keystore сбоил и данные легли в fallback,
+                    // при восстановлении Keystore аккуратно перешифровываем их обратно.
+                    val encrypted = SecureStore.encrypt(json)
+                    if (encrypted != null) {
+                        prefs.edit()
+                            .putString(KEY_BLOB, encrypted)
+                            .remove(KEY_BLOB_FALLBACK)
+                            .apply()
+                    }
                 }
+                return migrated
             }
+        }
+
+        if (blob != null) {
+            // Зашифрованный blob существует, но Keystore временно не смог его расшифровать.
+            // НЕ перезаписываем KEY_BLOB дефолтами — иначе ключи пользователя будут утрачены.
+            Log.w(TAG, "Не удалось расшифровать providers_blob; возвращаем стартовый набор без затирания")
+            return defaultProviders()
         }
 
         val migrated = migrateLegacy()
@@ -282,6 +302,7 @@ class ProviderStore(context: Context) {
     }
 
     companion object {
+        private const val TAG = "ProviderStore"
         private const val PREFS_NAME = "runner_secure"
         private const val LEGACY_PREFS_NAME = "runner_prefs"
         private const val KEY_BLOB = "providers_blob"
