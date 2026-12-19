@@ -1,8 +1,6 @@
 package com.runner.app.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -51,7 +49,7 @@ import com.runner.app.ui.theme.TypeScale
 fun effortTintColor(effort: ReasoningEffort): Color = when {
     effort.isAccent -> MaterialTheme.colorScheme.primary
     effort == ReasoningEffort.HIGH -> MaterialTheme.colorScheme.onSurface
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
+    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
 }
 
 /**
@@ -123,7 +121,7 @@ fun ReasoningEffortMenu(
                             EffortLevelBars(
                                 activeBars = effort.bars,
                                 activeColor = itemTint,
-                                inactiveColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.34f)
                             )
                         }
                     }
@@ -222,38 +220,27 @@ fun ReasoningEffortStrip(
                 }
                 Row(
                     modifier = Modifier
-                        .clip(RunnerShapes.small)
+                        .clip(RunnerShapes.pill)
                         .background(
                             if (selected) {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                             } else {
-                                MaterialTheme.colorScheme.surfaceContainer
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
                             }
-                        )
-                        .border(
-                            BorderStroke(
-                                1.dp,
-                                if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                }
-                            ),
-                            RunnerShapes.small
                         )
                         .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelect(effort)
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (effort != ReasoningEffort.NONE) {
                         EffortLevelBars(
                             activeBars = effort.bars,
                             activeColor = tint,
-                            inactiveColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.34f)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                     }

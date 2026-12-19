@@ -4,11 +4,12 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -17,7 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -25,9 +26,10 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -38,30 +40,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Surface
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
 import com.runner.app.data.db.SessionEntity
-import com.runner.app.ui.theme.RobotoMono
 import com.runner.app.ui.theme.RunnerShapes
-import com.runner.app.ui.theme.TypeScale
 import com.runner.app.ui.theme.SecondaryMint
+import com.runner.app.ui.theme.TypeScale
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import com.runner.app.ui.components.RunnerIcons
 
 /** Секции истории. Заголовки неброские — они разделяют, а не кричат. */
 private enum class SessionGroup(val title: String) {
@@ -146,8 +141,8 @@ fun AppDrawerContent(
         Text(
             text = "Runner",
             color = MaterialTheme.colorScheme.onSurface,
-            fontSize = TypeScale.title,
-            fontWeight = FontWeight.Medium,
+            fontSize = TypeScale.headline,
+            fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(start = 20.dp, top = 22.dp, bottom = 14.dp)
         )
 
@@ -156,10 +151,8 @@ fun AppDrawerContent(
         SlimSearchBar(
             query = query,
             onQueryChange = onQueryChange,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         )
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), thickness = 0.5.dp)
 
         if (sessions.isEmpty()) {
             Box(
@@ -179,15 +172,16 @@ fun AppDrawerContent(
                 if (pinnedSessions.isNotEmpty()) {
                     item(key = "header_pinned") {
                         Text(
-                            text = "Закреплённые",
-                            color = MaterialTheme.colorScheme.outline,
-                            fontSize = TypeScale.caption,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp)
+                            text = "ЗАКРЕПЛЁННЫЕ",
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.78f),
+                            fontSize = TypeScale.micro,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.7.sp,
+                            modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 6.dp)
                         )
                     }
 
-                    itemsIndexed(pinnedSessions, key = { _, it -> "pinned_${it.id}" }) { index, session ->
+                    itemsIndexed(pinnedSessions, key = { _, it -> "pinned_${it.id}" }) { _, session ->
                         SessionRow(
                             session = session,
                             isCurrent = session.id == currentSessionId,
@@ -200,23 +194,6 @@ fun AppDrawerContent(
                             onDelete = { sessionToDelete = session },
                             onTogglePin = { onTogglePinSession(session.id, !session.isPinned) }
                         )
-                        if (index < pinnedSessions.lastIndex) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 1.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                thickness = 0.5.dp
-                            )
-                        }
-                    }
-                }
-
-                if (pinnedSessions.isNotEmpty() && grouped.values.any { it.isNotEmpty() }) {
-                    item(key = "divider_pinned_groups") {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                            thickness = 0.5.dp
-                        )
                     }
                 }
 
@@ -227,11 +204,11 @@ fun AppDrawerContent(
                     item(key = "header_${group.name}") {
                         Text(
                             text = group.title.uppercase(),
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.78f),
                             fontSize = TypeScale.micro,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.8.sp,
-                            modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp)
+                            letterSpacing = 0.7.sp,
+                            modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp)
                         )
                     }
 
@@ -250,78 +227,70 @@ fun AppDrawerContent(
                         )
                     }
                 }
+
+                item(key = "drawer_bottom_spacer") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
             }
         }
 
         HorizontalDivider(
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
             thickness = 0.5.dp
         )
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Surface(
-                onClick = onOpenSupport,
-                shape = RunnerShapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RunnerShapes.pill)
+                    .clickable(onClick = onOpenSupport)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = RunnerIcons.Favorite,
-                        contentDescription = null,
-                        tint = SecondaryMint,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Поддержать проект",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = TypeScale.label,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                Icon(
+                    imageVector = RunnerIcons.Favorite,
+                    contentDescription = null,
+                    tint = SecondaryMint,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "Поддержать проект",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = TypeScale.label,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
-            Surface(
-                onClick = onOpenSettings,
-                shape = RunnerShapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RunnerShapes.pill)
+                    .clickable(onClick = onOpenSettings)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = RunnerIcons.Settings,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Настройки",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = TypeScale.label,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                Icon(
+                    imageVector = RunnerIcons.Settings,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "Настройки",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = TypeScale.label,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
@@ -334,13 +303,13 @@ fun AppDrawerContent(
                 if (appVersion.isNotBlank() && cleanFooter.isNotBlank()) append(" · ")
                 append(cleanFooter)
             },
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.72f),
             fontSize = TypeScale.caption,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .navigationBarsPadding()
-                .padding(start = 20.dp, end = 16.dp, top = 2.dp, bottom = 14.dp)
+                .padding(start = 22.dp, end = 16.dp, top = 2.dp, bottom = 14.dp)
         )
     }
 
@@ -385,26 +354,27 @@ fun AppDrawerContent(
 }
 
 /**
- * Главное целевое действие: мягкая тональная заливка акцентным цветом темы,
- * чтобы сразу считывалась primary-кнопкой и не спорила с рамкой поиска.
+ * Главное целевое действие: пилюля с мягкой тональной заливкой темы,
+ * без лишней рамки.
  */
 @Composable
 private fun NewChatButton(onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .clip(RunnerShapes.medium)
+            .padding(horizontal = 14.dp)
+            .height(44.dp)
+            .clip(RunnerShapes.pill)
             .background(MaterialTheme.colorScheme.primaryContainer)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = RunnerIcons.Add,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.size(16.dp)
+            modifier = Modifier.size(18.dp)
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(
@@ -416,7 +386,7 @@ private fun NewChatButton(onClick: () -> Unit) {
     }
 }
 
-/** Строка истории: скруглённый pill-фон у активного, действия — по долгому нажатию. */
+/** Плоская строка истории: активный чат выделяется тональной плашкой без рамок. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionRow(
@@ -437,59 +407,35 @@ private fun SessionRow(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 2.5.dp)
+            .padding(horizontal = 10.dp, vertical = 1.5.dp)
     ) {
         val itemBg = if (isCurrent) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f)
-        }
-        val itemBorder = if (isCurrent) {
-            BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-        } else {
-            BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f))
+            Color.Transparent
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RunnerShapes.medium)
+                .clip(RunnerShapes.large)
                 .background(itemBg)
-                .border(itemBorder, RunnerShapes.medium)
                 .combinedClickable(
                     onClick = onOpen,
                     onLongClick = { menuExpanded = true }
                 )
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier.size(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    session.isPinned -> Icon(
-                        imageVector = RunnerIcons.PushPin,
-                        contentDescription = "Закреплено",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    isLiveSession -> Icon(
-                        imageVector = RunnerIcons.TouchApp,
-                        contentDescription = "Live-сессия",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    else -> Icon(
-                        imageVector = RunnerIcons.ChatBubble,
-                        contentDescription = null,
-                        tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+            if (session.isPinned || isLiveSession) {
+                Icon(
+                    imageVector = if (session.isPinned) RunnerIcons.PushPin else RunnerIcons.TouchApp,
+                    contentDescription = if (session.isPinned) "Закреплено" else "Live-сессия",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(9.dp))
             }
-
-            Spacer(modifier = Modifier.width(10.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 val cleanTitle = remember(session.title) {
@@ -505,9 +451,13 @@ private fun SessionRow(
                 ) {
                     Text(
                         text = cleanTitle,
-                        color = if (isCurrent) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
-                        fontSize = TypeScale.label,
-                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
+                        },
+                        fontSize = TypeScale.body,
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -515,21 +465,18 @@ private fun SessionRow(
                     if (isLiveSession) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Surface(
-                            shape = RunnerShapes.tiny,
+                            shape = RunnerShapes.pill,
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                         ) {
                             Text(
                                 text = "Live",
                                 fontSize = TypeScale.micro,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                             )
                         }
                     }
-                }
-                val cleanModel = remember(session.lastModel) {
-                    session.lastModel?.removePrefix("models/")?.removePrefix("accounts/fireworks/models/")?.trim().orEmpty()
                 }
                 if (!snippet.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(2.dp))
@@ -540,16 +487,6 @@ private fun SessionRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                } else if (cleanModel.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = cleanModel,
-                        color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.outline,
-                        fontSize = TypeScale.micro,
-                        fontFamily = RobotoMono,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
 
@@ -557,23 +494,28 @@ private fun SessionRow(
 
             Text(
                 text = timeLabel,
-                color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+                color = if (isCurrent) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                } else {
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.72f)
+                },
                 fontSize = TypeScale.micro,
-                fontFamily = RobotoMono,
                 maxLines = 1
             )
 
-            Spacer(modifier = Modifier.width(4.dp))
-
             IconButton(
                 onClick = { menuExpanded = true },
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(30.dp)
             ) {
                 Icon(
                     imageVector = RunnerIcons.MoreVert,
                     contentDescription = "Действия с чатом",
-                    tint = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                    modifier = Modifier.size(14.dp)
+                    tint = if (isCurrent) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                    },
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
@@ -682,7 +624,7 @@ private fun RenameSessionDialog(
 }
 
 /**
- * Тонкая аккуратная плашка поиска чатов с мягким контуром и быстрой очисткой.
+ * Тонкая пилюльная строка поиска чатов без резкого контура, с быстрой очисткой.
  */
 @Composable
 private fun SlimSearchBar(
@@ -693,15 +635,14 @@ private fun SlimSearchBar(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(38.dp),
-        shape = RunnerShapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            .height(42.dp),
+        shape = RunnerShapes.pill,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(

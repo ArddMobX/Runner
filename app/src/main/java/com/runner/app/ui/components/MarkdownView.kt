@@ -295,12 +295,16 @@ private fun HeaderElement(
     }
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
-    val annotated = remember(element.content, primaryColor, secondaryColor, isStreaming) {
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+    val codeFg = MaterialTheme.colorScheme.onSurface
+    val annotated = remember(element.content, primaryColor, secondaryColor, codeBg, codeFg, isStreaming) {
         renderInlineMarkdown(
             element.content,
             primaryColor = primaryColor,
             secondaryColor = secondaryColor,
-            showCursor = isStreaming
+            showCursor = isStreaming,
+            codeBackgroundColor = codeBg,
+            codeTextColor = codeFg
         )
     }
     LinkAwareText(
@@ -371,8 +375,8 @@ private fun CodeBlockElement(
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        shape = RunnerShapes.medium,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
+        shape = RunnerShapes.large,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
@@ -406,10 +410,10 @@ private fun CodeBlockElement(
 
                 Row(
                     modifier = Modifier
-                        .clip(RunnerShapes.small)
+                        .clip(RunnerShapes.pill)
                         .background(
                             if (copied) StatusSuccess.copy(alpha = 0.15f)
-                            else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f)
+                            else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
                         )
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -418,7 +422,7 @@ private fun CodeBlockElement(
                             copied = true
                             Toast.makeText(context, "Код скопирован", Toast.LENGTH_SHORT).show()
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -514,8 +518,8 @@ private fun MathBlockElement(
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        shape = RunnerShapes.medium,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
+        shape = RunnerShapes.large,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
@@ -548,10 +552,10 @@ private fun MathBlockElement(
 
                 Row(
                     modifier = Modifier
-                        .clip(RunnerShapes.small)
+                        .clip(RunnerShapes.pill)
                         .background(
                             if (copied) StatusSuccess.copy(alpha = 0.15f)
-                            else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f)
+                            else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
                         )
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -560,7 +564,7 @@ private fun MathBlockElement(
                             copied = true
                             Toast.makeText(context, "Формула скопирована", Toast.LENGTH_SHORT).show()
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -917,12 +921,16 @@ private fun BlockquoteElement(
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
-    val annotated = remember(element.text, primaryColor, secondaryColor, isStreaming) {
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+    val codeFg = MaterialTheme.colorScheme.onSurface
+    val annotated = remember(element.text, primaryColor, secondaryColor, codeBg, codeFg, isStreaming) {
         renderInlineMarkdown(
             element.text,
             primaryColor = primaryColor,
             secondaryColor = secondaryColor,
-            showCursor = isStreaming
+            showCursor = isStreaming,
+            codeBackgroundColor = codeBg,
+            codeTextColor = codeFg
         )
     }
     Row(
@@ -930,8 +938,8 @@ private fun BlockquoteElement(
             .fillMaxWidth()
             .padding(vertical = 3.dp)
             .height(IntrinsicSize.Min)
-            .clip(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.30f))
+            .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.36f))
     ) {
         Box(
             modifier = Modifier
@@ -1021,15 +1029,19 @@ private fun MarkdownText(
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+    val codeFg = MaterialTheme.colorScheme.onSurface
     val segments = remember(text) { splitInline(text) }
 
     if (!shouldUseChips(text, segments)) {
-        val annotated = remember(text, primaryColor, secondaryColor, isStreaming) {
+        val annotated = remember(text, primaryColor, secondaryColor, codeBg, codeFg, isStreaming) {
             renderInlineMarkdown(
                 text = text,
                 primaryColor = primaryColor,
                 secondaryColor = secondaryColor,
-                showCursor = isStreaming
+                showCursor = isStreaming,
+                codeBackgroundColor = codeBg,
+                codeTextColor = codeFg
             )
         }
         LinkAwareText(
@@ -1076,14 +1088,9 @@ private fun InlineChip(text: String) {
     Box(
         modifier = Modifier
             .clip(shape)
-            // Нейтральная подложка вместо тонированной акцентом: при тёплом seed-цвете
-            // акцентная заливка давала коричневую плашку с бледным текстом, и пути
-            // читались плохо. Контраст здесь важнее цветности.
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .border(
-                BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                shape
-            )
+            // Нейтральная тональная подложка без лишней рамки: высокий контраст
+            // на любой палитре, включая тёплые темы.
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.82f))
             .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
         Text(
@@ -1130,11 +1137,7 @@ private fun LinkCardElement(element: MarkdownElement.LinkCard) {
             openLink(context, element.url)
         },
         shape = RunnerShapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            0.6.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-        ),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
@@ -1441,11 +1444,15 @@ private fun TableElement(
                                         TableAlignment.START -> Alignment.CenterStart
                                     }
                                 ) {
-                                    val headerAnnotated = remember(header, primaryColor, secondaryColor) {
+                                    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+                                    val codeFg = MaterialTheme.colorScheme.onSurface
+                                    val headerAnnotated = remember(header, primaryColor, secondaryColor, codeBg, codeFg) {
                                         renderInlineMarkdown(
                                             text = header,
                                             primaryColor = primaryColor,
-                                            secondaryColor = secondaryColor
+                                            secondaryColor = secondaryColor,
+                                            codeBackgroundColor = codeBg,
+                                            codeTextColor = codeFg
                                         )
                                     }
                                     Row(
@@ -1505,12 +1512,16 @@ private fun TableElement(
                                     val isLastCell = colIndex == element.headers.lastIndex
                                     val showStreamingCursor = isStreamingRow && isLastCell
 
-                                    val annotated = remember(cellText, primaryColor, secondaryColor, showStreamingCursor) {
+                                    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+                                    val codeFg = MaterialTheme.colorScheme.onSurface
+                                    val annotated = remember(cellText, primaryColor, secondaryColor, codeBg, codeFg, showStreamingCursor) {
                                         renderInlineMarkdown(
                                             text = cellText,
                                             primaryColor = primaryColor,
                                             secondaryColor = secondaryColor,
-                                            showCursor = showStreamingCursor
+                                            showCursor = showStreamingCursor,
+                                            codeBackgroundColor = codeBg,
+                                            codeTextColor = codeFg
                                         )
                                     }
 
@@ -2428,6 +2439,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     text: String,
     primaryColor: Color,
     secondaryColor: Color,
+    codeBackgroundColor: Color,
+    codeTextColor: Color,
     depth: Int
 ) {
     val len = text.length
@@ -2457,8 +2470,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 pushStyle(
                     SpanStyle(
                         fontFamily = RobotoMono,
-                        background = primaryColor.copy(alpha = 0.13f),
-                        color = primaryColor,
+                        background = codeBackgroundColor,
+                        color = codeTextColor,
                         fontSize = TypeScale.label
                     )
                 )
@@ -2511,7 +2524,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                         )
                     )
                     if (depth < MAX_INLINE_DEPTH) {
-                        appendInlineMarkdown(parsed.label, primaryColor, secondaryColor, depth + 1)
+                        appendInlineMarkdown(parsed.label, primaryColor, secondaryColor, codeBackgroundColor, codeTextColor, depth + 1)
                     } else {
                         append(parsed.label)
                     }
@@ -2520,7 +2533,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 } else {
                     // file://, javascript: и прочие схемы не должны становиться кликабельными.
                     if (depth < MAX_INLINE_DEPTH) {
-                        appendInlineMarkdown(parsed.label, primaryColor, secondaryColor, depth + 1)
+                        appendInlineMarkdown(parsed.label, primaryColor, secondaryColor, codeBackgroundColor, codeTextColor, depth + 1)
                     } else {
                         append(parsed.label)
                     }
@@ -2572,7 +2585,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 val closeIdx = findClosingDelimiter(text, i, delim, requireWordBoundary = ch == '_')
                 if (closeIdx >= 0) {
                     pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic))
-                    appendInlineMarkdown(text.substring(i + 3, closeIdx), primaryColor, secondaryColor, depth + 1)
+                    appendInlineMarkdown(text.substring(i + 3, closeIdx), primaryColor, secondaryColor, codeBackgroundColor, codeTextColor, depth + 1)
                     pop()
                     i = closeIdx + 3
                     continue
@@ -2585,7 +2598,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 val closeIdx = findClosingDelimiter(text, i, delim, requireWordBoundary = ch == '_')
                 if (closeIdx >= 0) {
                     pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                    appendInlineMarkdown(text.substring(i + 2, closeIdx), primaryColor, secondaryColor, depth + 1)
+                    appendInlineMarkdown(text.substring(i + 2, closeIdx), primaryColor, secondaryColor, codeBackgroundColor, codeTextColor, depth + 1)
                     pop()
                     i = closeIdx + 2
                     continue
@@ -2597,7 +2610,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 val closeIdx = findClosingDelimiter(text, i, "~~", requireWordBoundary = false)
                 if (closeIdx >= 0) {
                     pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                    appendInlineMarkdown(text.substring(i + 2, closeIdx), primaryColor, secondaryColor, depth + 1)
+                    appendInlineMarkdown(text.substring(i + 2, closeIdx), primaryColor, secondaryColor, codeBackgroundColor, codeTextColor, depth + 1)
                     pop()
                     i = closeIdx + 2
                     continue
@@ -2610,7 +2623,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 val closeIdx = findClosingDelimiter(text, i, delim, requireWordBoundary = ch == '_')
                 if (closeIdx >= 0) {
                     pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                    appendInlineMarkdown(text.substring(i + 1, closeIdx), primaryColor, secondaryColor, depth + 1)
+                    appendInlineMarkdown(text.substring(i + 1, closeIdx), primaryColor, secondaryColor, codeBackgroundColor, codeTextColor, depth + 1)
                     pop()
                     i = closeIdx + 1
                     continue
@@ -2668,14 +2681,28 @@ fun renderInlineMarkdown(
     text: String,
     primaryColor: Color = Color(0xFF90CAF9),
     secondaryColor: Color = Color(0xFF80CBC4),
-    showCursor: Boolean = false
+    showCursor: Boolean = false,
+    codeBackgroundColor: Color = Color.Unspecified,
+    codeTextColor: Color = Color.Unspecified
 ): AnnotatedString {
     val sanitized = sanitizeMarkdown(text)
+    val resolvedCodeBg = if (codeBackgroundColor == Color.Unspecified) {
+        primaryColor.copy(alpha = 0.13f)
+    } else {
+        codeBackgroundColor
+    }
+    val resolvedCodeFg = if (codeTextColor == Color.Unspecified) {
+        primaryColor
+    } else {
+        codeTextColor
+    }
     return buildAnnotatedString {
         appendInlineMarkdown(
             text = sanitized,
             primaryColor = primaryColor,
             secondaryColor = secondaryColor,
+            codeBackgroundColor = resolvedCodeBg,
+            codeTextColor = resolvedCodeFg,
             depth = 0
         )
         if (showCursor) {

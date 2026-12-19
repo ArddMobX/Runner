@@ -192,8 +192,8 @@ data class AppSettings(
     val hapticOnConfirm: Boolean = true,
     /** Вибрация при ошибке. */
     val hapticOnError: Boolean = true,
-    /** Мягкий терминальный ambient на заднем фоне главного экрана (парящие символы). */
-    val terminalAmbientEnabled: Boolean = true,
+    /** Мягкий терминальный ambient на заднем фоне главного экрана (парящие символы). По умолчанию выключен. */
+    val terminalAmbientEnabled: Boolean = false,
     /** Отображать плавающие подсказки-сценарии над строкой ввода. */
     val showPromptSuggestions: Boolean = true,
     /** Показывать контекстные подсказки под последним ответом. */
@@ -525,6 +525,19 @@ class SettingsStore(context: Context) {
             }.apply()
         }
 
+        // Одноразовая миграция старого дефолта terminalAmbientEnabled (true -> false):
+        // убирает фоновый визуальный шум (grep/git/sh) у существующих пользователей,
+        // но сохраняет выбор, если пользователь позже включит его вручную в настройках.
+        val rawAmbient = prefs.getBoolean(KEY_TERMINAL_AMBIENT, false)
+        val ambientMigrated = prefs.getBoolean(KEY_MIGRATED_TERMINAL_AMBIENT_V1, false)
+        val effectiveAmbient = resolveTerminalAmbientMigration(rawAmbient, ambientMigrated)
+        if (!ambientMigrated) {
+            prefs.edit().apply {
+                if (effectiveAmbient != rawAmbient) putBoolean(KEY_TERMINAL_AMBIENT, effectiveAmbient)
+                putBoolean(KEY_MIGRATED_TERMINAL_AMBIENT_V1, true)
+            }.apply()
+        }
+
         // Безопасная загрузка кастомных заголовков
         val encryptedHeaders = prefs.getString(KEY_CUSTOM_HEADERS_ENCRYPTED, null)
         val customHeaders = if (!encryptedHeaders.isNullOrBlank()) {
@@ -649,7 +662,7 @@ class SettingsStore(context: Context) {
             hapticOnComplete = prefs.getBoolean(KEY_HAPTIC_ON_COMPLETE, true),
             hapticOnConfirm = prefs.getBoolean(KEY_HAPTIC_ON_CONFIRM, true),
             hapticOnError = prefs.getBoolean(KEY_HAPTIC_ON_ERROR, true),
-            terminalAmbientEnabled = prefs.getBoolean(KEY_TERMINAL_AMBIENT, true),
+            terminalAmbientEnabled = effectiveAmbient,
             showPromptSuggestions = prefs.getBoolean(KEY_SHOW_PROMPT_SUGGESTIONS, true),
             showFollowUpSuggestions = prefs.getBoolean(KEY_SHOW_FOLLOW_UP_SUGGESTIONS, false),
             customPromptSuggestions = parseCustomSuggestions(prefs.getString(KEY_CUSTOM_SUGGESTIONS, null)),
@@ -732,6 +745,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_HAPTIC_ON_CONFIRM, settings.hapticOnConfirm)
             .putBoolean(KEY_HAPTIC_ON_ERROR, settings.hapticOnError)
             .putBoolean(KEY_TERMINAL_AMBIENT, settings.terminalAmbientEnabled)
+            .putBoolean(KEY_MIGRATED_TERMINAL_AMBIENT_V1, true)
             .putBoolean(KEY_SHOW_PROMPT_SUGGESTIONS, settings.showPromptSuggestions)
             .putBoolean(KEY_SHOW_FOLLOW_UP_SUGGESTIONS, settings.showFollowUpSuggestions)
             .putString(KEY_CUSTOM_SUGGESTIONS, JSONArray(settings.customPromptSuggestions).toString())
@@ -778,6 +792,13 @@ class SettingsStore(context: Context) {
          */
         fun resolveMaxStepsMigration(rawSteps: Int, alreadyMigrated: Boolean): Int =
             if (!alreadyMigrated && rawSteps == 5) AppSettings.DEFAULT_MAX_STEPS else rawSteps
+
+        /**
+         * Одноразовая миграция старого дефолта terminalAmbientEnabled (true -> false).
+         * После выставления флага ручное включение в настройках сохраняется.
+         */
+        fun resolveTerminalAmbientMigration(rawEnabled: Boolean, alreadyMigrated: Boolean): Boolean =
+            if (!alreadyMigrated) false else rawEnabled
 
         const val PREFS_NAME = "runner_settings"
         const val KEY_PROMPT = "system_prompt"
@@ -837,6 +858,7 @@ class SettingsStore(context: Context) {
         const val KEY_HAPTIC_ON_CONFIRM = "haptic_on_confirm"
         const val KEY_HAPTIC_ON_ERROR = "haptic_on_error"
         const val KEY_TERMINAL_AMBIENT = "terminal_ambient_enabled"
+        const val KEY_MIGRATED_TERMINAL_AMBIENT_V1 = "migrated_terminal_ambient_off_v1"
         const val KEY_SHOW_PROMPT_SUGGESTIONS = "show_prompt_suggestions"
         const val KEY_SHOW_FOLLOW_UP_SUGGESTIONS = "show_follow_up_suggestions"
         const val KEY_CUSTOM_SUGGESTIONS = "custom_prompt_suggestions_json"

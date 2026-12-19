@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.accessibleTouchSize
@@ -20,8 +21,8 @@ import com.runner.app.ui.theme.bounceClick
 
 /**
  * Кнопка переключения Live-режима (автопилот по экрану) в верхнем правом углу.
- * Активное состояние показывается цветом и границей, без бесконечной
- * пульсации: движение в интерфейсе должно быть осмысленным.
+ * В неактивном состоянии — спокойный тональный круг без обводки в тон ModelChip;
+ * в активном — деликатный акцент темы.
  */
 @Composable
 fun LiveModeTopButton(
@@ -31,9 +32,9 @@ fun LiveModeTopButton(
 ) {
     val borderColor by animateColorAsState(
         targetValue = if (isActive) {
-            MaterialTheme.colorScheme.primary
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
         } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            Color.Transparent
         },
         animationSpec = MotionTokens.effectsFast(),
         label = "live_border"
@@ -43,7 +44,7 @@ fun LiveModeTopButton(
         targetValue = if (isActive) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f)
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
         },
         animationSpec = MotionTokens.effectsFast(),
         label = "live_bg"
@@ -53,7 +54,7 @@ fun LiveModeTopButton(
         targetValue = if (isActive) {
             MaterialTheme.colorScheme.primary
         } else {
-            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f)
         },
         animationSpec = MotionTokens.effectsFast(),
         label = "live_icon"
@@ -64,7 +65,7 @@ fun LiveModeTopButton(
             .size(accessibleTouchSize(36.dp))
             .clip(CircleShape)
             .background(backgroundColor)
-            .border(if (isActive) 1.2.dp else 0.8.dp, borderColor, CircleShape)
+            .border(if (isActive) 1.dp else 0.dp, borderColor, CircleShape)
             .bounceClick(scaleDown = 0.92f) { onClick() },
         contentAlignment = Alignment.Center
     ) {

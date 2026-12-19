@@ -6,7 +6,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -90,6 +89,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -194,7 +194,6 @@ import com.runner.app.ui.components.findWebPreviewInToolCall
 import com.runner.app.ui.components.rememberChatInputState
 import androidx.compose.ui.graphics.Brush
 import com.runner.app.ui.components.TerminalAmbientBackground
-import com.runner.app.ui.components.WorkspaceFolderBar
 import com.runner.app.ui.components.WorkspaceFolderSheet
 import com.runner.app.ui.theme.GoogleSans
 import com.runner.app.ui.theme.GoogleSansDisplay
@@ -209,6 +208,7 @@ import com.runner.app.ui.theme.TypeScale
 import com.runner.app.ui.theme.accessibleMinHeight
 import com.runner.app.ui.theme.accessibleTouchSize
 import com.runner.app.util.DocumentExtractor
+import com.runner.app.util.ImageUtils
 import com.runner.app.util.PrefatoryText
 import com.runner.app.ui.theme.bounceClick
 import com.runner.app.ui.theme.bounceOnPress
@@ -755,57 +755,25 @@ fun ChatScreen(
     }
 
     if (retryProviderChoices.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { retryProviderChoices = emptyList() },
-            title = { Text("Повторить на другом провайдере", fontSize = TypeScale.headline) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    retryProviderChoices.forEach { alt ->
-                        Surface(
-                            onClick = {
-                                retryProviderChoices = emptyList()
-                                val started = viewModel.retryLastUserOnProvider(
-                                    providerId = alt.id,
-                                    forceSearch = inputState.webSearch,
-                                    forceThinking = if (effortState.isSupported) false else inputState.think
-                                )
-                                if (started) {
-                                    Toast.makeText(context, "Повторяю через ${alt.name}…", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            shape = RunnerShapes.small,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                Text(
-                                    text = alt.name,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = TypeScale.body,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = formatModelName(alt.activeModel),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = TypeScale.caption
-                                )
-                            }
-                        }
-                    }
+        RetryProviderSheet(
+            providers = retryProviderChoices,
+            onSelect = { alt ->
+                retryProviderChoices = emptyList()
+                val started = viewModel.retryLastUserOnProvider(
+                    providerId = alt.id,
+                    forceSearch = inputState.webSearch,
+                    forceThinking = if (effortState.isSupported) false else inputState.think
+                )
+                if (started) {
+                    Toast.makeText(context, "Повторяю через ${alt.name}…", Toast.LENGTH_SHORT).show()
                 }
             },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { retryProviderChoices = emptyList() }) {
-                    Text("Отмена")
-                }
-            }
+            onDismiss = { retryProviderChoices = emptyList() }
         )
     }
 
     if (showContextSheet) {
-        ContextUsageDialog(
+        ContextUsageSheet(
             usage = contextUsage,
             isRunning = isRunning,
             onCompact = {
@@ -1021,12 +989,65 @@ fun ChatScreen(
                     )
                 },
                 actions = {
-                    if (!isEmptyChat && contextUsage.usedChars > 0) {
-                        ContextUsageBadge(
-                            usage = contextUsage,
-                            onClick = { showContextSheet = true }
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
+                    val showContextPill = !isEmptyChat && shouldShowContextBadge(contextUsage)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showContextPill,
+                        enter = if (MotionSettings.enabled) {
+                            fadeIn(MotionTokens.effectsFast()) + expandHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            EnterTransition.None
+                        },
+                        exit = if (MotionSettings.enabled) {
+                            fadeOut(MotionTokens.effectsFast()) + shrinkHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            ExitTransition.None
+                        }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ContextUsageBadge(
+                                usage = contextUsage,
+                                onClick = { showContextSheet = true }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                    }
+                    // Быстрое создание нового чата из шапки (стандарт современных чат-клиентов)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !isEmptyChat && !isRunning,
+                        enter = if (MotionSettings.enabled) {
+                            fadeIn(MotionTokens.effectsFast()) + expandHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            EnterTransition.None
+                        },
+                        exit = if (MotionSettings.enabled) {
+                            fadeOut(MotionTokens.effectsFast()) + shrinkHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            ExitTransition.None
+                        }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(accessibleTouchSize(36.dp))
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                                    .bounceClick(scaleDown = 0.92f) {
+                                        LiveAgentManager.reset()
+                                        inputState.clear()
+                                        viewModel.startNewChat()
+                                    }
+                                    .semantics(mergeDescendants = true) { role = Role.Button },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = RunnerIcons.Add,
+                                    contentDescription = "Новый чат",
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
                     }
                     // Индикатор режима: без него отклонённые операции выглядят
                     // как поломка агента, а не как включённая пользователем защита.
@@ -1048,7 +1069,7 @@ fun ChatScreen(
                             }
                         }
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     if (appSettings.readOnlyMode) {
                         ReadOnlyBadge()
                     }
@@ -1171,13 +1192,14 @@ fun ChatScreen(
                         val canShowFollowUps = !isRunning && streamingText.isNullOrBlank() &&
                                 pendingPlan == null && pendingConfirmation == null &&
                                 appSettings.showFollowUpSuggestions
+                        val feedBackground = MaterialTheme.colorScheme.background
                         Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .nestedScroll(dismissImeOnScrollUp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 20.dp),
                             verticalArrangement = Arrangement.spacedBy(Spacing.md)
                         ) {
                             items(
@@ -1312,13 +1334,36 @@ fun ChatScreen(
                                 Spacer(modifier = Modifier.height(1.dp))
                             }
                         }
+                        // Мягкий вертикальный edge-fade: сообщения плавно растворяются у шапки и над полем ввода
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(16.dp)
+                                .align(Alignment.TopCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(feedBackground, Color.Transparent)
+                                    )
+                                )
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(20.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, feedBackground)
+                                    )
+                                )
+                        )
                         androidx.compose.animation.AnimatedVisibility(
                             visible = !stickToBottom && chatItems.isNotEmpty(),
                             enter = MotionTokens.floatingRevealEnter(),
                             exit = MotionTokens.floatingRevealExit(),
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 8.dp, bottom = 8.dp)
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 12.dp)
                         ) {
                             ScrollToBottomButton(
                                 onClick = {
@@ -1418,18 +1463,6 @@ fun ChatScreen(
                 )
             }
 
-            AnimatedVisibility(
-                visible = !appSettings.liveModeEnabled,
-                enter = MotionTokens.expandSectionEnter(),
-                exit = MotionTokens.expandSectionExit()
-            ) {
-                WorkspaceFolderBar(
-                    workingDir = appSettings.defaultWorkingDir,
-                    autoApprove = appSettings.autoApproveInWorkingDir,
-                    onOpenFolderSheet = { showFolderSheet = true }
-                )
-            }
-
             var lastPendingConfirmation by remember { mutableStateOf(pendingConfirmation) }
             if (pendingConfirmation != null) {
                 lastPendingConfirmation = pendingConfirmation
@@ -1470,9 +1503,11 @@ fun ChatScreen(
                 isListening = isListening,
                 rmsLevel = rmsLevel,
                 sendOnEnter = appSettings.sendOnEnter,
-                placeholder = if (appSettings.liveModeEnabled) "Опишите действие на экране…" else "Задать задачу или сказать голосом…",
+                placeholder = if (appSettings.liveModeEnabled) "Что сделать на экране…" else "Задать задачу…",
                 isLiveMode = appSettings.liveModeEnabled,
                 workingDir = appSettings.defaultWorkingDir,
+                autoApproveInWorkingDir = appSettings.autoApproveInWorkingDir,
+                onOpenFolderSheet = { showFolderSheet = true },
                 onQueue = { text, images, files ->
                     viewModel.enqueueMessage(
                         prompt = text,
@@ -1649,14 +1684,7 @@ private fun ModelChip(
     Row(
         modifier = Modifier
             .clip(RunnerShapes.pill)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(
-                BorderStroke(
-                    0.6.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                ),
-                RunnerShapes.pill
-            )
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .heightIn(min = accessibleMinHeight()),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1733,7 +1761,7 @@ private fun ModelChip(
                     modifier = Modifier
                         .width(0.8.dp)
                         .height(14.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f))
                 )
                 Box {
                     Row(
@@ -1746,7 +1774,7 @@ private fun ModelChip(
                         EffortLevelBars(
                             activeBars = effort.bars,
                             activeColor = effortTint,
-                            inactiveColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.34f)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
@@ -2430,23 +2458,12 @@ private fun EmptyStateChip(
             }
             .background(
                 if (suggestion.liveHintKind != null) {
-                    accent.copy(alpha = 0.09f)
+                    accent.copy(alpha = 0.14f)
                 } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
+                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f)
                 }
             )
-            .border(
-                BorderStroke(
-                    if (suggestion.liveHintKind != null) 0.8.dp else 0.6.dp,
-                    if (suggestion.liveHintKind != null) {
-                        accent.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                    }
-                ),
-                RunnerShapes.pill
-            )
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -2476,13 +2493,10 @@ private fun ScrollToBottomButton(
         onClick = onClick,
         modifier = modifier.size(accessibleTouchSize(40.dp)),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(
-            0.6.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        ),
-        shadowElevation = 4.dp
+        tonalElevation = 2.dp,
+        shadowElevation = 6.dp
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -2639,50 +2653,63 @@ private fun MessageItemContent(
             ) {
                 val bubbleShape = RunnerShapes.userBubble
                 val maxBubbleWidth = (LocalConfiguration.current.screenWidthDp * 0.82f).dp
+                val hasTextOrAttachments = message.content.isNotBlank() || message.attachments.isNotEmpty()
+                val openMenuOnClick: () -> Unit = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showContextMenu = true
+                }
+                val openMenuOnLongClick: () -> Unit = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showContextMenu = true
+                }
 
                 Box(
                     modifier = Modifier.widthIn(max = maxBubbleWidth)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(bubbleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .combinedClickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showContextMenu = true
-                                },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    showContextMenu = true
-                                },
-                                onLongClickLabel = "Действия с сообщением"
+                    Column(horizontalAlignment = Alignment.End) {
+                        if (message.imageUris.isNotEmpty()) {
+                            MessageImageGrid(
+                                imagePaths = message.imageUris,
+                                maxWidth = maxBubbleWidth,
+                                onClick = openMenuOnClick,
+                                onLongClick = openMenuOnLongClick
                             )
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        Column {
-                            if (message.imageUris.isNotEmpty()) {
-                                MessageImageGrid(message.imageUris)
-                                if (message.content.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                }
+                            if (hasTextOrAttachments) {
+                                Spacer(modifier = Modifier.height(6.dp))
                             }
-                            if (message.content.isNotBlank()) {
-                                Text(
-                                    text = message.content,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                            }
-                            if (message.attachments.isNotEmpty()) {
-                                if (message.content.isNotBlank() || message.imageUris.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.height(7.dp))
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    message.attachments.forEach { attachment ->
-                                        UserAttachmentCard(attachment)
+                        }
+
+                        if (hasTextOrAttachments) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(bubbleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .combinedClickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = openMenuOnClick,
+                                        onLongClick = openMenuOnLongClick,
+                                        onLongClickLabel = "Действия с сообщением"
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Column {
+                                    if (message.content.isNotBlank()) {
+                                        Text(
+                                            text = message.content,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            style = MaterialTheme.typography.bodyLarge
+                                        )
+                                    }
+                                    if (message.attachments.isNotEmpty()) {
+                                        if (message.content.isNotBlank()) {
+                                            Spacer(modifier = Modifier.height(7.dp))
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            message.attachments.forEach { attachment ->
+                                                UserAttachmentCard(attachment)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2839,53 +2866,58 @@ private fun MessageItemContent(
                 val hasStats = showStats && (message.durationMs != null || message.tokensPerSecond != null || message.promptTokens != null || message.completionTokens != null)
 
                 if (canActOnContent || hasStats) {
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        modifier = Modifier.padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (canActOnContent) {
-                            val isCurrentSpeaking = isSpeaking && activeUtteranceId == message.id
-                            @Suppress("DEPRECATION")
-                            val volumeIcon = RunnerIcons.VolumeUp
-                            MessageActionIcon(
-                                icon = if (isCurrentSpeaking) RunnerIcons.Stop else volumeIcon,
-                                label = if (isCurrentSpeaking) "Остановить" else "Озвучить",
-                                onClick = { onToggleSpeak(message.id, message.content) }
-                            )
-                            MessageActionIcon(
-                                icon = RunnerIcons.ContentCopy,
-                                label = "Копировать",
-                                onClick = {
-                                    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    manager.setPrimaryClip(ClipData.newPlainText("Ответ", message.content))
-                                    Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val isCurrentSpeaking = isSpeaking && activeUtteranceId == message.id
+                                @Suppress("DEPRECATION")
+                                val volumeIcon = RunnerIcons.VolumeUp
+                                MessageActionIcon(
+                                    icon = if (isCurrentSpeaking) RunnerIcons.Stop else volumeIcon,
+                                    label = if (isCurrentSpeaking) "Остановить" else "Озвучить",
+                                    onClick = { onToggleSpeak(message.id, message.content) }
+                                )
+                                MessageActionIcon(
+                                    icon = RunnerIcons.ContentCopy,
+                                    label = "Копировать",
+                                    onClick = {
+                                        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        manager.setPrimaryClip(ClipData.newPlainText("Ответ", message.content))
+                                        Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                                if (canFork) {
+                                    MessageActionIcon(
+                                        icon = RunnerIcons.Layers,
+                                        label = "Ветка отсюда",
+                                        onClick = { onForkMessage(message.id) }
+                                    )
                                 }
-                            )
-                            if (canFork) {
-                                MessageActionIcon(
-                                    icon = RunnerIcons.Layers,
-                                    label = "Ветка отсюда",
-                                    onClick = { onForkMessage(message.id) }
-                                )
-                            }
-                            if (message.isError) {
-                                MessageActionIcon(
-                                    icon = RunnerIcons.BugReport,
-                                    label = "Отчёт о сбое",
-                                    onClick = { CrashReportManager.copyReport(context, "Ответ ассистента с ошибкой: ${message.content}") }
-                                )
+                                if (message.isError) {
+                                    MessageActionIcon(
+                                        icon = RunnerIcons.BugReport,
+                                        label = "Отчёт о сбое",
+                                        onClick = { CrashReportManager.copyReport(context, "Ответ ассистента с ошибкой: ${message.content}") }
+                                    )
+                                }
                             }
                         }
 
                         if (hasStats) {
+                            if (canActOnContent) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                             ResponseStats(
                                 message = message,
-                                modifier = Modifier.padding(
-                                    start = if (hasContent) 2.dp else 0.dp,
-                                    top = if (hasContent) 6.dp else 0.dp
-                                )
+                                modifier = Modifier.padding(start = if (canActOnContent) 8.dp else 0.dp)
                             )
                         }
                     }
@@ -2924,77 +2956,236 @@ private fun MessageItemContent(
             onReject = onRejectPlan
         )
 
-        MessageRole.SYSTEM_INFO -> NoticeBanner(
-            text = message.content,
-            isError = message.isError,
-            action = message.action,
-            onAction = onAction
-        )
-    }
-}
-
-@Composable
-private fun MessageImageGrid(imagePaths: List<String>) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        items(imagePaths) { path ->
-            MessageImageItem(path = path)
+        MessageRole.SYSTEM_INFO -> {
+            val transferredSummary = remember(message.content, message.isError, message.action) {
+                if (!message.isError && message.action == null) {
+                    parseTransferredSummaryBanner(message.content)
+                } else {
+                    null
+                }
+            }
+            if (transferredSummary != null) {
+                TransferredSummaryCard(data = transferredSummary)
+            } else {
+                NoticeBanner(
+                    text = message.content,
+                    isError = message.isError,
+                    action = message.action,
+                    onAction = onAction
+                )
+            }
         }
     }
 }
 
+/**
+ * Вычисляет аккуратные пропорциональные размеры превью одиночного фото в чате,
+ * чтобы длинные скриншоты или широкие фото не превращались в микроквадрат с пустой рамкой.
+ */
+internal fun computeMediaPreviewSizeDp(
+    imageWidth: Int,
+    imageHeight: Int,
+    maxWidthDp: Float = 224f,
+    maxHeightDp: Float = 224f,
+    minSideDp: Float = 120f
+): Pair<Float, Float> {
+    if (imageWidth <= 0 || imageHeight <= 0) {
+        return 180f to 180f
+    }
+    val rawRatio = imageWidth.toFloat() / imageHeight.toFloat()
+    val ratio = rawRatio.coerceIn(0.62f, 1.65f)
+    return if (ratio >= 1f) {
+        val w = maxWidthDp
+        val h = (w / ratio).coerceIn(minSideDp, maxHeightDp)
+        w to h
+    } else {
+        val h = maxHeightDp
+        val w = (h * ratio).coerceIn(minSideDp, maxWidthDp)
+        w to h
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageImageItem(path: String) {
+private fun MessageImageGrid(
+    imagePaths: List<String>,
+    maxWidth: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    if (imagePaths.size == 1) {
+        SingleMessageImage(
+            path = imagePaths.first(),
+            maxWidth = maxWidth.coerceAtMost(224.dp),
+            onClick = onClick,
+            onLongClick = onLongClick
+        )
+    } else {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(imagePaths) { path ->
+                MessageImageItem(
+                    path = path,
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SingleMessageImage(
+    path: String,
+    maxWidth: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val context = LocalContext.current
     val imageState = produceState<ChatImageLoadState>(
         initialValue = ChatImageLoadState.Loading,
         key1 = path
     ) {
         value = withContext(Dispatchers.IO) {
-            try {
-                val file = File(path)
-                if (!file.exists()) return@withContext ChatImageLoadState.Failed
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, options)
-                if (options.outWidth <= 0 || options.outHeight <= 0) {
-                    return@withContext ChatImageLoadState.Failed
-                }
-                var sampleSize = 1
-                while (options.outWidth / sampleSize > 400 || options.outHeight / sampleSize > 400) {
-                    sampleSize *= 2
-                }
-                options.inJustDecodeBounds = false
-                options.inSampleSize = sampleSize
-                val decoded = BitmapFactory.decodeFile(file.absolutePath, options)?.asImageBitmap()
-                if (decoded != null) {
-                    ChatImageLoadState.Ready(decoded)
-                } else {
-                    ChatImageLoadState.Failed
-                }
-            } catch (_: Exception) {
+            val bitmap = ImageUtils.decodeOrientedBitmap(context, path, maxDimension = 720)
+            if (bitmap != null) {
+                ChatImageLoadState.Ready(
+                    bitmap = bitmap.asImageBitmap(),
+                    width = bitmap.width,
+                    height = bitmap.height
+                )
+            } else {
                 ChatImageLoadState.Failed
             }
         }
     }
 
+    val borderStroke = BorderStroke(
+        0.6.dp,
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+    )
+    val clickModifier = Modifier.combinedClickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        onClick = onClick,
+        onLongClick = onLongClick,
+        onLongClickLabel = "Действия с сообщением"
+    )
+
     when (val state = imageState.value) {
         is ChatImageLoadState.Ready -> {
+            val (wDp, hDp) = computeMediaPreviewSizeDp(
+                imageWidth = state.width,
+                imageHeight = state.height,
+                maxWidthDp = maxWidth.value,
+                maxHeightDp = 224f
+            )
             Image(
                 bitmap = state.bitmap,
-                contentDescription = "Прикрепленное фото",
+                contentDescription = "Прикреплённое фото",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(100.dp)
-                    .clip(RunnerShapes.small)
+                    .width(wDp.dp)
+                    .height(hDp.dp)
+                    .clip(RunnerShapes.media)
+                    .border(borderStroke, RunnerShapes.media)
+                    .then(clickModifier)
             )
         }
         ChatImageLoadState.Loading -> {
             Box(
                 modifier = Modifier
-                    .size(100.dp)
-                    .clip(RunnerShapes.small)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    .size(164.dp)
+                    .clip(RunnerShapes.media)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(borderStroke, RunnerShapes.media),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            }
+        }
+        ChatImageLoadState.Failed -> {
+            Box(
+                modifier = Modifier
+                    .size(144.dp)
+                    .clip(RunnerShapes.media)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(borderStroke, RunnerShapes.media)
+                    .then(clickModifier),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = RunnerIcons.BrokenImage,
+                    contentDescription = "Изображение недоступно",
+                    tint = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MessageImageItem(
+    path: String,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val imageState = produceState<ChatImageLoadState>(
+        initialValue = ChatImageLoadState.Loading,
+        key1 = path
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val bitmap = ImageUtils.decodeOrientedBitmap(context, path, maxDimension = 480)
+            if (bitmap != null) {
+                ChatImageLoadState.Ready(
+                    bitmap = bitmap.asImageBitmap(),
+                    width = bitmap.width,
+                    height = bitmap.height
+                )
+            } else {
+                ChatImageLoadState.Failed
+            }
+        }
+    }
+
+    val tileShape = RunnerShapes.medium
+    val borderStroke = BorderStroke(
+        0.6.dp,
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+    )
+    val clickModifier = Modifier.combinedClickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        onClick = onClick,
+        onLongClick = onLongClick,
+        onLongClickLabel = "Действия с сообщением"
+    )
+
+    when (val state = imageState.value) {
+        is ChatImageLoadState.Ready -> {
+            Image(
+                bitmap = state.bitmap,
+                contentDescription = "Прикреплённое фото",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(128.dp)
+                    .clip(tileShape)
+                    .border(borderStroke, tileShape)
+                    .then(clickModifier)
+            )
+        }
+        ChatImageLoadState.Loading -> {
+            Box(
+                modifier = Modifier
+                    .size(128.dp)
+                    .clip(tileShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(borderStroke, tileShape),
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -3003,9 +3194,11 @@ private fun MessageImageItem(path: String) {
         ChatImageLoadState.Failed -> {
             Box(
                 modifier = Modifier
-                    .size(100.dp)
-                    .clip(RunnerShapes.small)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    .size(128.dp)
+                    .clip(tileShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(borderStroke, tileShape)
+                    .then(clickModifier),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -3021,7 +3214,7 @@ private fun MessageImageItem(path: String) {
 
 private sealed interface ChatImageLoadState {
     data object Loading : ChatImageLoadState
-    data class Ready(val bitmap: ImageBitmap) : ChatImageLoadState
+    data class Ready(val bitmap: ImageBitmap, val width: Int, val height: Int) : ChatImageLoadState
     data object Failed : ChatImageLoadState
 }
 
@@ -3110,46 +3303,43 @@ private fun openAttachment(context: Context, attachment: ChatAttachment) {
     }
 }
 
-/** Плашка под ответом: сколько занял весь пайплайн, токены и скорость генерации. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Форматирует компактную телеметрию ответа без лишних символов и шума. */
+internal fun formatResponseStatsParts(message: ChatMessage): List<String> = buildList {
+    message.durationMs?.let { add(formatDuration(it)) }
+    // Провайдеры иногда отдают usage, который не сходится с реальным
+    // ответом: 17k completion-токенов на пару строк и 9000 т/с.
+    // Такие цифры не показываем, иначе статистика выглядит как бред.
+    val prompt = message.promptTokens?.takeIf { it in 1..2_000_000 }
+    val completion = message.completionTokens?.takeIf { tokens ->
+        tokens in 1..100_000 && tokens <= maxOf(512, message.content.length)
+    }
+    if (prompt != null && completion != null) {
+        add("${formatGroupedInt(prompt)}→${formatGroupedInt(completion)} ток.")
+    }
+    message.tokensPerSecond
+        ?.takeIf { it in 0.1..300.0 }
+        ?.let { add("%.0f т/с".format(java.util.Locale.US, it)) }
+}
+
+/** Спокойная строка телеметрии под ответом: время, токены и скорость генерации. */
 @Composable
 private fun ResponseStats(
     message: ChatMessage,
     modifier: Modifier = Modifier
 ) {
-    val parts = buildList {
-        message.durationMs?.let { add("⏱ ${formatDuration(it)}") }
-        // Провайдеры иногда отдают usage, который не сходится с реальным
-        // ответом: 17k completion-токенов на пару строк и 9000 т/с.
-        // Такие цифры не показываем, иначе статистика выглядит как бред.
-        val prompt = message.promptTokens?.takeIf { it in 1..2_000_000 }
-        val completion = message.completionTokens?.takeIf { tokens ->
-            tokens in 1..100_000 && tokens <= maxOf(512, message.content.length)
-        }
-        if (prompt != null && completion != null) {
-            add("$prompt→$completion ток")
-        }
-        message.tokensPerSecond
-            ?.takeIf { it in 0.1..300.0 }
-            ?.let { add("%.0f т/с".format(it)) }
+    val summary = remember(message.durationMs, message.promptTokens, message.completionTokens, message.tokensPerSecond, message.content.length) {
+        formatResponseStatsParts(message).joinToString(" · ")
     }
+    if (summary.isEmpty()) return
 
-    if (parts.isEmpty()) return
-
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        parts.forEach { part ->
-            Text(
-                text = part,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
-                fontSize = TypeScale.micro,
-                fontFamily = FontFamily.Monospace
-            )
-        }
-    }
+    Text(
+        text = summary,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+        fontSize = TypeScale.micro,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+    )
 }
 
 /**
@@ -5548,6 +5738,117 @@ private fun getErrorHint(text: String): String? {
     }
 }
 
+/** Разобранные данные карточки перенесённого контекста из другого чата. */
+internal data class TransferredSummaryBannerData(
+    val title: String,
+    val markdownBody: String
+)
+
+/**
+ * Распознаёт системное сообщение вида «Открыт новый чат со сводкой из «…»:\n\n<markdown>»,
+ * чтобы показать его сворачиваемой тональной карточкой с настоящим рендером Markdown.
+ */
+internal fun parseTransferredSummaryBanner(text: String): TransferredSummaryBannerData? {
+    val trimmed = text.trim()
+    if (!trimmed.startsWith("Открыт новый чат со сводкой")) return null
+    val splitIdx = trimmed.indexOf("\n\n")
+    if (splitIdx <= 0) return null
+    val headerLine = trimmed.substring(0, splitIdx).trim().removeSuffix(":")
+    val body = trimmed.substring(splitIdx + 2).trim()
+    if (body.isBlank()) return null
+    val sourceName = Regex("«([^»]+)»").find(headerLine)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    val title = if (sourceName.isNotEmpty()) {
+        "Контекст из «$sourceName»"
+    } else {
+        "Перенесённый контекст"
+    }
+    return TransferredSummaryBannerData(title = title, markdownBody = body)
+}
+
+/**
+ * Сворачиваемая карточка перенесённой сводки: спокойный тональный блок с Markdown-рендером
+ * вместо жёлтого предупреждения с сырыми звёздочками и бэктиками.
+ */
+@Composable
+private fun TransferredSummaryCard(data: TransferredSummaryBannerData) {
+    val haptic = LocalHapticFeedback.current
+    var expanded by remember(data.title, data.markdownBody) { mutableStateOf(true) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = MotionTokens.spatialFast(),
+        label = "summary_chevron"
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RunnerShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+        )
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        expanded = !expanded
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = RunnerIcons.Article,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = data.title,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = TypeScale.label,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = RunnerIcons.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Свернуть сводку" else "Развернуть сводку",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = chevronRotation }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        MarkdownView(text = data.markdownBody)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun NoticeBanner(
     text: String,
@@ -5561,10 +5862,10 @@ private fun NoticeBanner(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RunnerShapes.medium)
+            .clip(RunnerShapes.large)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(BorderStroke(1.dp, accent.copy(alpha = 0.35f)), RunnerShapes.medium)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .border(BorderStroke(0.6.dp, accent.copy(alpha = 0.28f)), RunnerShapes.large)
+            .padding(horizontal = 14.dp, vertical = 11.dp)
     ) {
         Row(verticalAlignment = Alignment.Top) {
             Icon(
@@ -6332,7 +6633,7 @@ private fun SmartFollowUpRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(suggestions) { suggestion ->
             Surface(
@@ -6340,23 +6641,30 @@ private fun SmartFollowUpRow(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onSelect(suggestion)
                 },
-                shape = RunnerShapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                shape = RunnerShapes.pill,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f)
             ) {
                 Text(
                     text = suggestion,
                     fontSize = TypeScale.caption,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
                 )
             }
         }
     }
 }
 
-/** Живой компактный индикатор заполнения бюджета контекста в шапке чата. */
+/** Минимальный процент заполнения контекста, начиная с которого бейдж появляется в шапке. */
+internal const val CONTEXT_BADGE_MIN_VISIBLE_PERCENT = 65
+
+/** Показываем индикатор заполнения контекста в шапке только когда бюджет реально начинает расходоваться. */
+internal fun shouldShowContextBadge(usage: ContextUsage): Boolean =
+    usage.usedChars > 0 && usage.percent >= CONTEXT_BADGE_MIN_VISIBLE_PERCENT
+
+/** Живой компактный пилюльный индикатор заполнения бюджета контекста в шапке чата. */
 @Composable
 private fun ContextUsageBadge(
     usage: ContextUsage,
@@ -6366,148 +6674,319 @@ private fun ContextUsageBadge(
     val accent = when {
         usage.isCritical -> MaterialTheme.colorScheme.error
         usage.isWarning -> if (isDarkSurface) StatusWarning else Color(0xFFB45309)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.onSurface
     }
-    val fillFraction = (usage.percent / 100f).coerceIn(0.04f, 1f)
-    val label = if (usage.percent == 0) "<1%" else "${usage.percent}%"
+    val containerColor = when {
+        usage.isCritical -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+        usage.isWarning -> accent.copy(alpha = 0.16f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
+    }
 
     Surface(
         onClick = onClick,
-        shape = RunnerShapes.small,
-        color = when {
-            usage.isCritical -> MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
-            usage.isWarning -> accent.copy(alpha = 0.14f)
-            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
-        },
-        border = BorderStroke(0.6.dp, accent.copy(alpha = if (usage.isWarning || usage.isCritical) 0.55f else 0.35f)),
-        modifier = Modifier.semantics(mergeDescendants = true) {
-            role = Role.Button
-        }
+        shape = RunnerShapes.pill,
+        color = containerColor,
+        modifier = Modifier
+            .heightIn(min = accessibleTouchSize(36.dp))
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+            }
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text(
-                text = label,
-                color = accent,
-                fontSize = TypeScale.micro,
-                fontWeight = if (usage.isWarning || usage.isCritical) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1
-            )
-            Spacer(modifier = Modifier.height(2.dp))
             Box(
                 modifier = Modifier
-                    .width(26.dp)
-                    .height(2.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(fillFraction)
-                        .height(2.dp)
-                        .clip(CircleShape)
-                        .background(accent)
-                )
-            }
+                    .background(accent)
+            )
+            Text(
+                text = "${usage.percent}%",
+                color = accent,
+                fontSize = TypeScale.caption,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
         }
     }
 }
 
-/** Диалог подробностей заполнения контекста с быстрыми действиями `/compact` и «Новый чат со сводкой». */
+/** Форматирует объём контекста в русской нотации с десятичной запятой и разрядами. */
+internal fun formatContextUsageSummary(usedChars: Int, budgetChars: Int): String {
+    val safeUsed = usedChars.coerceAtLeast(0)
+    val safeBudget = budgetChars.coerceAtLeast(1)
+    val usedKb = safeUsed / 1024f
+    val budgetKb = kotlin.math.round(safeBudget / 1024f).toInt().coerceAtLeast(1)
+    val approxTokens = if (safeUsed > 0) (safeUsed / 4).coerceAtLeast(1) else 0
+    val usedKbStr = String.format(java.util.Locale.US, "%.1f", usedKb).replace('.', ',')
+    val budgetStr = formatGroupedInt(budgetKb)
+    val tokensStr = formatGroupedInt(approxTokens)
+    return "$usedKbStr КБ из $budgetStr КБ · ~$tokensStr ток."
+}
+
+private fun formatGroupedInt(value: Int): String {
+    val digits = value.coerceAtLeast(0).toString()
+    if (digits.length <= 3) return digits
+    val sb = StringBuilder(digits.length + digits.length / 3)
+    val firstGroupLen = digits.length % 3
+    var index = 0
+    if (firstGroupLen > 0) {
+        sb.append(digits, 0, firstGroupLen)
+        index = firstGroupLen
+    }
+    while (index < digits.length) {
+        if (sb.isNotEmpty()) sb.append('\u00A0')
+        sb.append(digits, index, index + 3)
+        index += 3
+    }
+    return sb.toString()
+}
+
+/** Нижняя шторка памяти диалога с быстрыми действиями сжатия и переноса сводки. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ContextUsageDialog(
+private fun ContextUsageSheet(
     usage: ContextUsage,
     isRunning: Boolean,
     onCompact: () -> Unit,
     onNewChatWithSummary: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val accent = when {
         usage.isCritical -> MaterialTheme.colorScheme.error
         usage.isWarning -> if (isDarkSurface) StatusWarning else Color(0xFFB45309)
         else -> MaterialTheme.colorScheme.primary
     }
-    val usedKb = (usage.usedChars / 1024f)
-    val budgetKb = (usage.budgetChars / 1024f)
-    val approxTokens = (usage.usedChars / 4).coerceAtLeast(1)
+    val badgeBg = when {
+        usage.isCritical -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+        usage.isWarning -> accent.copy(alpha = 0.16f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val summaryLine = remember(usage.usedChars, usage.budgetChars) {
+        formatContextUsageSummary(usage.usedChars, usage.budgetChars)
+    }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Заполнение контекста · ${usage.percent}%",
-                fontSize = TypeScale.headline,
-                fontWeight = FontWeight.SemiBold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+        sheetState = sheetState,
+        shape = RunnerShapes.sheet,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Память диалога",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = TypeScale.headline,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Surface(
+                    shape = RunnerShapes.pill,
+                    color = badgeBg
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth((usage.percent / 100f).coerceIn(0.02f, 1f))
-                            .height(6.dp)
-                            .clip(CircleShape)
-                            .background(accent)
+                    Text(
+                        text = "${usage.percent}%",
+                        color = accent,
+                        fontSize = TypeScale.label,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
-                Text(
-                    text = String.format(
-                        java.util.Locale.US,
-                        "Занято %.1f КБ из %.0f КБ (~%d токенов).",
-                        usedKb,
-                        budgetKb,
-                        approxTokens
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = TypeScale.label
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth((usage.percent / 100f).coerceIn(0.02f, 1f))
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(accent)
                 )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = summaryLine,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = TypeScale.label
+            )
+
+            if (usage.isCritical || usage.isWarning) {
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = when {
-                        usage.isCritical -> "Контекст почти заполнен — старые сообщения начнут обрезаться автоматически. Рекомендуем сжать историю или открыть новый чат со сводкой."
-                        usage.isWarning -> "История занимает больше 75% бюджета. Можно заранее сжать контекст, чтобы модель не теряла ранние детали."
-                        else -> "Запаса памяти достаточно. Вы можете в любой момент сжать историю командой /compact или перенести сводку в новый чат."
+                    text = if (usage.isCritical) {
+                        "Старые сообщения скоро начнут обрезаться автоматически."
+                    } else {
+                        "Занято больше 75% бюджета — можно сжать историю заранее."
                     },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = accent,
                     fontSize = TypeScale.caption,
                     lineHeight = 17.sp
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(
-                        onClick = onCompact,
-                        enabled = !isRunning,
-                        shape = RunnerShapes.small,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Сжать историю (/compact)", fontSize = TypeScale.label)
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Button(
+                onClick = onCompact,
+                enabled = !isRunning,
+                shape = RunnerShapes.pill,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text(
+                    text = "Сжать историю",
+                    fontSize = TypeScale.body,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            FilledTonalButton(
+                onClick = onNewChatWithSummary,
+                enabled = !isRunning,
+                shape = RunnerShapes.pill,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text(
+                    text = "Новый чат со сводкой",
+                    fontSize = TypeScale.body,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+/** Нижняя шторка быстрого повтора последнего запроса через другого настроенного провайдера. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RetryProviderSheet(
+    providers: List<com.runner.app.data.Provider>,
+    onSelect: (com.runner.app.data.Provider) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptic = LocalHapticFeedback.current
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RunnerShapes.sheet,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp)
+        ) {
+            Text(
+                text = "Повторить на другом провайдере",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = TypeScale.headline,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                providers.forEach { alt ->
+                    val brandLogo = remember(alt.activeModel, alt.id, alt.name, alt.baseUrl) {
+                        ProviderLogos.forModelOrProvider(
+                            modelId = alt.activeModel,
+                            providerId = alt.id,
+                            providerName = alt.name,
+                            baseUrl = alt.baseUrl
+                        )
                     }
-                    OutlinedButton(
-                        onClick = onNewChatWithSummary,
-                        enabled = !isRunning,
-                        shape = RunnerShapes.small,
+                    val monogram = remember(alt.activeModel, alt.name, alt.baseUrl) {
+                        ProviderLogos.monogramFor(
+                            modelId = alt.activeModel,
+                            providerName = alt.name,
+                            baseUrl = alt.baseUrl
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(alt)
+                        },
+                        shape = RunnerShapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Новый чат со сводкой", fontSize = TypeScale.label)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BrandLogoOrMonogram(
+                                logo = brandLogo,
+                                monogram = monogram,
+                                tint = if (brandLogo != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+                                iconSize = 18.dp,
+                                fontSize = 10.sp
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = alt.name,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = TypeScale.body,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = formatModelName(alt.activeModel),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = TypeScale.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = RunnerIcons.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Закрыть")
-            }
         }
-    )
+    }
 }
 
 /** Панель сообщений в очереди над `ChatInputBar` — запускаются сразу после завершения текущего хода. */
@@ -6522,12 +7001,12 @@ private fun QueuedMessagesBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = RunnerShapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        shape = RunnerShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.68f),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
@@ -6551,7 +7030,7 @@ private fun QueuedMessagesBar(
                 if (!isRunning) {
                     TextButton(
                         onClick = onRunNow,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier.height(26.dp)
                     ) {
                         Text("Запустить", fontSize = TypeScale.micro)
@@ -6562,9 +7041,9 @@ private fun QueuedMessagesBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RunnerShapes.small)
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        .clip(RunnerShapes.medium)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.62f))
+                        .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val preview = buildString {
