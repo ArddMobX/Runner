@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import com.runner.app.ui.theme.MotionSettings
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.TypeScale
@@ -120,12 +121,27 @@ fun ImageLightboxDialog(
     val pagerState = rememberPagerState(initialPage = safeInitial) { imagePaths.size }
     var activePageZoomed by remember { mutableStateOf(false) }
     var dismissDragY by remember { mutableFloatStateOf(0f) }
+    var entered by remember { mutableStateOf(!MotionSettings.enabled) }
+
+    LaunchedEffect(Unit) {
+        entered = true
+    }
 
     LaunchedEffect(pagerState.currentPage) {
         activePageZoomed = false
         dismissDragY = 0f
     }
 
+    val enterAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = MotionTokens.effectsFast(),
+        label = "lightbox_enter_alpha"
+    )
+    val enterScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.92f,
+        animationSpec = MotionTokens.spatialDefault(),
+        label = "lightbox_enter_scale"
+    )
     val backdropAlpha by animateFloatAsState(
         targetValue = (1f - (abs(dismissDragY) / (dismissThresholdPx * 2.2f))).coerceIn(0.35f, 0.96f),
         animationSpec = MotionTokens.effectsFast(),
@@ -142,12 +158,18 @@ fun ImageLightboxDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = backdropAlpha))
+                .background(Color.Black.copy(alpha = backdropAlpha * enterAlpha))
         ) {
             HorizontalPager(
                 state = pagerState,
                 userScrollEnabled = !activePageZoomed,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = enterScale
+                        scaleY = enterScale
+                        alpha = enterAlpha
+                    }
             ) { page ->
                 ZoomableLightboxPage(
                     path = imagePaths[page],

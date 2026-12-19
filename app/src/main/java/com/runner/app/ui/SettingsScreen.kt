@@ -126,6 +126,7 @@ import com.runner.app.data.ProviderStore
 import com.runner.app.data.ThemeConfig
 import com.runner.app.tools.RootChecker
 import com.runner.app.tools.ShizukuBridge
+import com.runner.app.tools.ShizukuState
 import com.runner.app.tools.ShellLog
 import com.runner.app.tools.TermuxBridge
 import com.runner.app.tools.ToolDispatcher
@@ -496,7 +497,7 @@ private fun SettingsRoot(
         SearchableSetting(
             title = "Shizuku-мост",
             section = "Агент · Инструменты",
-            description = if (ShizukuBridge.isInstalled(context)) "Установлен, работает через rish" else "Не установлен",
+            description = ShizukuBridge.userFacingStatus(context, appSettings.termuxEnabled),
             icon = RunnerIcons.Terminal,
             route = SettingsRoute.AgentTools
         ),
@@ -519,6 +520,17 @@ private fun SettingsRoot(
             section = "Доступы",
             description = if (allPermissionsGranted) "Все разрешения выданы" else "Требуется настройка",
             icon = RunnerIcons.FolderOpen,
+            route = SettingsRoute.Access
+        ),
+        SearchableSetting(
+            title = "Разметка экрана Set-of-Mark (SoM)",
+            section = "Доступы · Live-режим",
+            description = if (appSettings.liveSetOfMarkEnabled) {
+                "Включена · бирки #id поверх скриншотов"
+            } else {
+                "Выключена · только текстовое дерево"
+            },
+            icon = RunnerIcons.Visibility,
             route = SettingsRoute.Access
         ),
         SearchableSetting(
@@ -617,6 +629,17 @@ private fun SettingsRoot(
             section = "Внешний вид",
             description = if (appSettings.autoSpeakResponses) "Автоозвучка включена" else "Только по кнопке",
             icon = RunnerIcons.VolumeUp,
+            route = SettingsRoute.Appearance
+        ),
+        SearchableSetting(
+            title = "Полировка диктовки моделью",
+            section = "Внешний вид",
+            description = if (appSettings.voicePolishWithModel) {
+                "Текущая модель уточняет пунктуацию после записи"
+            } else {
+                "Только локальная пунктуация без запросов к API"
+            },
+            icon = RunnerIcons.Mic,
             route = SettingsRoute.Appearance
         ),
         SearchableSetting(
@@ -745,7 +768,11 @@ private fun SettingsRoot(
                         }
                         innerTextField()
                     }
-                    if (searchQuery.isNotEmpty()) {
+                    AnimatedVisibility(
+                        visible = searchQuery.isNotEmpty(),
+                        enter = MotionTokens.floatingRevealEnter(),
+                        exit = MotionTokens.floatingRevealExit()
+                    ) {
                         IconButton(
                             onClick = { searchQuery = "" },
                             modifier = Modifier.size(24.dp)
@@ -763,7 +790,12 @@ private fun SettingsRoot(
         )
 
         val trimmedQuery = searchQuery.trim()
-        if (trimmedQuery.isNotEmpty()) {
+        AnimatedContent(
+            targetState = trimmedQuery.isNotEmpty(),
+            transitionSpec = { MotionTokens.contentSwapTransition() },
+            label = "settings_root_search"
+        ) { searching ->
+        if (searching) {
             val matches = remember(trimmedQuery, searchableItems) {
                 searchableItems.filter {
                     it.title.contains(trimmedQuery, ignoreCase = true) ||
@@ -806,6 +838,7 @@ private fun SettingsRoot(
                 }
             }
         } else {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.lg)) {
             // Обзор: только статусы и короткие переходы, без простыни тумблеров.
             SettingsGroup("Провайдеры") {
             val keysCount = providers.count { it.apiKey.isNotBlank() }
@@ -944,6 +977,8 @@ private fun SettingsRoot(
                 onClick = { onNavigate(SettingsRoute.About) },
                 icon = RunnerIcons.Info
             )
+        }
+            }
         }
         }
 
@@ -3326,7 +3361,17 @@ private fun BridgeSettings(
     val termuxInstalled = remember(context, bridgeRefreshTick) { TermuxBridge.isInstalled(context) }
     val termuxPermission = remember(context, bridgeRefreshTick) { TermuxBridge.hasRunCommandPermission(context) }
     val termuxStatusText = remember(context, bridgeRefreshTick) { TermuxBridge.status(context) }
-    val shizukuInstalled = remember(context, bridgeRefreshTick) { ShizukuBridge.isInstalled(context) }
+    val shizukuStatus by ShizukuBridge.status.collectAsState()
+    LaunchedEffect(context, bridgeRefreshTick) {
+        ShizukuBridge.refreshStatus(context)
+    }
+    val shizukuInstalled = shizukuStatus.installed
+    val shizukuStatusText = remember(shizukuStatus, appSettings.termuxEnabled, termuxInstalled) {
+        ShizukuBridge.formatUserFacingStatus(
+            status = shizukuStatus,
+            termuxFallbackAvailable = appSettings.termuxEnabled && termuxInstalled
+        )
+    }
     var showTermuxWarning by remember { mutableStateOf(false) }
     var showShizukuWarning by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -3374,10 +3419,7 @@ private fun BridgeSettings(
                             showTermuxWarning = true
                         } else {
                             viewModel.updateSettings(
-                                appSettings.copy(
-                                    termuxEnabled = false,
-                                    shizukuEnabled = false
-                                )
+                                appSettings.copy(termuxEnabled = false)
                             )
                         }
                     },
@@ -3393,7 +3435,11 @@ private fun BridgeSettings(
                 fontSize = TypeScale.caption,
                 lineHeight = 16.sp
             )
-            if (appSettings.termuxEnabled) {
+            AnimatedVisibility(
+                visible = appSettings.termuxEnabled,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
                 Text(
                     text = "Команды Termux могут ставить пакеты и менять файлы Termux " +
                             "и общей памяти. Абсолютные запреты и защита данных приложений " +
@@ -3473,12 +3519,12 @@ private fun BridgeSettings(
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = if (shizukuInstalled) {
-                            "Shizuku установлен, работает через rish в Termux"
-                        } else {
-                            "Shizuku не установлен"
+                        text = shizukuStatusText,
+                        color = when (shizukuStatus.state) {
+                            ShizukuState.READY -> StatusSuccess
+                            ShizukuState.PERMISSION_REQUIRED -> StatusWarning
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption
                     )
                 }
@@ -3488,6 +3534,7 @@ private fun BridgeSettings(
                         if (checked) {
                             showShizukuWarning = true
                         } else {
+                            ShizukuBridge.unbind(context)
                             viewModel.updateSettings(
                                 appSettings.copy(shizukuEnabled = false)
                             )
@@ -3498,13 +3545,18 @@ private fun BridgeSettings(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "ADB-команды: pm, am, settings, cmd. Нужны Shizuku, Termux-мост " +
-                        "и настроенный rish в домашней папке Termux.",
+                text = "ADB-команды напрямую через Shizuku Binder API без Termux: " +
+                        "pm, am, settings, cmd. Если прямой доступ не выдан, сохраняется " +
+                        "резервный путь через rish в Termux.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption,
                 lineHeight = 16.sp
             )
-            if (appSettings.shizukuEnabled) {
+            AnimatedVisibility(
+                visible = appSettings.shizukuEnabled,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
                 Text(
                     text = "Команды выполняются с ADB-правами и могут менять системные " +
                             "настройки и приложения. Включайте только для конкретной задачи.",
@@ -3514,7 +3566,38 @@ private fun BridgeSettings(
                     modifier = Modifier.padding(top = 6.dp)
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (shizukuStatus.state == ShizukuState.PERMISSION_REQUIRED) {
+                    TextButton(
+                        onClick = {
+                            val requested = ShizukuBridge.requestPermission(context) { granted ->
+                                bridgeRefreshTick++
+                                Toast.makeText(
+                                    context,
+                                    if (granted) {
+                                        "Доступ Shizuku выдан"
+                                    } else {
+                                        "Доступ Shizuku отклонён"
+                                    },
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            if (!requested) {
+                                Toast.makeText(
+                                    context,
+                                    "Выдайте разрешение для Runner внутри приложения Shizuku",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                launchPackage(ShizukuBridge.SHIZUKU_PACKAGE)
+                            }
+                        }
+                    ) {
+                        Text("Выдать доступ", fontSize = TypeScale.label)
+                    }
+                }
                 TextButton(
                     enabled = !shizukuTesting,
                     onClick = {
@@ -3523,14 +3606,20 @@ private fun BridgeSettings(
                             val result = ShizukuBridge.run(
                                 context,
                                 "id",
-                                timeoutSeconds = 20,
-                                termuxEnabled = true
+                                timeoutSeconds = 15,
+                                termuxEnabled = appSettings.termuxEnabled
                             )
                             shizukuTesting = false
+                            bridgeRefreshTick++
+                            val modeHint = if (result.contains("Shizuku (rish)")) {
+                                "через rish"
+                            } else {
+                                "напрямую (Binder API)"
+                            }
                             Toast.makeText(
                                 context,
                                 if (result.contains("uid=")) {
-                                    "Shizuku-мост работает"
+                                    "Shizuku-мост работает $modeHint"
                                 } else {
                                     result.take(400)
                                 },
@@ -3590,21 +3679,24 @@ private fun BridgeSettings(
             title = { Text("Включить Shizuku-мост?") },
             text = {
                 Text(
-                    "Команды будут выполняться с ADB-правами через Shizuku и rish. " +
-                            "Нужны установленный Shizuku, Termux-мост и настроенный rish " +
-                            "в Termux. Это даёт pm, am, settings и cmd."
+                    "Команды будут выполняться с ADB-правами напрямую через Shizuku Binder API " +
+                            "(без Termux). Это даёт pm, am, settings, cmd и управление системой."
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         viewModel.updateSettings(
-                            appSettings.copy(
-                                shizukuEnabled = true,
-                                termuxEnabled = true
-                            )
+                            appSettings.copy(shizukuEnabled = true)
                         )
                         showShizukuWarning = false
+                        // Если сервис Shizuku уже запущен, сразу предложим выдать доступ в один тап.
+                        val current = ShizukuBridge.refreshStatus(context)
+                        if (current.state == ShizukuState.PERMISSION_REQUIRED) {
+                            ShizukuBridge.requestPermission(context) {
+                                bridgeRefreshTick++
+                            }
+                        }
                     }
                 ) {
                     Text("Включить", color = MaterialTheme.colorScheme.error)
@@ -4523,7 +4615,40 @@ private fun TtsSettingsCard(
 ) {
     val availableVoices by viewModel.availableVoices.collectAsState()
 
-    SettingsGroup("Озвучка и речь (TTS)") {
+    SettingsGroup("Голос и диктовка") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Полировать диктовку моделью",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = TypeScale.body
+                )
+                Text(
+                    text = if (appSettings.voicePolishWithModel) {
+                        "После завершения записи текущая модель уточнит пунктуацию"
+                    } else {
+                        "Непрерывная запись и базовая пунктуация работают локально"
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption
+                )
+            }
+            Switch(
+                checked = appSettings.voicePolishWithModel,
+                onCheckedChange = {
+                    viewModel.updateSettings(appSettings.copy(voicePolishWithModel = it))
+                },
+                colors = runnerSwitchColors()
+            )
+        }
+
+        SettingsDivider()
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -6109,6 +6234,40 @@ private fun AccessSettings(
                             } else {
                                 viewModel.updateSettings(appSettings.copy(liveFullAccess = false))
                             }
+                        },
+                        colors = runnerSwitchColors()
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                SettingsDivider()
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Разметка экрана Set-of-Mark",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = TypeScale.body,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Рисует бирки #1, #2, #3 поверх скриншота для vision-модели — " +
+                                    "помогает точно кликать в WebView, картах и кнопках без текста (Android 11+).",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = TypeScale.caption,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = appSettings.liveSetOfMarkEnabled,
+                        onCheckedChange = { checked ->
+                            viewModel.updateSettings(appSettings.copy(liveSetOfMarkEnabled = checked))
                         },
                         colors = runnerSwitchColors()
                     )

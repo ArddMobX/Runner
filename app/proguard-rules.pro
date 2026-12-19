@@ -16,6 +16,9 @@
 -keep class com.runner.app.MainActivity { *; }
 -keep class com.runner.app.ui.OverlayActivity { *; }
 -keep class com.runner.app.service.** { *; }
+-keep class com.runner.app.shizuku.** { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
 -keep class com.runner.app.data.db.** { *; }
 -keep class * extends androidx.room.RoomDatabase { *; }
 

@@ -1,6 +1,7 @@
 package com.runner.app
 
 import android.app.Application
+import com.runner.app.tools.ShizukuBridge
 import com.runner.app.util.CrashReportManager
 
 /**
@@ -11,5 +12,6 @@ class RunnerApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashReportManager.init(this)
+        ShizukuBridge.init(this)
     }
 }

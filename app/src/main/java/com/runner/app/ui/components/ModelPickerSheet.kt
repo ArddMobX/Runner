@@ -4,6 +4,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,6 +72,9 @@ import com.runner.app.data.ModelInfo
 import com.runner.app.data.Provider
 import com.runner.app.data.ReasoningEffort
 import com.runner.app.data.ReasoningEffortPolicy
+import com.runner.app.ui.theme.MotionSettings
+import com.runner.app.ui.theme.MotionTokens
+import com.runner.app.ui.theme.bounceClick
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.ui.theme.TypeScale
@@ -198,13 +210,19 @@ fun ModelPickerSheet(
                     .padding(start = 20.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (manualMode) "Свой ID модели" else "Модель",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = TypeScale.title,
-                    fontWeight = FontWeight.Medium,
+                AnimatedContent(
+                    targetState = manualMode,
+                    transitionSpec = { MotionTokens.sharedAxisTitleTransition(forward = targetState) },
+                    label = "model_picker_title",
                     modifier = Modifier.weight(1f)
-                )
+                ) { isManual ->
+                    Text(
+                        text = if (isManual) "Свой ID модели" else "Модель",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = TypeScale.title,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
                 if (manualMode) {
                     TextButton(onClick = { manualMode = false }) {
                         Text("К списку", color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
@@ -221,25 +239,37 @@ fun ModelPickerSheet(
                         },
                         enabled = !isLoading
                     ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 1.8.dp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        } else {
-                            Icon(
-                                imageVector = RunnerIcons.Refresh,
-                                contentDescription = "Обновить список",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        AnimatedContent(
+                            targetState = isLoading,
+                            transitionSpec = { MotionTokens.iconSwapTransition() },
+                            label = "model_picker_refresh"
+                        ) { loading ->
+                            if (loading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = RunnerIcons.Refresh,
+                                    contentDescription = "Обновить список",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (manualMode) {
+            AnimatedContent(
+                targetState = manualMode,
+                transitionSpec = { MotionTokens.sharedAxisXTransition(forward = targetState) },
+                label = "model_picker_body",
+                modifier = Modifier.weight(1f)
+            ) { isManual ->
+            if (isManual) {
                 val targetProvider = currentProvider ?: activeProvider
                 ManualIdEntry(
                     value = manualId,
@@ -252,9 +282,8 @@ fun ModelPickerSheet(
                     },
                     enabled = targetProvider != null
                 )
-                return@Column
-            }
-
+            } else {
+            Column(modifier = Modifier.fillMaxWidth()) {
             // Провайдеры
             Row(
                 modifier = Modifier
@@ -270,22 +299,27 @@ fun ModelPickerSheet(
                         prov.models.count { favoriteModels.contains("${prov.id}:${it.id}") || favoriteModels.contains(it.id) }
                     }
                 }
+                val favBg by animateColorAsState(
+                    targetValue = if (favoritesSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+                    animationSpec = MotionTokens.effectsFast(),
+                    label = "fav_tab_bg"
+                )
+                val favBorder by animateColorAsState(
+                    targetValue = if (favoritesSelected) Color(0xFFFFB800).copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    animationSpec = MotionTokens.effectsFast(),
+                    label = "fav_tab_border"
+                )
+                val favTint by animateColorAsState(
+                    targetValue = if (favoritesSelected) Color(0xFFFFB800) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    animationSpec = MotionTokens.effectsFast(),
+                    label = "fav_tab_tint"
+                )
                 Box(
                     modifier = Modifier
                         .clip(RunnerShapes.small)
-                        .background(
-                            if (favoritesSelected) MaterialTheme.colorScheme.surfaceContainerHigh
-                            else MaterialTheme.colorScheme.surfaceContainer
-                        )
-                        .border(
-                            BorderStroke(
-                                1.dp,
-                                if (favoritesSelected) Color(0xFFFFB800).copy(alpha = 0.65f)
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                            ),
-                            RunnerShapes.small
-                        )
-                        .clickable {
+                        .background(favBg)
+                        .border(BorderStroke(1.dp, favBorder), RunnerShapes.small)
+                        .bounceClick(scaleDown = 0.95f) {
                             selectedProviderId = FAVORITES_PROVIDER_ID
                             query = ""
                         }
@@ -295,7 +329,7 @@ fun ModelPickerSheet(
                         Icon(
                             imageVector = RunnerIcons.StarFilled,
                             contentDescription = null,
-                            tint = if (favoritesSelected) Color(0xFFFFB800) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = favTint,
                             modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -310,22 +344,27 @@ fun ModelPickerSheet(
 
                 // Вкладка "Все"
                 val allSelected = isAllSelected
+                val allBg by animateColorAsState(
+                    targetValue = if (allSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+                    animationSpec = MotionTokens.effectsFast(),
+                    label = "all_tab_bg"
+                )
+                val allBorder by animateColorAsState(
+                    targetValue = if (allSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    animationSpec = MotionTokens.effectsFast(),
+                    label = "all_tab_border"
+                )
+                val allContentColor by animateColorAsState(
+                    targetValue = if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    animationSpec = MotionTokens.effectsFast(),
+                    label = "all_tab_content"
+                )
                 Box(
                     modifier = Modifier
                         .clip(RunnerShapes.small)
-                        .background(
-                            if (allSelected) MaterialTheme.colorScheme.surfaceContainerHigh
-                            else MaterialTheme.colorScheme.surfaceContainer
-                        )
-                        .border(
-                            BorderStroke(
-                                1.dp,
-                                if (allSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                            ),
-                            RunnerShapes.small
-                        )
-                        .clickable {
+                        .background(allBg)
+                        .border(BorderStroke(1.dp, allBorder), RunnerShapes.small)
+                        .bounceClick(scaleDown = 0.95f) {
                             selectedProviderId = ALL_PROVIDERS_ID
                             query = ""
                         }
@@ -341,7 +380,7 @@ fun ModelPickerSheet(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Все",
-                            color = if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            color = allContentColor,
                             fontSize = TypeScale.caption,
                             fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium
                         )
@@ -353,23 +392,28 @@ fun ModelPickerSheet(
                     val providerLogo = remember(item.id, item.name, item.baseUrl) {
                         ProviderLogos.forProvider(item.id, item.name, item.baseUrl)
                     }
+                    val tabBg by animateColorAsState(
+                        targetValue = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+                        animationSpec = MotionTokens.effectsFast(),
+                        label = "prov_tab_bg"
+                    )
+                    val tabBorder by animateColorAsState(
+                        targetValue = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        animationSpec = MotionTokens.effectsFast(),
+                        label = "prov_tab_border"
+                    )
+                    val tabText by animateColorAsState(
+                        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        animationSpec = MotionTokens.effectsFast(),
+                        label = "prov_tab_text"
+                    )
 
                     Box(
                         modifier = Modifier
                             .clip(RunnerShapes.small)
-                            .background(
-                                if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh
-                                else MaterialTheme.colorScheme.surfaceContainer
-                            )
-                            .border(
-                                BorderStroke(
-                                    1.dp,
-                                    if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                ),
-                                RunnerShapes.small
-                            )
-                            .clickable {
+                            .background(tabBg)
+                            .border(BorderStroke(1.dp, tabBorder), RunnerShapes.small)
+                            .bounceClick(scaleDown = 0.95f) {
                                 selectedProviderId = item.id
                                 query = ""
                             }
@@ -403,7 +447,7 @@ fun ModelPickerSheet(
                             }
                             Text(
                                 text = item.name,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                color = tabText,
                                 fontSize = TypeScale.caption,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                             )
@@ -529,6 +573,9 @@ fun ModelPickerSheet(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), thickness = 0.5.dp)
                     }
                 }
+            }
+            }
+            }
             }
         }
     }
@@ -666,26 +713,46 @@ private fun ModelRow(
             Spacer(modifier = Modifier.width(6.dp))
         }
 
-        if (isActive) {
-            Icon(
-                imageVector = RunnerIcons.Check,
-                contentDescription = "Выбрана",
-                tint = StatusSuccess,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
+        AnimatedVisibility(
+            visible = isActive,
+            enter = if (MotionSettings.enabled) {
+                scaleIn(initialScale = 0.72f, animationSpec = MotionTokens.spatialFast()) + fadeIn(MotionTokens.effectsFast())
+            } else {
+                EnterTransition.None
+            },
+            exit = if (MotionSettings.enabled) {
+                scaleOut(targetScale = 0.72f, animationSpec = MotionTokens.spatialFast()) + fadeOut(MotionTokens.effectsFast())
+            } else {
+                ExitTransition.None
+            }
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = RunnerIcons.Check,
+                    contentDescription = "Выбрана",
+                    tint = StatusSuccess,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+            }
         }
 
         IconButton(
             onClick = onToggleFavorite,
             modifier = Modifier.size(34.dp)
         ) {
-            Icon(
-                imageVector = if (isFavorite) RunnerIcons.StarFilled else RunnerIcons.Star,
-                contentDescription = if (isFavorite) "Удалить из избранного" else "В избранное",
-                tint = if (isFavorite) Color(0xFFFFB800) else MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(17.dp)
-            )
+            AnimatedContent(
+                targetState = isFavorite,
+                transitionSpec = { MotionTokens.iconSwapTransition() },
+                label = "model_favorite_star"
+            ) { fav ->
+                Icon(
+                    imageVector = if (fav) RunnerIcons.StarFilled else RunnerIcons.Star,
+                    contentDescription = if (fav) "Удалить из избранного" else "В избранное",
+                    tint = if (fav) Color(0xFFFFB800) else MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
         }
 
         IconButton(

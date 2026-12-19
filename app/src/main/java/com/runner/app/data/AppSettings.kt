@@ -120,8 +120,8 @@ data class AppSettings(
      */
     val termuxEnabled: Boolean = false,
     /**
-     * Shizuku-мост через `rish` в Termux. Даёт ADB-команды: pm, am, settings, cmd.
-     * Требует установленный Shizuku и настроенный rish.
+     * Прямой Shizuku-мост через Binder API (UserService) без Termux, с резервом rish.
+     * Даёт ADB-команды: pm, am, settings, cmd.
      */
     val shizukuEnabled: Boolean = false,
     /**
@@ -150,6 +150,8 @@ data class AppSettings(
     val trashRetentionDays: Int = DEFAULT_TRASH_RETENTION_DAYS,
     /** Автоматически озвучивать ответы модели голосом (TTS). */
     val autoSpeakResponses: Boolean = false,
+    /** Полировать пунктуацию надиктованного текста активной моделью после завершения записи. */
+    val voicePolishWithModel: Boolean = false,
     /** Держать экран включённым, пока агент выполняет задачу. */
     val keepScreenOnWhileRunning: Boolean = true,
     /** Рабочая папка проекта по умолчанию (пусто = /storage/emulated/0). */
@@ -215,6 +217,11 @@ data class AppSettings(
     val liveFullAccess: Boolean = false,
     /** Live: подтверждать каждое действие, а не только рискованные. */
     val liveConfirmEveryStep: Boolean = false,
+    /**
+     * Live: Set-of-Mark (SoM) — рисовать цветные бирки #1, #2, #3 поверх скриншота
+     * для vision-модели на каждом ui_inspect (Android 11+).
+     */
+    val liveSetOfMarkEnabled: Boolean = true,
     /**
      * Уровень размышлений (Reasoning Effort) для моделей с его поддержкой.
      * Пусто = автоматический выбор по умолчанию модели; иначе apiValue (none/minimal/low/medium/high/xhigh/max).
@@ -335,6 +342,9 @@ data class AppSettings(
                     "или нужного элемента нет в списке; не проверяй один и тот же экран без причины. " +
                     "Не кликай по координатам, если есть element_id. Не угадывай: если элемента нет в списке, " +
                     "прокрути экран и снова вызови ui_inspect. " +
+                    "Если после ui_inspect приложен Set-of-Mark скриншот с цветными бирками #1, #2, #3, " +
+                    "сверяйся с ним (особенно в WebView, картах и кнопках без текста) и передавай номер " +
+                    "бирки как element_id в ui_click, ui_long_click или ui_type. " +
                     "Для поиска и открытия сначала используй open_app или open_url с готовой ссылкой, " +
                     "ручную навигацию оставляй на случай, когда без неё нельзя. " +
                     "Готовые ссылки: YouTube https://www.youtube.com/results?search_query=..., " +
@@ -359,7 +369,7 @@ data class AppSettings(
                или в приложении, которое её обрабатывает).
             6. Связь и звонки: call_phone (реальный телефонный вызов по номеру или имени контакта), search_contacts (поиск в телефонной книге).
             7. Termux и Shizuku: termux_run (pkg, apt, python, ffmpeg в окружении Termux),
-               shizuku_run (ADB-команды pm, am, settings, cmd через Shizuku и rish).
+               shizuku_run (ADB-команды pm, am, settings, cmd напрямую через Shizuku без Termux).
 
             ПРАВИЛА:
             - «Позвони X» или «Набери X» — сразу вызывай call_phone. Если указано имя контакта, call_phone сам найдёт его в контактах и совершит вызов. Если у контакта несколько номеров или найдено несколько совпадений, инструмент вернёт список — вежливо уточни у пользователя нужный номер. Если пользователь просит просто найти номер или контакт, используй search_contacts.
@@ -641,6 +651,7 @@ class SettingsStore(context: Context) {
                 AppSettings.DEFAULT_TRASH_RETENTION_DAYS
             ),
             autoSpeakResponses = prefs.getBoolean(KEY_AUTO_SPEAK, false),
+            voicePolishWithModel = prefs.getBoolean(KEY_VOICE_POLISH_WITH_MODEL, false),
             keepScreenOnWhileRunning = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
             defaultWorkingDir = prefs.getString(KEY_DEFAULT_WORKING_DIR, "").orEmpty(),
             autoApproveInWorkingDir = prefs.getBoolean(KEY_AUTO_APPROVE_IN_WORKING_DIR, false),
@@ -670,6 +681,7 @@ class SettingsStore(context: Context) {
             liveMaxSteps = prefs.getInt(KEY_LIVE_MAX_STEPS, 0).coerceAtLeast(0),
             liveFullAccess = prefs.getBoolean(KEY_LIVE_FULL_ACCESS, false),
             liveConfirmEveryStep = prefs.getBoolean(KEY_LIVE_CONFIRM_EVERY_STEP, false),
+            liveSetOfMarkEnabled = prefs.getBoolean(KEY_LIVE_SET_OF_MARK_ENABLED, true),
             reasoningEffort = prefs.getString(KEY_REASONING_EFFORT, "").orEmpty()
         )
     }
@@ -725,6 +737,7 @@ class SettingsStore(context: Context) {
             .putInt(KEY_CONTEXT_BUDGET, settings.contextBudgetChars)
             .putInt(KEY_TRASH_RETENTION_DAYS, settings.trashRetentionDays)
             .putBoolean(KEY_AUTO_SPEAK, settings.autoSpeakResponses)
+            .putBoolean(KEY_VOICE_POLISH_WITH_MODEL, settings.voicePolishWithModel)
             .putBoolean(KEY_KEEP_SCREEN_ON, settings.keepScreenOnWhileRunning)
             .putString(KEY_DEFAULT_WORKING_DIR, settings.defaultWorkingDir)
             .putBoolean(KEY_AUTO_APPROVE_IN_WORKING_DIR, settings.autoApproveInWorkingDir)
@@ -753,6 +766,7 @@ class SettingsStore(context: Context) {
             .putInt(KEY_LIVE_MAX_STEPS, settings.liveMaxSteps)
             .putBoolean(KEY_LIVE_FULL_ACCESS, settings.liveFullAccess)
             .putBoolean(KEY_LIVE_CONFIRM_EVERY_STEP, settings.liveConfirmEveryStep)
+            .putBoolean(KEY_LIVE_SET_OF_MARK_ENABLED, settings.liveSetOfMarkEnabled)
             .putString(KEY_REASONING_EFFORT, settings.reasoningEffort)
 
         if (encryptedHeaders != null) {
@@ -838,6 +852,7 @@ class SettingsStore(context: Context) {
         const val KEY_CONTEXT_BUDGET = "context_budget_chars"
         const val KEY_TRASH_RETENTION_DAYS = "trash_retention_days"
         const val KEY_AUTO_SPEAK = "auto_speak_responses"
+        const val KEY_VOICE_POLISH_WITH_MODEL = "voice_polish_with_model"
         const val KEY_KEEP_SCREEN_ON = "keep_screen_on_while_running"
         const val KEY_DEFAULT_WORKING_DIR = "default_working_dir"
         const val KEY_AUTO_APPROVE_IN_WORKING_DIR = "auto_approve_in_working_dir"
@@ -866,6 +881,7 @@ class SettingsStore(context: Context) {
         const val KEY_LIVE_MAX_STEPS = "live_max_steps"
         const val KEY_LIVE_FULL_ACCESS = "live_full_access"
         const val KEY_LIVE_CONFIRM_EVERY_STEP = "live_confirm_every_step"
+        const val KEY_LIVE_SET_OF_MARK_ENABLED = "live_set_of_mark_enabled"
         const val KEY_REASONING_EFFORT = "reasoning_effort"
 
         private fun parseCustomSuggestions(json: String?): List<String> {

@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import com.runner.app.data.WebSource
 import com.runner.app.util.ContactManager
 import com.runner.app.util.CrashReportManager
+import com.runner.app.util.SetOfMarkOverlay
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
@@ -756,11 +757,12 @@ object ToolDispatcher {
             required = listOf("command")
         ))
 
-        // 14c. shizuku_run — ADB-команды через Shizuku и rish в Termux.
+        // 14c. shizuku_run — ADB-команды напрямую через Shizuku Binder API (с резервом rish).
         tools.put(createToolFunction(
             name = "shizuku_run",
-            description = "Выполняет команду с ADB-правами через Shizuku и rish в Termux: pm, am, " +
-                    "settings, cmd и подобные. Требует установленный Shizuku и настроенный rish.",
+            description = "Выполняет команду с ADB-правами напрямую через Shizuku Binder API " +
+                    "(без Termux; при отсутствии прямого доступа возможен резерв через rish в Termux): " +
+                    "pm, am, settings, cmd и подобные.",
             properties = JSONObject().apply {
                 put("command", JSONObject().apply {
                     put("type", "string")
@@ -853,7 +855,8 @@ object ToolDispatcher {
         tools.put(createToolFunction(
             name = "ui_inspect",
             description = "Анализирует текущий экран Android через службу специальных возможностей. " +
-                    "Возвращает список видимых элементов с их ID (#1, #2...), типами, текстом и координатами для взаимодействия.",
+                    "Возвращает список видимых элементов с их ID (#1, #2...), типами, текстом и координатами. " +
+                    "При активном Set-of-Mark сразу следом прикладывается скриншот с цветными бирками #id поверх кнопок.",
             properties = JSONObject()
         ))
 
@@ -1292,16 +1295,20 @@ object ToolDispatcher {
         liveFullAccess: Boolean = false,
         /** Live: подтверждать каждое действие, а не только рискованные. */
         liveConfirmEveryStep: Boolean = false,
+        /** Live: делать Set-of-Mark скриншот с бирками #id на ui_inspect. */
+        liveSetOfMarkEnabled: Boolean = false,
         /** Ключ Tavily для веб-поиска. Пусто — используется DuckDuckGo без ключа. */
         webSearchApiKey: String = "",
         /** Termux-мост включён пользователем. */
         termuxEnabled: Boolean = false,
-        /** Shizuku-мост через rish включён пользователем. */
+        /** Shizuku-мост включён пользователем. */
         shizukuEnabled: Boolean = false,
         /** Проверка «пользователь нажал Стоп» для долгих Termux/Shizuku-команд. */
         shouldStop: () -> Boolean = { false },
         /** Источники, найденные веб-инструментами: UI складывает их в сообщение. */
-        onWebSources: (List<WebSource>) -> Unit = {}
+        onWebSources: (List<WebSource>) -> Unit = {},
+        /** Готовый Set-of-Mark скриншот (data URL и число бирок) после ui_inspect. */
+        onSomScreenshot: ((dataUrl: String, markedCount: Int) -> Unit)? = null
     ): String = withContext(Dispatchers.IO) {
         val cleanToolName = toolName.substringAfterLast(":")
         CrashReportManager.log("Tool", "Вызов: $cleanToolName")
@@ -1478,7 +1485,7 @@ object ToolDispatcher {
                     }
                 }
 
-                // Shizuku: ADB-команды через rish в Termux.
+                // Shizuku: прямой Binder API (UserService) или резервный rish в Termux.
                 "shizuku_run" -> {
                     if (!shizukuEnabled) {
                         "Shizuku-мост выключен. Включите его в настройках агента."
@@ -1518,7 +1525,34 @@ object ToolDispatcher {
                                 "ui_inspect: ${res.formattedHierarchy.length} символов, " +
                                         "${res.nodes.size} элементов"
                             )
-                            res.formattedHierarchy
+                            var outputText = res.formattedHierarchy
+                            if (liveSetOfMarkEnabled && onSomScreenshot != null && res.nodes.isNotEmpty()) {
+                                val screenshot = service.captureScreenBitmap()
+                                if (screenshot != null) {
+                                    val annotated = try {
+                                        withContext(Dispatchers.Default) {
+                                            SetOfMarkOverlay.annotateAndEncode(
+                                                source = screenshot,
+                                                nodes = res.nodes,
+                                                screenWidth = res.screenWidth,
+                                                screenHeight = res.screenHeight
+                                            )
+                                        }
+                                    } finally {
+                                        screenshot.recycle()
+                                    }
+                                    if (annotated != null) {
+                                        onSomScreenshot(annotated.dataUrl, annotated.markedCount)
+                                        CrashReportManager.log(
+                                            "Live",
+                                            "ui_inspect SoM: ${annotated.markedCount} бирок (${annotated.width}x${annotated.height})"
+                                        )
+                                        outputText = outputText.trimEnd() +
+                                                "\n[Set-of-Mark: приложен скриншот с ${annotated.markedCount} цветными бирками #id поверх интерактивных элементов]"
+                                    }
+                                }
+                            }
+                            outputText
                         }
                         is com.runner.app.service.RunnerAccessibilityService.ScreenInspectionResult.SecurityBlocked -> {
                             com.runner.app.ui.LiveAgentManager.stop(res.reason, isError = true)
@@ -4534,9 +4568,9 @@ object ToolDispatcher {
                 CriticalActionInfo(
                     title = "Команда через Shizuku",
                     details = "Команда: ${command.take(800)}",
-                    warning = "Выполняется с ADB-правами через Shizuku и rish. " +
+                    warning = "Выполняется с ADB-правами напрямую через Shizuku. " +
                             "Такие команды могут менять системные настройки и приложения.",
-                    preview = "Shizuku: rish -c \"${command.take(120)}\""
+                    preview = "Shizuku: ${command.take(120)}"
                 )
             }
             else -> CriticalActionInfo(

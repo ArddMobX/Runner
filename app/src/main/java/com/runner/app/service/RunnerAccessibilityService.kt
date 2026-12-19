@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityService.GestureResultCallback
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -11,11 +12,13 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
+import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.runner.app.ui.LiveAgentManager
 import com.runner.app.util.CrashReportManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -325,11 +328,98 @@ class RunnerAccessibilityService : AccessibilityService() {
             ScreenInspectionResult.Success(
                 packageName = pkg,
                 formattedHierarchy = formattedTree,
-                nodes = visibleNodes
+                nodes = visibleNodes,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight
             )
         } catch (t: Throwable) {
             ScreenInspectionResult.Error("Ошибка анализа экрана: ${t.localizedMessage ?: t.javaClass.simpleName}")
         }
+    }
+
+    /**
+     * Делает снимок экрана через встроенный API AccessibilityService (Android 11+)
+     * без диалога MediaProjection. Используется для Set-of-Mark разметки в Live-режиме.
+     *
+     * Вызывается строго ПОСЛЕ [dumpScreenHierarchy] (которая уже проверила отсутствие
+     * банковских окон и полей пароля). На Android < 11 или при запрете возвращает `null`.
+     */
+    suspend fun captureScreenBitmap(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (activeScreenSecurityBlockReason() != null) return null
+
+        val first = takeScreenshotOnce()
+        if (first is ScreenshotAttempt.Ok) return first.bitmap
+        if (first is ScreenshotAttempt.RateLimited) {
+            // Android ограничивает частоту takeScreenshot примерно 1 раз в секунду.
+            delay(450L)
+            if (activeScreenSecurityBlockReason() != null) return null
+            val retry = takeScreenshotOnce()
+            if (retry is ScreenshotAttempt.Ok) return retry.bitmap
+        }
+        return null
+    }
+
+    private sealed class ScreenshotAttempt {
+        data class Ok(val bitmap: Bitmap) : ScreenshotAttempt()
+        object RateLimited : ScreenshotAttempt()
+        object Failed : ScreenshotAttempt()
+    }
+
+    private suspend fun takeScreenshotOnce(): ScreenshotAttempt {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ScreenshotAttempt.Failed
+        return withTimeoutOrNull(SCREENSHOT_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val buffer = screenshot.hardwareBuffer
+                                val colorSpace = screenshot.colorSpace
+                                val softwareCopy = try {
+                                    val wrapped = Bitmap.wrapHardwareBuffer(buffer, colorSpace)
+                                    if (wrapped != null) {
+                                        try {
+                                            wrapped.copy(Bitmap.Config.ARGB_8888, true)
+                                        } finally {
+                                            wrapped.recycle()
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                } catch (_: Throwable) {
+                                    null
+                                } finally {
+                                    runCatching { buffer.close() }
+                                }
+                                if (cont.isActive) {
+                                    cont.resume(
+                                        if (softwareCopy != null) ScreenshotAttempt.Ok(softwareCopy)
+                                        else ScreenshotAttempt.Failed
+                                    )
+                                } else {
+                                    softwareCopy?.recycle()
+                                }
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                if (!cont.isActive) return
+                                val result = if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                                    ScreenshotAttempt.RateLimited
+                                } else {
+                                    ScreenshotAttempt.Failed
+                                }
+                                cont.resume(result)
+                            }
+                        }
+                    )
+                } catch (_: Throwable) {
+                    if (cont.isActive) cont.resume(ScreenshotAttempt.Failed)
+                }
+            }
+        } ?: ScreenshotAttempt.Failed
     }
 
     /**
@@ -1148,6 +1238,7 @@ class RunnerAccessibilityService : AccessibilityService() {
          * превращалось в вечно висящий шаг задачи.
          */
         private const val GESTURE_TIMEOUT_MS = 3_000L
+        private const val SCREENSHOT_TIMEOUT_MS = 2_500L
 
         /** Сколько живёт кэш #id, прежде чем попросить новый ui_inspect. */
         private const val CACHE_TTL_MS = 60_000L
@@ -1257,7 +1348,9 @@ class RunnerAccessibilityService : AccessibilityService() {
         data class Success(
             val packageName: String,
             val formattedHierarchy: String,
-            val nodes: List<NodeEntry>
+            val nodes: List<NodeEntry>,
+            val screenWidth: Int = 0,
+            val screenHeight: Int = 0
         ) : ScreenInspectionResult()
 
         data class SecurityBlocked(val reason: String) : ScreenInspectionResult()

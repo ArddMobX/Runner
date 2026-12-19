@@ -2,10 +2,13 @@ package com.runner.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,10 +68,12 @@ import androidx.compose.ui.unit.sp
 import com.runner.app.data.InstructionProfile
 import com.runner.app.data.db.SessionEntity
 import com.runner.app.ui.theme.GoogleSansDisplay
+import com.runner.app.ui.theme.MotionSettings
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.TypeScale
 import com.runner.app.ui.theme.bounceClick
+import com.runner.app.ui.theme.bounceOnPress
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -135,10 +140,12 @@ internal fun formatActiveProfileBadge(
  * - чистая плоская история чатов (действия по long-press);
  * - нижняя панель под большой палец: круглая кнопка Настроек слева и пилюля «+ Новый чат» справа.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AppDrawerContent(
     sessions: List<SessionEntity>,
     currentSessionId: String?,
+    isDrawerOpen: Boolean = true,
     query: String,
     /** id сессии → строка, в которой нашлось совпадение (поиск идёт и по тексту). */
     snippets: Map<String, String> = emptyMap(),
@@ -165,6 +172,15 @@ fun AppDrawerContent(
     LaunchedEffect(query) {
         if (query.isNotEmpty()) {
             searchExpanded = true
+        }
+    }
+
+    // При закрытии бокового меню сворачиваем поле поиска, чтобы при следующем открытии
+    // клавиатура не выскакивала сама собой.
+    LaunchedEffect(isDrawerOpen) {
+        if (!isDrawerOpen && searchExpanded) {
+            if (query.isNotEmpty()) onQueryChange("")
+            searchExpanded = false
         }
     }
 
@@ -253,12 +269,16 @@ fun AppDrawerContent(
             }
         }
 
-        // История чатов
-        if (sessions.isEmpty()) {
+        // История чатов: плавная смена «пусто ↔ список» и анимация перемещения при закреплении/удалении
+        AnimatedContent(
+            targetState = sessions.isEmpty(),
+            transitionSpec = { MotionTokens.contentSwapTransition() },
+            modifier = Modifier.weight(1f),
+            label = "drawer_sessions_state"
+        ) { empty ->
+        if (empty) {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -268,7 +288,8 @@ fun AppDrawerContent(
                 )
             }
         } else {
-            LazyColumn(modifier = Modifier.weight(1f)) {
+            val motionEnabled = MotionSettings.enabled
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
                 if (pinnedSessions.isNotEmpty()) {
                     item(key = "header_pinned") {
                         Text(
@@ -277,7 +298,15 @@ fun AppDrawerContent(
                             fontSize = TypeScale.micro,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.7.sp,
-                            modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp)
+                            modifier = Modifier
+                                .then(
+                                    if (motionEnabled) {
+                                        Modifier.animateItemPlacement(MotionTokens.spatialDefault())
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(start = 20.dp, top = 14.dp, bottom = 6.dp)
                         )
                     }
 
@@ -290,7 +319,12 @@ fun AppDrawerContent(
                                 formatSessionTime(session.updatedAt, zone)
                             },
                             onOpen = { onOpenSession(session.id) },
-                            onLongPress = { actionSession = session }
+                            onLongPress = { actionSession = session },
+                            modifier = if (motionEnabled) {
+                                Modifier.animateItemPlacement(MotionTokens.spatialDefault())
+                            } else {
+                                Modifier
+                            }
                         )
                     }
                 }
@@ -306,7 +340,15 @@ fun AppDrawerContent(
                             fontSize = TypeScale.micro,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.7.sp,
-                            modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp)
+                            modifier = Modifier
+                                .then(
+                                    if (motionEnabled) {
+                                        Modifier.animateItemPlacement(MotionTokens.spatialDefault())
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(start = 20.dp, top = 14.dp, bottom = 6.dp)
                         )
                     }
 
@@ -319,7 +361,12 @@ fun AppDrawerContent(
                                 formatSessionTime(session.updatedAt, zone)
                             },
                             onOpen = { onOpenSession(session.id) },
-                            onLongPress = { actionSession = session }
+                            onLongPress = { actionSession = session },
+                            modifier = if (motionEnabled) {
+                                Modifier.animateItemPlacement(MotionTokens.spatialDefault())
+                            } else {
+                                Modifier
+                            }
                         )
                     }
                 }
@@ -328,6 +375,7 @@ fun AppDrawerContent(
                     Spacer(modifier = Modifier.height(10.dp))
                 }
             }
+        }
         }
 
         HorizontalDivider(
@@ -532,7 +580,7 @@ private fun DrawerShortcutRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RunnerShapes.large)
-            .clickable(onClick = onClick)
+            .bounceClick(scaleDown = 0.97f, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -691,30 +739,39 @@ private fun SessionRow(
     timeLabel: String,
     snippet: String? = null,
     onOpen: () -> Unit,
-    onLongPress: () -> Unit
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
     val isLiveSession = remember(session.title, session.contextJson) {
         session.title.startsWith("⚡ Live") || session.title.contains("Live") || session.contextJson.contains("\"ui_")
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 1.5.dp)
     ) {
-        val itemBg = if (isCurrent) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-        } else {
-            Color.Transparent
-        }
+        val itemBg by animateColorAsState(
+            targetValue = if (isCurrent) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+            } else {
+                Color.Transparent
+            },
+            animationSpec = MotionTokens.effectsFast(),
+            label = "session_row_bg"
+        )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .bounceOnPress(interactionSource, scaleDown = 0.975f)
                 .clip(RunnerShapes.large)
                 .background(itemBg)
                 .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
                     onClick = onOpen,
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)

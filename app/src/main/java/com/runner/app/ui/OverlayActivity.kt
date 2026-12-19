@@ -309,7 +309,11 @@ private fun OverlayScreen(
             viewModel.startVoiceInput(
                 onPartialResult = { inputState.setText(it) },
                 onFinalResult = { inputState.setText(it) },
-                onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+                onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
+                initialText = inputState.text,
+                onPolishedResult = { rawFinal, polished ->
+                    if (inputState.text == rawFinal) inputState.setText(polished)
+                }
             )
         } else {
             Toast.makeText(context, "Требуется разрешение на запись аудио для голосового ввода", Toast.LENGTH_SHORT).show()
@@ -363,7 +367,11 @@ private fun OverlayScreen(
                 viewModel.startVoiceInput(
                     onPartialResult = { inputState.setText(it) },
                     onFinalResult = { inputState.setText(it) },
-                    onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+                    onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
+                    initialText = inputState.text,
+                    onPolishedResult = { rawFinal, polished ->
+                        if (inputState.text == rawFinal) inputState.setText(polished)
+                    }
                 )
             } else {
                 micLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -831,7 +839,11 @@ private fun OverlayScreen(
                             viewModel.startVoiceInput(
                                 onPartialResult = { inputState.setText(it) },
                                 onFinalResult = { inputState.setText(it) },
-                                onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+                                onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
+                                initialText = inputState.text,
+                                onPolishedResult = { rawFinal, polished ->
+                                    if (inputState.text == rawFinal) inputState.setText(polished)
+                                }
                             )
                         } else {
                             micLauncher.launch(Manifest.permission.RECORD_AUDIO)

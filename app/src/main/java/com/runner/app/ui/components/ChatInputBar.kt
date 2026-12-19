@@ -10,7 +10,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -18,9 +22,16 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +39,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -132,6 +144,7 @@ import com.runner.app.ui.theme.TypeScale
 import com.runner.app.ui.theme.accessibleMinHeight
 import com.runner.app.ui.theme.accessibleTouchSize
 import com.runner.app.ui.theme.bounceClick
+import com.runner.app.ui.theme.bounceOnPress
 import com.runner.app.util.DocumentExtractor
 import com.runner.app.util.ImageUtils
 import com.runner.app.util.StoragePathUtils
@@ -753,6 +766,7 @@ fun ChatInputBar(
                     BorderStroke(0.8.dp, borderColor),
                     RunnerShapes.extraLarge
                 )
+                .animateContentSize(animationSpec = MotionTokens.spatialFast())
         ) {
             // Прикреплённые фото, файлы и фрагменты буфера — внутри верхней зоны композера
             AnimatedVisibility(
@@ -874,18 +888,25 @@ fun ChatInputBar(
                 decorationBox = { innerTextField ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (rawText.isEmpty()) {
-                            Text(
-                                text = when {
-                                    isListening -> "Слушаю речь…"
-                                    isRunning && allowInputWhileRunning -> "Следующее сообщение (встанет в очередь)…"
-                                    else -> placeholder ?: "Задать задачу…"
-                                },
-                                color = if (isListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                fontSize = TypeScale.bodyLarge,
-                                lineHeight = 22.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            val activePlaceholder = when {
+                                isListening -> "Слушаю речь…"
+                                isRunning && allowInputWhileRunning -> "Следующее сообщение (встанет в очередь)…"
+                                else -> placeholder ?: "Задать задачу…"
+                            }
+                            Crossfade(
+                                targetState = activePlaceholder,
+                                animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast),
+                                label = "input_placeholder"
+                            ) { labelText ->
+                                Text(
+                                    text = labelText,
+                                    color = if (isListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    fontSize = TypeScale.bodyLarge,
+                                    lineHeight = 22.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         innerTextField()
                     }
@@ -975,24 +996,56 @@ fun ChatInputBar(
                         thinkMenu?.invoke()
                     }
 
-                    if (!isLiveMode && onOpenFolderSheet != null) {
-                        ComposerFolderChip(
-                            workingDir = workingDir,
-                            autoApprove = autoApproveInWorkingDir,
-                            enabled = controlsEnabled,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenFolderSheet()
-                            }
-                        )
+                    AnimatedVisibility(
+                        visible = !isLiveMode && onOpenFolderSheet != null,
+                        enter = if (MotionSettings.enabled) {
+                            fadeIn(MotionTokens.effectsFast()) + expandHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            EnterTransition.None
+                        },
+                        exit = if (MotionSettings.enabled) {
+                            fadeOut(MotionTokens.effectsFast()) + shrinkHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            ExitTransition.None
+                        }
+                    ) {
+                        if (onOpenFolderSheet != null) {
+                            ComposerFolderChip(
+                                workingDir = workingDir,
+                                autoApprove = autoApproveInWorkingDir,
+                                enabled = controlsEnabled,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenFolderSheet()
+                                }
+                            )
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.width(6.dp))
 
-                if (canQueue) {
-                    QueueSendButton(onClick = { handleSend() })
-                    Spacer(modifier = Modifier.width(6.dp))
+                AnimatedVisibility(
+                    visible = canQueue,
+                    enter = if (MotionSettings.enabled) {
+                        scaleIn(initialScale = 0.72f, animationSpec = MotionTokens.spatialFast()) +
+                            fadeIn(MotionTokens.effectsFast()) +
+                            expandHorizontally(MotionTokens.spatialFast())
+                    } else {
+                        EnterTransition.None
+                    },
+                    exit = if (MotionSettings.enabled) {
+                        scaleOut(targetScale = 0.72f, animationSpec = MotionTokens.spatialFast()) +
+                            fadeOut(MotionTokens.effectsFast()) +
+                            shrinkHorizontally(MotionTokens.spatialFast())
+                    } else {
+                        ExitTransition.None
+                    }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        QueueSendButton(onClick = { handleSend() })
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
                 }
 
                 SendMicStopButton(
@@ -1284,21 +1337,30 @@ private fun InputModeChip(
         animationSpec = MotionTokens.effectsFast(),
         label = "mode_chip_content"
     )
+    val chipInteractionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .heightIn(min = accessibleMinHeight())
+            .bounceOnPress(chipInteractionSource, enabled = enabled, scaleDown = 0.94f)
             .clip(shape)
             .background(background)
             .semantics(mergeDescendants = true) { role = Role.Button }
             .then(
                 if (onLongClick != null) {
                     Modifier.combinedClickable(
+                        interactionSource = chipInteractionSource,
+                        indication = LocalIndication.current,
                         enabled = enabled,
                         onClick = onClick,
                         onLongClick = onLongClick
                     )
                 } else {
-                    Modifier.clickable(enabled = enabled, onClick = onClick)
+                    Modifier.clickable(
+                        interactionSource = chipInteractionSource,
+                        indication = LocalIndication.current,
+                        enabled = enabled,
+                        onClick = onClick
+                    )
                 }
             )
             .padding(horizontal = 10.dp, vertical = 6.dp),

@@ -201,7 +201,6 @@ import com.runner.app.ui.theme.GoogleSansDisplay
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.MotionSettings
 import com.runner.app.ui.theme.RunnerShapes
-import com.runner.app.ui.theme.SecondaryMint
 import com.runner.app.ui.theme.Spacing
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.ui.theme.StatusWarning
@@ -310,7 +309,13 @@ fun ChatScreen(
             viewModel.startVoiceInput(
                 onPartialResult = { partial -> inputState.setText(partial) },
                 onFinalResult = { final -> inputState.setText(final) },
-                onError = { error -> Toast.makeText(context, error, Toast.LENGTH_SHORT).show() }
+                onError = { error -> Toast.makeText(context, error, Toast.LENGTH_SHORT).show() },
+                initialText = inputState.text,
+                onPolishedResult = { rawFinal, polished ->
+                    if (inputState.text == rawFinal) {
+                        inputState.setText(polished)
+                    }
+                }
             )
         } else {
             Toast.makeText(context, "Для голосового ввода нужен доступ к микрофону", Toast.LENGTH_SHORT).show()
@@ -1125,25 +1130,55 @@ fun ChatScreen(
                         }
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    if (appSettings.readOnlyMode) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = appSettings.readOnlyMode,
+                        enter = if (MotionSettings.enabled) {
+                            fadeIn(MotionTokens.effectsFast()) + expandHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            EnterTransition.None
+                        },
+                        exit = if (MotionSettings.enabled) {
+                            fadeOut(MotionTokens.effectsFast()) + shrinkHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            ExitTransition.None
+                        }
+                    ) {
                         ReadOnlyBadge()
                     }
                     // Отмена последней обратимой операции. Операция уже была
                     // подтверждена один раз, поэтому кнопка одна и без лишних тапов —
                     // но диалог нужен: одна запись может вернуть десятки файлов.
-                    lastUndoable?.let { entry ->
-                        val undoInteractionSource = remember { MutableInteractionSource() }
-                        IconButton(
-                            onClick = { undoCandidate = entry },
-                            interactionSource = undoInteractionSource,
-                            modifier = Modifier.bounceOnPress(undoInteractionSource)
-                        ) {
-                            Icon(
-                                imageVector = RunnerIcons.Undo,
-                                contentDescription = "Отменить последнюю операцию",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                    var lastVisibleUndo by remember { mutableStateOf(lastUndoable) }
+                    if (lastUndoable != null) {
+                        lastVisibleUndo = lastUndoable
+                    }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = lastUndoable != null,
+                        enter = if (MotionSettings.enabled) {
+                            fadeIn(MotionTokens.effectsFast()) + expandHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            EnterTransition.None
+                        },
+                        exit = if (MotionSettings.enabled) {
+                            fadeOut(MotionTokens.effectsFast()) + shrinkHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            ExitTransition.None
+                        }
+                    ) {
+                        lastVisibleUndo?.let { entry ->
+                            val undoInteractionSource = remember { MutableInteractionSource() }
+                            IconButton(
+                                onClick = { undoCandidate = entry },
+                                interactionSource = undoInteractionSource,
+                                modifier = Modifier.bounceOnPress(undoInteractionSource)
+                            ) {
+                                Icon(
+                                    imageVector = RunnerIcons.Undo,
+                                    contentDescription = "Отменить последнюю операцию",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 },
@@ -1640,7 +1675,13 @@ fun ChatScreen(
                         viewModel.startVoiceInput(
                             onPartialResult = { partial -> inputState.setText(partial) },
                             onFinalResult = { final -> inputState.setText(final) },
-                            onError = { error -> Toast.makeText(context, error, Toast.LENGTH_SHORT).show() }
+                            onError = { error -> Toast.makeText(context, error, Toast.LENGTH_SHORT).show() },
+                            initialText = inputState.text,
+                            onPolishedResult = { rawFinal, polished ->
+                                if (inputState.text == rawFinal) {
+                                    inputState.setText(polished)
+                                }
+                            }
                         )
                     } else {
                         micLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -1753,14 +1794,15 @@ private fun ModelChip(
         modifier = Modifier
             .clip(RunnerShapes.pill)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
-            .heightIn(min = accessibleMinHeight()),
+            .heightIn(min = accessibleMinHeight())
+            .animateContentSize(animationSpec = MotionTokens.spatialFast()),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             modifier = Modifier
                 .weight(1f, fill = false)
                 .semantics(mergeDescendants = true) { role = Role.Button }
-                .clickable(onClick = onClick)
+                .bounceClick(scaleDown = 0.96f, onClick = onClick)
                 .padding(
                     start = 11.dp,
                     end = if (showEffort) 7.dp else 11.dp,
@@ -1781,29 +1823,41 @@ private fun ModelChip(
                 fontSize = 9.5.sp
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = cleanModel,
-                color = if (hasKey) MaterialTheme.colorScheme.onSurface else StatusWarning,
-                fontSize = TypeScale.label,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            AnimatedContent(
+                targetState = cleanModel,
+                transitionSpec = { MotionTokens.sharedAxisTitleTransition(forward = true) },
+                label = "model_chip_name",
                 modifier = Modifier.weight(1f, fill = false)
-            )
+            ) { animatedModel ->
+                Text(
+                    text = animatedModel,
+                    color = if (hasKey) MaterialTheme.colorScheme.onSurface else StatusWarning,
+                    fontSize = TypeScale.label,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(modifier = Modifier.width(3.dp))
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.6.dp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            } else {
-                Icon(
-                    imageVector = RunnerIcons.KeyboardArrowDown,
-                    contentDescription = "Выбрать модель",
-                    tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(15.dp)
-                )
+            AnimatedContent(
+                targetState = isLoading,
+                transitionSpec = { MotionTokens.iconSwapTransition() },
+                label = "model_chip_loading"
+            ) { loading ->
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.6.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = RunnerIcons.KeyboardArrowDown,
+                        contentDescription = "Выбрать модель",
+                        tint = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
 
@@ -1835,7 +1889,7 @@ private fun ModelChip(
                     Row(
                         modifier = Modifier
                             .semantics(mergeDescendants = true) { role = Role.Button }
-                            .clickable { showEffortMenu = true }
+                            .bounceClick(scaleDown = 0.94f) { showEffortMenu = true }
                             .padding(start = 8.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1983,27 +2037,35 @@ private fun EmptyChatState(
                 letterSpacing = 4.sp
             )
             Spacer(modifier = Modifier.height(18.dp))
-            Text(
-                text = if (isLive) "Что сделать на экране?" else "Чем помочь?",
-                fontFamily = GoogleSansDisplay,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.4).sp,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = if (isLive) {
-                    "Агент видит экран и выполняет действия"
-                } else {
-                    "Файлы, команды, поиск и память в одном чате"
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = TypeScale.body,
-                lineHeight = 20.sp,
-                textAlign = TextAlign.Center
-            )
+            AnimatedContent(
+                targetState = isLive,
+                transitionSpec = { MotionTokens.contentSwapTransition() },
+                label = "empty_state_mode_copy"
+            ) { live ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (live) "Что сделать на экране?" else "Чем помочь?",
+                        fontFamily = GoogleSansDisplay,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.4).sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = if (live) {
+                            "Агент видит экран и выполняет действия"
+                        } else {
+                            "Файлы, команды, поиск и память в одном чате"
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = TypeScale.body,
+                        lineHeight = 20.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.weight(1f))
@@ -2176,8 +2238,7 @@ private fun ClassicEmptyChatState(
         EmptyStateSuggestion(
             icon = RunnerIcons.Delete,
             title = "Очистить кэш",
-            prompt = "Найди мусор: кэш, пустые папки и временные файлы",
-            isMint = true
+            prompt = "Найди мусор: кэш, пустые папки и временные файлы"
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.VideoLibrary,
@@ -2187,8 +2248,7 @@ private fun ClassicEmptyChatState(
         EmptyStateSuggestion(
             icon = RunnerIcons.FolderOpen,
             title = "Разобрать Download",
-            prompt = "Разбери папку Download: архивы и свежие файлы",
-            isMint = true
+            prompt = "Разбери папку Download: архивы и свежие файлы"
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.ContentPaste,
@@ -2201,8 +2261,7 @@ private fun ClassicEmptyChatState(
         EmptyStateSuggestion(
             icon = RunnerIcons.Visibility,
             title = "Что на экране?",
-            prompt = "Посмотри на экран и подробно опиши, что сейчас открыто",
-            isMint = true
+            prompt = "Посмотри на экран и подробно опиши, что сейчас открыто"
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.Settings,
@@ -2212,8 +2271,7 @@ private fun ClassicEmptyChatState(
         EmptyStateSuggestion(
             icon = RunnerIcons.Telegram,
             title = "Поиск в Telegram",
-            prompt = "Открой Telegram и найди последний чат",
-            isMint = true
+            prompt = "Открой Telegram и найди последний чат"
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.Info,
@@ -2223,8 +2281,7 @@ private fun ClassicEmptyChatState(
         EmptyStateSuggestion(
             icon = RunnerIcons.Public,
             title = "Погода в браузере",
-            prompt = "Открой браузер и найди прогноз погоды на сегодня",
-            isMint = true
+            prompt = "Открой браузер и найди прогноз погоды на сегодня"
         )
     )
 
@@ -2234,12 +2291,11 @@ private fun ClassicEmptyChatState(
         val custom = deduplicateCustomPrompts(
             defaultPrompts = defaultSuggestions.map { it.prompt },
             customPrompts = settings.customPromptSuggestions
-        ).mapIndexed { index, promptText ->
+        ).map { promptText ->
             EmptyStateSuggestion(
                 icon = RunnerIcons.ChatBubble,
                 title = promptText.take(24),
-                prompt = promptText,
-                isMint = index % 2 == 1
+                prompt = promptText
             )
         }
         mergeWithLiveHints(liveHints, defaultSuggestions, custom)
@@ -2393,8 +2449,7 @@ private fun ClassicEmptyChatState(
                                 suggestion.prompt
                             }
                             onSuggestion(resolved)
-                        },
-                        useMint = true
+                        }
                     )
                 }
             }
@@ -2466,7 +2521,6 @@ private fun mergeWithLiveHints(
             },
             title = hint.title,
             prompt = hint.prompt,
-            isMint = hint.kind == LiveHintKind.DOWNLOAD_FILES,
             liveHintKind = hint.kind
         )
     }
@@ -2483,27 +2537,22 @@ private data class EmptyStateSuggestion(
     val icon: ImageVector,
     val title: String,
     val prompt: String,
-    val isMint: Boolean = false,
     val liveHintKind: LiveHintKind? = null
 )
 
 /**
- * Лёгкая плавающая пилюля-подсказка (Pill Chip) с деликатным bounceClick
- * и фирменным акцентом.
+ * Спокойная пилюля-подсказка пустого экрана:
+ * обычные сценарии — нейтральный тональный слой; живые контекстные подсказки
+ * (например, папка Download или ссылка в буфере) — деликатный акцент текущей темы.
  */
 @Composable
 private fun EmptyStateChip(
     suggestion: EmptyStateSuggestion,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    useMint: Boolean = false
+    modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val accent = if (useMint && suggestion.isMint) {
-        SecondaryMint
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
+    val isLiveHint = suggestion.liveHintKind != null
 
     val handleClick = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -2523,10 +2572,10 @@ private fun EmptyStateChip(
                 }
             }
             .background(
-                if (suggestion.liveHintKind != null) {
-                    accent.copy(alpha = 0.14f)
+                if (isLiveHint) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                 } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f)
+                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
                 }
             )
             .padding(horizontal = 14.dp, vertical = 9.dp),
@@ -2535,15 +2584,19 @@ private fun EmptyStateChip(
         Icon(
             imageVector = suggestion.icon,
             contentDescription = null,
-            tint = accent,
-            modifier = Modifier.size(15.dp)
+            tint = if (isLiveHint) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.size(16.dp)
         )
         Spacer(modifier = Modifier.width(7.dp))
         Text(
             text = suggestion.title,
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = TypeScale.label,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = if (isLiveHint) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1
         )
     }

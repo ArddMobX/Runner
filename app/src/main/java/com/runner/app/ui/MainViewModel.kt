@@ -17,6 +17,8 @@ import com.runner.app.util.ImageUtils
 import com.runner.app.util.PrefatoryText
 import com.runner.app.util.SecretRedactor
 import com.runner.app.util.ProjectInstructionsGenerator
+import com.runner.app.util.SetOfMarkOverlay
+import com.runner.app.util.SomVisionPolicy
 import com.runner.app.util.TaskNotificationManager
 import com.runner.app.util.VoiceManager
 import com.runner.app.util.VoiceOption
@@ -69,6 +71,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -1108,14 +1111,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isSpeaking: StateFlow<Boolean> = voiceManager.isSpeaking
     val activeUtteranceId: StateFlow<String?> = voiceManager.activeUtteranceId
 
+    private var voicePolishJob: Job? = null
+    private var voicePolishClient: OpenAIClient? = null
+
     fun isVoiceRecognitionAvailable(): Boolean = voiceManager.isRecognitionAvailable()
 
     fun startVoiceInput(
         onPartialResult: (String) -> Unit = {},
         onFinalResult: (String) -> Unit,
-        onError: (String) -> Unit = {}
+        onError: (String) -> Unit = {},
+        initialText: String = "",
+        onPolishedResult: ((rawFinal: String, polished: String) -> Unit)? = null
     ) {
-        voiceManager.startListening(onPartialResult, onFinalResult, onError)
+        voicePolishJob?.cancel()
+        voicePolishJob = null
+        voiceManager.startListening(
+            onPartialResult = onPartialResult,
+            onFinalResult = { finalText ->
+                onFinalResult(finalText)
+                if (onPolishedResult != null) {
+                    launchVoicePolishIfEnabled(finalText, onPolishedResult)
+                }
+            },
+            onError = onError,
+            initialText = initialText,
+            continuous = true
+        )
     }
 
     fun stopVoiceInput() {
@@ -1123,7 +1144,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelVoiceInput() {
+        voicePolishJob?.cancel()
+        voicePolishJob = null
+        voicePolishClient?.cancelActive()
         voiceManager.cancelListening()
+    }
+
+    private fun launchVoicePolishIfEnabled(
+        rawFinal: String,
+        onPolishedResult: (rawFinal: String, polished: String) -> Unit
+    ) {
+        val settings = _settings.value
+        val provider = activeProvider.value
+        val model = provider?.activeModel.orEmpty()
+        val hasProvider = provider != null && provider.apiKey.isNotBlank() && model.isNotBlank()
+        if (!VoiceManager.shouldPolishVoiceTranscript(rawFinal, settings.voicePolishWithModel, hasProvider)) {
+            return
+        }
+        val activeProv = provider ?: return
+
+        voicePolishJob?.cancel()
+        voicePolishJob = viewModelScope.launch {
+            try {
+                val client = voicePolishClient ?: OpenAIClient().also { voicePolishClient = it }
+                val requestMessages = JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("role", "system")
+                        put(
+                            "content",
+                            "Ты корректор распознанной речи. Расставь знаки препинания (запятые, точки, вопросы, двоеточия, тире), " +
+                                "заглавные буквы и границы предложений. Не меняй смысл, не добавляй и не удаляй факты, " +
+                                "не отвечай на сам текст. Верни только исправленный текст без пояснений и кавычек."
+                        )
+                    })
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", rawFinal)
+                    })
+                }
+                val resolvedEffort = ReasoningEffortPolicy.resolve(
+                    provider = activeProv,
+                    savedEffort = ReasoningEffort.NONE.apiValue
+                )
+                val fastEffort = if (resolvedEffort.isSupported) {
+                    resolvedEffort.supportedEfforts.firstOrNull()
+                } else {
+                    null
+                }
+                val polishMetrics = GenerationMetrics()
+                val result = client.sendChatCompletion(
+                    baseUrl = activeProv.baseUrl,
+                    apiKey = activeProv.apiKey,
+                    modelName = model,
+                    messages = requestMessages,
+                    reverseProxyUrl = settings.reverseProxyUrl,
+                    connectTimeoutSeconds = minOf(settings.connectTimeoutSeconds, 8),
+                    responseTimeoutSeconds = minOf(settings.responseTimeoutSeconds, 12),
+                    customHeaders = settings.customHeaders,
+                    temperature = 0.1,
+                    maxTokens = (rawFinal.length / 2 + 128).coerceIn(128, 1024),
+                    streaming = false,
+                    metrics = polishMetrics,
+                    withTools = false,
+                    contextBudgetChars = 8_000,
+                    providerKind = activeProv.kind,
+                    officialDeepSeekHost = activeProv.isOfficialDeepSeekHost,
+                    forceThinking = false,
+                    reasoningEffort = fastEffort
+                )
+                val usedPrompt = polishMetrics.promptTokens ?: 0
+                val usedCompletion = polishMetrics.completionTokens ?: 0
+                if (usedPrompt + usedCompletion > 0) {
+                    usageStore.record(activeProv, model, _currentSessionId.value, usedPrompt, usedCompletion)
+                }
+                if (result is AIResponseResult.TextResult) {
+                    val polished = VoiceManager.sanitizePolishedVoiceReply(rawFinal, result.text)
+                    if (polished != null && polished != rawFinal) {
+                        onPolishedResult(rawFinal, polished)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Пользователь уже получил локально отформатированный текст.
+            }
+        }
     }
 
     fun toggleSpeakMessage(messageId: String, text: String) {
@@ -1165,6 +1270,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (inForeground) {
             TaskNotificationManager.cancelAll(getApplication())
         } else {
+            // Защитное условие: не оставляем микрофон включённым, когда приложение ушло в фон.
+            if (voiceManager.isListening.value) {
+                voiceManager.stopListening()
+            }
             if (_settings.value.notifyOnCompletion) {
                 val pendingConf = _pendingConfirmation.value
                 val pendingP = _pendingPlan.value
@@ -3284,6 +3393,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     MessageAction.TEST_CONNECTION
                 )
             } finally {
+                SetOfMarkOverlay.pruneOldSomImages(conversationJson)
                 finishDryRunIfNeeded()
                 dryRunActive = false
                 _isRunning.value = false
@@ -3451,6 +3561,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     MessageAction.TEST_CONNECTION
                 )
             } finally {
+                SetOfMarkOverlay.pruneOldSomImages(conversationJson)
                 finishDryRunIfNeeded()
                 dryRunActive = false
                 _isRunning.value = false
@@ -3740,6 +3851,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var prefatoryNudges = 0
         var capabilityNudges = 0
         var toolsExecuted = 0
+        var somDisabledForTurn = false
 
         // В Live один «шаг» модели обычно равен «посмотреть экран + одно действие»,
         // поэтому общий лимит быстро заканчивает задачу. Для Live используем
@@ -3887,6 +3999,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 is AIResponseResult.Error -> {
+                    // Если провайдер/модель не поддерживает image_url, а в истории висит
+                    // наш Set-of-Mark скриншот — молча убираем картинку и повторяем шаг по тексту.
+                    if (!somDisabledForTurn &&
+                        SetOfMarkOverlay.hasActiveSomImage(conversationJson) &&
+                        SomVisionPolicy.isVisionUnsupportedError(result.message)
+                    ) {
+                        SetOfMarkOverlay.pruneOldSomImages(conversationJson)
+                        persistContext(sessionId)
+                        somDisabledForTurn = true
+                        _streamingText.value = ""
+                        step = (step - 1).coerceAtLeast(0)
+                        CrashReportManager.log(
+                            "Live",
+                            "SoM отключён на текущий ход: модель не поддерживает изображения"
+                        )
+                        continue
+                    }
                     turnAssistantId = finalizeStreamedText(sessionId, stopped = false) ?: turnAssistantId
                     hapticManager.onError(_settings.value)
                     lastRunError = result.message
@@ -4040,6 +4169,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val executed = mutableSetOf<Int>()
                     var loopDetected = false
                     var loopToolName = ""
+                    var pendingSomDataUrl: String? = null
+                    var pendingSomMarkedCount = 0
+                    val somAllowed = currentSettings.liveModeEnabled &&
+                            currentSettings.liveSetOfMarkEnabled &&
+                            !somDisabledForTurn &&
+                            SomVisionPolicy.likelySupportsVision(model)
+
                     result.toolCalls.forEachIndexed { index, call ->
                         if (stopRequested || loopDetected) return@forEachIndexed
 
@@ -4061,7 +4197,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             return@forEachIndexed
                         }
 
-                        executeToolCall(sessionId, call)
+                        executeToolCall(
+                            sessionId = sessionId,
+                            call = call,
+                            liveSetOfMarkEnabled = somAllowed,
+                            onSomScreenshot = { dataUrl, markedCount ->
+                                pendingSomDataUrl = dataUrl
+                                pendingSomMarkedCount = markedCount
+                            }
+                        )
                         toolsExecuted++
                         executed += index
                     }
@@ -4070,6 +4214,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     // ответов tool. Следующий запрос за такую историю провайдер
                     // отклоняет (400), поэтому досылаем заглушки для невыполненных.
                     closeUnansweredToolCalls(sessionId, result, executed)
+
+                    val somUrl = pendingSomDataUrl
+                    if (somUrl != null && !stopRequested && !loopDetected) {
+                        SetOfMarkOverlay.pruneOldSomImages(conversationJson)
+                        conversationJson.put(
+                            SetOfMarkOverlay.buildSomUserMessage(
+                                dataUrl = somUrl,
+                                markedCount = pendingSomMarkedCount
+                            )
+                        )
+                        persistContext(sessionId)
+                    }
 
                     if (loopDetected) {
                         val loopMessage = "Обнаружено зацикливание: модель $repeatedCalls-й раз подряд " +
@@ -4234,7 +4390,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private suspend fun executeToolCall(sessionId: String, call: ToolCall) {
+    private suspend fun executeToolCall(
+        sessionId: String,
+        call: ToolCall,
+        liveSetOfMarkEnabled: Boolean = false,
+        onSomScreenshot: ((dataUrl: String, markedCount: Int) -> Unit)? = null
+    ) {
         val title = ToolDispatcher.actionTitle(call.name, call.arguments)
         _currentStatus.value = title
 
@@ -4344,22 +4505,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else -> null
             }
 
-            "shizuku_run" -> when {
-                !_settings.value.shizukuEnabled ->
-                    "Ошибка: Shizuku-мост выключен. Включите его в настройках агента."
-
-                !_settings.value.termuxEnabled ->
-                    "Ошибка: Shizuku-мост работает через Termux, но Termux-мост выключен. " +
-                            "Включите оба моста."
-
-                !TermuxBridge.isInstalled(getApplication()) ->
-                    "Ошибка: для Shizuku-моста нужен Termux."
-
-                !ShizukuBridge.isInstalled(getApplication()) ->
-                    "Ошибка: Shizuku не установлен. Установите Shizuku и настройте rish."
-
-                else -> null
-            }
+            "shizuku_run" -> ShizukuBridge.preflightError(
+                context = getApplication(),
+                shizukuEnabled = _settings.value.shizukuEnabled,
+                termuxEnabled = _settings.value.termuxEnabled
+            )
 
             else -> null
         }
@@ -4570,11 +4720,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 allowRootShell = _settings.value.allowRootShell,
                 liveFullAccess = _settings.value.liveFullAccess,
                 liveConfirmEveryStep = _settings.value.liveConfirmEveryStep,
+                liveSetOfMarkEnabled = liveSetOfMarkEnabled,
                 webSearchApiKey = _settings.value.webSearchApiKey,
                 termuxEnabled = _settings.value.termuxEnabled,
                 shizukuEnabled = _settings.value.shizukuEnabled,
                 shouldStop = { stopRequested },
-                onWebSources = { webSources += it }
+                onWebSources = { webSources += it },
+                onSomScreenshot = onSomScreenshot
             )
             toolDurationMs = System.currentTimeMillis() - startedAt
             result
@@ -5203,6 +5355,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // уничтоженную ViewModel, иначе кнопка в уведомлении будет бить в неё.
         AgentExecutionService.unregisterStopHandler(taskOwnerId)
         voiceManager.destroy()
+        voicePolishJob?.cancel()
+        voicePolishClient?.cancelActive()
         apiClient.cancelActive()
     }
 

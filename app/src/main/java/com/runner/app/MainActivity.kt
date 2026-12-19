@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -42,9 +43,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.runner.app.ui.ChatScreen
 import com.runner.app.ui.LiveAgentManager
@@ -248,6 +253,16 @@ fun AppNavigation(viewModel: MainViewModel) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val rootView = LocalView.current
+
+    fun dismissIme() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(rootView.windowToken, 0)
+    }
 
     val sessions by viewModel.sessions.collectAsState()
     val currentSessionId by viewModel.currentSessionId.collectAsState()
@@ -260,6 +275,30 @@ fun AppNavigation(viewModel: MainViewModel) {
         if (drawerState.isOpen) {
             viewModel.refreshTrash()
         }
+    }
+
+    // Скрываем системную клавиатуру при любом открытии/закрытии шторки (и по кнопке,
+    // и при начале свайпа от левого края), не мешая поиску внутри уже открытого меню.
+    LaunchedEffect(drawerState) {
+        var previousOffset = Float.NaN
+        snapshotFlow {
+            Triple(drawerState.currentValue, drawerState.targetValue, drawerState.currentOffset)
+        }.collect { (current, target, offset) ->
+            val startedDraggingFromClosed =
+                current == DrawerValue.Closed &&
+                    !previousOffset.isNaN() &&
+                    !offset.isNaN() &&
+                    (offset - previousOffset) > 6f
+            if (startedDraggingFromClosed || target != current) {
+                dismissIme()
+            }
+            previousOffset = offset
+        }
+    }
+
+    // При переходе между чатом и настройками клавиатура тоже уходит без задержки.
+    LaunchedEffect(currentScreen) {
+        dismissIme()
     }
 
     // Системный Back на экране настроек возвращает в чат, а не сворачивает приложение:
@@ -366,6 +405,7 @@ fun AppNavigation(viewModel: MainViewModel) {
                         AppDrawerContent(
                             sessions = sessions,
                             currentSessionId = currentSessionId,
+                            isDrawerOpen = drawerState.isOpen,
                             query = sessionsQuery,
                             snippets = searchSnippets,
                             onQueryChange = { viewModel.setSessionsQuery(it) },
@@ -429,7 +469,10 @@ fun AppNavigation(viewModel: MainViewModel) {
         ) {
             ChatScreen(
                 viewModel = viewModel,
-                onOpenDrawer = { scope.launch { drawerState.openRespectingMotion() } },
+                onOpenDrawer = {
+                    dismissIme()
+                    scope.launch { drawerState.openRespectingMotion() }
+                },
                 onOpenSettings = {
                     pendingProviderId = null
                     pendingSettingsSection = SettingsInitialSection.ROOT

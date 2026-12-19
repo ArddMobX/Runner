@@ -150,6 +150,7 @@ android {
 
     buildFeatures {
         compose = true
+        aidl = true
     }
 
     composeOptions {
@@ -305,6 +306,11 @@ dependencies {
 
     // MaterialKolor — генерация Material Design 3 ColorScheme из seed-цветов через Google Material Color Utilities
     implementation("com.materialkolor:material-kolor:1.7.1")
+
+    // Shizuku Binder API: прямой запуск системных команд (ADB/Root) через UserService без Termux
+    val shizukuVersion = "13.1.5"
+    implementation("dev.rikka.shizuku:api:$shizukuVersion")
+    implementation("dev.rikka.shizuku:provider:$shizukuVersion")
 
     // Testing
     testImplementation("junit:junit:4.13.2")
