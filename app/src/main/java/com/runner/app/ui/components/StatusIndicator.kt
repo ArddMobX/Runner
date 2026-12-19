@@ -118,20 +118,22 @@ fun StatusPulsingDot(
 }
 
 /**
- * Живая плашка статуса агента с фиксированной высотой и плавным crossfade текста.
+ * Живая плашка статуса агента с фирменной монограммой «R» и плавным crossfade текста.
  */
 @Composable
 fun AgentStatusIndicator(
     status: String?,
     modifier: Modifier = Modifier,
-    dotColor: Color = SecondaryMint,
-    dotSize: Dp = 6.dp,
-    height: Dp = 28.dp,
-    horizontalPadding: Dp = 20.dp,
+    dotColor: Color = Color.Unspecified,
+    @Suppress("UNUSED_PARAMETER") dotSize: Dp = 6.dp,
+    markSize: Dp = 26.dp,
+    height: Dp = 36.dp,
+    horizontalPadding: Dp = 18.dp,
     /** Начало хода: если задано, справа тикает прошедшее время. */
     startedAt: Long? = null
 ) {
     val elapsedSeconds = rememberElapsedSeconds(startedAt)
+    val accent = if (dotColor == Color.Unspecified) MaterialTheme.colorScheme.primary else dotColor
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -139,10 +141,10 @@ fun AgentStatusIndicator(
             .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        StatusPulsingDot(color = dotColor, dotSize = dotSize)
-        Spacer(modifier = Modifier.width(8.dp))
+        RunnerGeneratingMark(size = markSize, color = accent)
+        Spacer(modifier = Modifier.width(10.dp))
         Crossfade(
-            targetState = if (status.isNullOrBlank()) "Работаю" else status,
+            targetState = if (status.isNullOrBlank()) "Думает…" else status,
             animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast),
             label = "status_text_crossfade",
             modifier = Modifier.weight(1f)
@@ -150,8 +152,8 @@ fun AgentStatusIndicator(
             Text(
                 text = text,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = TypeScale.caption,
-                fontWeight = FontWeight.Normal,
+                fontSize = TypeScale.label,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics {

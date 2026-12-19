@@ -58,6 +58,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -86,8 +87,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -169,6 +168,7 @@ import com.runner.app.ui.components.CommandStatusSheet
 import com.runner.app.ui.components.CommandToolsSheet
 import com.runner.app.ui.components.ConnectionCheckDialog
 import com.runner.app.ui.components.ContextualSuggestions
+import com.runner.app.ui.components.ImageLightboxDialog
 import com.runner.app.ui.components.LiveEmptyHint
 import com.runner.app.ui.components.LiveHintKind
 import com.runner.app.ui.components.MarkdownView
@@ -182,6 +182,7 @@ import com.runner.app.ui.components.BrandLogoOrMonogram
 import com.runner.app.ui.components.EffortLevelBars
 import com.runner.app.ui.components.ProviderLogos
 import com.runner.app.ui.components.ReasoningEffortMenu
+import com.runner.app.ui.components.RunnerGeneratingMark
 import com.runner.app.ui.components.effortTintColor
 import com.runner.app.ui.components.SlashCommandHelpSheet
 import com.runner.app.ui.components.StatusPulsingDot
@@ -284,6 +285,8 @@ fun ChatScreen(
     var showFolderSheet by remember { mutableStateOf(false) }
     var showContextSheet by remember { mutableStateOf(false) }
     var retryProviderChoices by remember { mutableStateOf<List<com.runner.app.data.Provider>>(emptyList()) }
+    var userMessageActionTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var lightboxImages by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -707,9 +710,23 @@ fun ChatScreen(
             if (!scrolling && atBottom) stickToBottom = true
         }
     }
-    val bottomAnchorIndex = chatItems.size + (if (hasStreaming) 1 else 0)
-    LaunchedEffect(chatItems.size, hasStreaming) {
-        if (stickToBottom && (chatItems.isNotEmpty() || hasStreaming)) {
+    val hasActiveToolInFeed = !appSettings.chatClassicLook &&
+        (chatItems.lastOrNull { it is ChatListItem.TaskActivity } as? ChatListItem.TaskActivity)
+            ?.messages
+            ?.any { it.role == MessageRole.TOOL_EXECUTION && it.isRunning } == true
+    val showBottomStatus = if (appSettings.chatClassicLook) {
+        isRunning
+    } else {
+        shouldShowBottomStatusIndicator(
+            isRunning = isRunning,
+            hasActiveToolInFeed = hasActiveToolInFeed,
+            streamingText = streamingText
+        )
+    }
+    val showFeedGeneratingRow = !appSettings.chatClassicLook && showBottomStatus
+    val bottomAnchorIndex = chatItems.size + (if (hasStreaming || showFeedGeneratingRow) 1 else 0)
+    LaunchedEffect(chatItems.size, hasStreaming, showFeedGeneratingRow) {
+        if (stickToBottom && (chatItems.isNotEmpty() || hasStreaming || showFeedGeneratingRow)) {
             listState.scrollToItem(bottomAnchorIndex)
         }
     }
@@ -769,6 +786,44 @@ fun ChatScreen(
                 }
             },
             onDismiss = { retryProviderChoices = emptyList() }
+        )
+    }
+
+    userMessageActionTarget?.let { target ->
+        UserMessageActionsSheet(
+            message = target,
+            canFork = !isRunning,
+            onFork = {
+                userMessageActionTarget = null
+                viewModel.forkFromMessage(target.id)
+            },
+            onCopy = {
+                userMessageActionTarget = null
+                val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                manager.setPrimaryClip(ClipData.newPlainText("Сообщение", target.content))
+                Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+            },
+            onEdit = {
+                userMessageActionTarget = null
+                inputState.setText(target.content)
+            },
+            onRetry = {
+                userMessageActionTarget = null
+                viewModel.retryFromUserMessage(
+                    target.id,
+                    forceSearch = inputState.webSearch,
+                    forceThinking = if (effortState.isSupported) false else inputState.think
+                )
+            },
+            onDismiss = { userMessageActionTarget = null }
+        )
+    }
+
+    lightboxImages?.let { (paths, initialIndex) ->
+        ImageLightboxDialog(
+            imagePaths = paths,
+            initialIndex = initialIndex,
+            onDismiss = { lightboxImages = null }
         )
     }
 
@@ -1252,6 +1307,8 @@ fun ChatScreen(
                                             onUndoTrash = { viewModel.restoreFromTrash(it) },
                                             onOpenPreview = { previewSource = it },
                                             onOpenSources = { sourcesSheet = it },
+                                            onOpenUserActions = { userMessageActionTarget = it },
+                                            onOpenImagePreview = { paths, idx -> lightboxImages = paths to idx },
                                             onAction = { action ->
                                                 when (action) {
                                                     MessageAction.OPEN_SETTINGS -> onOpenSettings()
@@ -1317,6 +1374,31 @@ fun ChatScreen(
                                             onApprovePlan = { viewModel.resolvePlan(true) },
                                             onRejectPlan = { viewModel.resolvePlan(false) }
                                         )
+                                    }
+                                }
+                            }
+
+                            if (showFeedGeneratingRow) {
+                                item(key = "generating_feed_status") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                    ) {
+                                        AgentStatusIndicator(
+                                            status = currentStatus,
+                                            startedAt = if (liveState.isExecuting) null else streamStartedAt,
+                                            markSize = 28.dp,
+                                            height = 40.dp,
+                                            horizontalPadding = 0.dp
+                                        )
+                                        if (streamingReasoning.isNotBlank()) {
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            LiveReasoningBlock(
+                                                reasoning = streamingReasoning,
+                                                classicLook = false
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1412,21 +1494,8 @@ fun ChatScreen(
                 PermissionBanner(onOpenSettings = onOpenStorageSettings)
             }
 
-            val hasActiveToolInFeed = !appSettings.chatClassicLook &&
-                (chatItems.lastOrNull { it is ChatListItem.TaskActivity } as? ChatListItem.TaskActivity)
-                    ?.messages
-                    ?.any { it.role == MessageRole.TOOL_EXECUTION && it.isRunning } == true
-            val showBottomStatus = if (appSettings.chatClassicLook) {
-                isRunning
-            } else {
-                shouldShowBottomStatusIndicator(
-                    isRunning = isRunning,
-                    hasActiveToolInFeed = hasActiveToolInFeed,
-                    streamingText = streamingText
-                )
-            }
             AnimatedVisibility(
-                visible = showBottomStatus,
+                visible = appSettings.chatClassicLook && showBottomStatus,
                 enter = MotionTokens.expandSectionEnter(),
                 exit = MotionTokens.expandSectionExit()
             ) {
@@ -1556,7 +1625,6 @@ fun ChatScreen(
                             activeEffort = effortState.activeEffort,
                             isMandatory = effortState.isMandatory,
                             onSelect = { selected ->
-                                showInputEffortMenu = false
                                 viewModel.setReasoningEffort(selected)
                             },
                             onDismiss = { showInputEffortMenu = false }
@@ -1677,7 +1745,7 @@ private fun ModelChip(
     if (effortState.activeEffort != null && effortState.activeEffort != ReasoningEffort.NONE) {
         lastVisibleEffort = effortState.activeEffort
     }
-    if (!showEffort && showEffortMenu) {
+    if (!effortState.isSupported && showEffortMenu) {
         showEffortMenu = false
     }
 
@@ -1786,21 +1854,19 @@ private fun ModelChip(
                             softWrap = false
                         )
                     }
-                    ReasoningEffortMenu(
-                        expanded = showEffortMenu,
-                        supportedEfforts = effortState.supportedEfforts,
-                        activeEffort = effortState.activeEffort,
-                        isMandatory = effortState.isMandatory,
-                        onSelect = { selected ->
-                            showEffortMenu = false
-                            onSelectEffort(selected)
-                        },
-                        onDismiss = { showEffortMenu = false }
-                    )
                 }
             }
         }
     }
+
+    ReasoningEffortMenu(
+        expanded = showEffortMenu,
+        supportedEfforts = effortState.supportedEfforts,
+        activeEffort = effortState.activeEffort,
+        isMandatory = effortState.isMandatory,
+        onSelect = { selected -> onSelectEffort(selected) },
+        onDismiss = { showEffortMenu = false }
+    )
 }
 
 
@@ -2567,6 +2633,8 @@ private fun MessageItem(
     onUndoTrash: (String) -> Unit,
     onOpenPreview: (WebPreviewSource) -> Unit,
     onOpenSources: (List<WebSource>) -> Unit,
+    onOpenUserActions: (ChatMessage) -> Unit = {},
+    onOpenImagePreview: (List<String>, Int) -> Unit = { _, _ -> },
     onAction: (MessageAction) -> Unit
 ) {
     val canSwipeEdit = message.role == MessageRole.USER && message.content.isNotBlank()
@@ -2610,6 +2678,8 @@ private fun MessageItem(
             onUndoTrash = onUndoTrash,
             onOpenPreview = onOpenPreview,
             onOpenSources = onOpenSources,
+            onOpenUserActions = onOpenUserActions,
+            onOpenImagePreview = onOpenImagePreview,
             onAction = onAction
         )
     }
@@ -2633,19 +2703,19 @@ private fun MessageItemContent(
     onToggleSpeak: (String, String) -> Unit = { _, _ -> },
     onApprovePlan: () -> Unit,
     onRejectPlan: () -> Unit,
-    onEditMessage: (String) -> Unit,
-    onRetryMessage: (String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onEditMessage: (String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onRetryMessage: (String) -> Unit,
     onForkMessage: (String) -> Unit = {},
     onUndoTrash: (String) -> Unit,
     onOpenPreview: (WebPreviewSource) -> Unit,
     onOpenSources: (List<WebSource>) -> Unit,
+    onOpenUserActions: (ChatMessage) -> Unit = {},
+    onOpenImagePreview: (List<String>, Int) -> Unit = { _, _ -> },
     onAction: (MessageAction) -> Unit
 ) {
     when (message.role) {
         MessageRole.USER -> {
-            val context = LocalContext.current
             val haptic = LocalHapticFeedback.current
-            var showContextMenu by remember { mutableStateOf(false) }
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -2654,13 +2724,13 @@ private fun MessageItemContent(
                 val bubbleShape = RunnerShapes.userBubble
                 val maxBubbleWidth = (LocalConfiguration.current.screenWidthDp * 0.82f).dp
                 val hasTextOrAttachments = message.content.isNotBlank() || message.attachments.isNotEmpty()
-                val openMenuOnClick: () -> Unit = {
+                val openActionsOnClick: () -> Unit = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showContextMenu = true
+                    onOpenUserActions(message)
                 }
-                val openMenuOnLongClick: () -> Unit = {
+                val openActionsOnLongClick: () -> Unit = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    showContextMenu = true
+                    onOpenUserActions(message)
                 }
 
                 Box(
@@ -2671,8 +2741,11 @@ private fun MessageItemContent(
                             MessageImageGrid(
                                 imagePaths = message.imageUris,
                                 maxWidth = maxBubbleWidth,
-                                onClick = openMenuOnClick,
-                                onLongClick = openMenuOnLongClick
+                                onImageClick = { index ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenImagePreview(message.imageUris, index)
+                                },
+                                onLongClick = openActionsOnLongClick
                             )
                             if (hasTextOrAttachments) {
                                 Spacer(modifier = Modifier.height(6.dp))
@@ -2687,8 +2760,8 @@ private fun MessageItemContent(
                                     .combinedClickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
-                                        onClick = openMenuOnClick,
-                                        onLongClick = openMenuOnLongClick,
+                                        onClick = openActionsOnClick,
+                                        onLongClick = openActionsOnLongClick,
                                         onLongClickLabel = "Действия с сообщением"
                                     )
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -2714,103 +2787,6 @@ private fun MessageItemContent(
                                 }
                             }
                         }
-                    }
-
-                    DropdownMenu(
-                        expanded = showContextMenu,
-                        onDismissRequest = { showContextMenu = false },
-                        modifier = Modifier.clip(RunnerShapes.large)
-                    ) {
-                        if (canFork) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Ветка отсюда",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = TypeScale.body
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = RunnerIcons.Layers,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                onClick = {
-                                    showContextMenu = false
-                                    onForkMessage(message.id)
-                                }
-                            )
-                        }
-                        if (message.content.isNotBlank()) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Копировать",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = TypeScale.body
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = RunnerIcons.ContentCopy,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                onClick = {
-                                    showContextMenu = false
-                                    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    manager.setPrimaryClip(ClipData.newPlainText("Сообщение", message.content))
-                                    Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Изменить",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = TypeScale.body
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = RunnerIcons.Edit,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                onClick = {
-                                    showContextMenu = false
-                                    onEditMessage(message.content)
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Повторить",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = TypeScale.body
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = RunnerIcons.Refresh,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showContextMenu = false
-                                onRetryMessage(message.id)
-                            }
-                        )
                     }
                 }
             }
@@ -3010,24 +2986,24 @@ internal fun computeMediaPreviewSizeDp(
 private fun MessageImageGrid(
     imagePaths: List<String>,
     maxWidth: androidx.compose.ui.unit.Dp,
-    onClick: () -> Unit,
+    onImageClick: (Int) -> Unit,
     onLongClick: () -> Unit
 ) {
     if (imagePaths.size == 1) {
         SingleMessageImage(
             path = imagePaths.first(),
             maxWidth = maxWidth.coerceAtMost(224.dp),
-            onClick = onClick,
+            onClick = { onImageClick(0) },
             onLongClick = onLongClick
         )
     } else {
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(imagePaths) { path ->
+            itemsIndexed(imagePaths) { index, path ->
                 MessageImageItem(
                     path = path,
-                    onClick = onClick,
+                    onClick = { onImageClick(index) },
                     onLongClick = onLongClick
                 )
             }
@@ -3616,20 +3592,23 @@ internal fun formatDuration(millis: Long): String = when {
 
 @Composable
 private fun StreamingBubble(text: String, classicLook: Boolean = false) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start
+    Column(
+        modifier = Modifier
+            .then(
+                if (classicLook) Modifier.fillMaxWidth(0.96f)
+                else Modifier.fillMaxWidth()
+            )
+            .padding(vertical = 2.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .then(
-                    if (classicLook) Modifier.fillMaxWidth(0.96f)
-                    else Modifier.fillMaxWidth()
-                )
-                .padding(vertical = 2.dp)
-        ) {
-            MarkdownView(text = text, isStreaming = true)
+        if (!classicLook) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 8.dp)
+            ) {
+                RunnerGeneratingMark(size = 24.dp)
+            }
         }
+        MarkdownView(text = text, isStreaming = true)
     }
 }
 
@@ -6882,6 +6861,145 @@ private fun ContextUsageSheet(
                     fontWeight = FontWeight.Medium
                 )
             }
+        }
+    }
+}
+
+/** Нижняя шторка действий со своим сообщением в чате (вместо выпадающего меню поверх ленты). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UserMessageActionsSheet(
+    message: ChatMessage,
+    canFork: Boolean,
+    onFork: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: () -> Unit,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptic = LocalHapticFeedback.current
+    val previewText = remember(message.content, message.imageUris.size, message.attachments.size) {
+        val clean = message.content.trim().replace(Regex("\\s+"), " ")
+        when {
+            clean.isNotEmpty() -> clean
+            message.imageUris.isNotEmpty() -> PluralUtils.pluralize(message.imageUris.size, "фото", "фото", "фото")
+            message.attachments.isNotEmpty() -> PluralUtils.files(message.attachments.size)
+            else -> "Сообщение"
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RunnerShapes.sheet,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RunnerShapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.58f)
+            ) {
+                Text(
+                    text = previewText,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.label,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (canFork) {
+                    MessageSheetActionRow(
+                        icon = RunnerIcons.Layers,
+                        label = "Ветка отсюда",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onFork()
+                        }
+                    )
+                }
+                if (message.content.isNotBlank()) {
+                    MessageSheetActionRow(
+                        icon = RunnerIcons.ContentCopy,
+                        label = "Копировать",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCopy()
+                        }
+                    )
+                    MessageSheetActionRow(
+                        icon = RunnerIcons.Edit,
+                        label = "Изменить",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onEdit()
+                        }
+                    )
+                }
+                MessageSheetActionRow(
+                    icon = RunnerIcons.Refresh,
+                    label = "Повторить",
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRetry()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageSheetActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RunnerShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = label,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = TypeScale.body,
+                fontWeight = FontWeight.Medium
+            )
         }
     }
 }

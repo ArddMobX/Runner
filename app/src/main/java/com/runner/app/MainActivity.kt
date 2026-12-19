@@ -24,8 +24,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,11 +52,13 @@ import com.runner.app.ui.LiveFloatingOverlay
 import com.runner.app.ui.MainViewModel
 import com.runner.app.ui.OnboardingWizard
 import com.runner.app.util.CrashReportManager
+import com.runner.app.ui.SettingsInitialSection
 import com.runner.app.ui.SettingsScreen
 import com.runner.app.ui.components.AppDrawerContent
 import com.runner.app.ui.components.DisclaimerDialog
+import com.runner.app.ui.components.InstructionProfileQuickSheet
 import com.runner.app.ui.components.SupportSheet
-import com.runner.app.ui.formatModelName
+import com.runner.app.ui.components.formatActiveProfileBadge
 import com.runner.app.ui.theme.ApplyAccessibilitySetting
 import com.runner.app.ui.theme.ApplyMotionSetting
 import com.runner.app.ui.theme.MotionTokens
@@ -241,7 +241,9 @@ class MainActivity : ComponentActivity() {
 fun AppNavigation(viewModel: MainViewModel) {
     var currentScreen by remember { mutableStateOf(Screen.CHAT) }
     var pendingProviderId by remember { mutableStateOf<String?>(null) }
+    var pendingSettingsSection by remember { mutableStateOf(SettingsInitialSection.ROOT) }
     var showSupportSheet by remember { mutableStateOf(false) }
+    var showProfilesSheet by remember { mutableStateOf(false) }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -251,23 +253,20 @@ fun AppNavigation(viewModel: MainViewModel) {
     val currentSessionId by viewModel.currentSessionId.collectAsState()
     val sessionsQuery by viewModel.sessionsQuery.collectAsState()
     val searchSnippets by viewModel.searchSnippets.collectAsState()
-    val drawerProvider by viewModel.activeProvider.collectAsState()
     val providers by viewModel.providers.collectAsState()
-    val provider = drawerProvider
-    val formattedModel = if (provider != null) formatModelName(provider.activeModel) else ""
-    val drawerFooter = if (provider != null && provider.apiKey.isNotBlank()) {
-        if (formattedModel.isNotBlank() && formattedModel != "Выбрать модель") {
-            "${provider.name} · $formattedModel"
-        } else {
-            "${provider.name} · модель не выбрана"
+    val trashState by viewModel.trashState.collectAsState()
+
+    LaunchedEffect(drawerState.isOpen) {
+        if (drawerState.isOpen) {
+            viewModel.refreshTrash()
         }
-    } else {
-        "Провайдер не настроен"
     }
 
     // Системный Back на экране настроек возвращает в чат, а не сворачивает приложение:
     // без обработчика backstack пуст и системный экран считает экран единственным.
     BackHandler(enabled = currentScreen == Screen.SETTINGS) {
+        pendingProviderId = null
+        pendingSettingsSection = SettingsInitialSection.ROOT
         currentScreen = Screen.CHAT
     }
 
@@ -359,58 +358,73 @@ fun AppNavigation(viewModel: MainViewModel) {
                 scrimColor = Color.Black.copy(alpha = 0.72f),
                 drawerContent = {
                     ModalDrawerSheet(
-                        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        drawerTonalElevation = 6.dp,
-                    drawerShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
-                    modifier = Modifier
-                        .width(310.dp)
-                        .border(
-                            BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        drawerTonalElevation = 0.dp,
+                        drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+                        modifier = Modifier.width(312.dp)
+                    ) {
+                        AppDrawerContent(
+                            sessions = sessions,
+                            currentSessionId = currentSessionId,
+                            query = sessionsQuery,
+                            snippets = searchSnippets,
+                            onQueryChange = { viewModel.setSessionsQuery(it) },
+                            onNewChat = {
+                                if (!isRunning) {
+                                    LiveAgentManager.reset()
+                                }
+                                viewModel.startNewChat()
+                                scope.launch { drawerState.closeRespectingMotion() }
+                            },
+                            onOpenSession = { sessionId ->
+                                if (!isRunning) {
+                                    LiveAgentManager.reset()
+                                }
+                                viewModel.openSession(sessionId)
+                                scope.launch { drawerState.closeRespectingMotion() }
+                            },
+                            onRenameSession = { sessionId, title ->
+                                viewModel.renameSession(sessionId, title)
+                            },
+                            onDeleteSession = { viewModel.deleteSession(it) },
+                            onTogglePinSession = { sessionId, pinned ->
+                                viewModel.togglePinSession(sessionId, pinned)
+                            },
+                            activeProfileBadge = formatActiveProfileBadge(
+                                profiles = appSettings.instructionProfiles,
+                                activeProfileId = appSettings.activeInstructionProfileId
                             ),
-                            RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
+                            trashCount = trashState.count,
+                            onOpenCommands = {
+                                scope.launch { drawerState.closeRespectingMotion() }
+                                pendingProviderId = null
+                                pendingSettingsSection = SettingsInitialSection.COMMANDS
+                                currentScreen = Screen.SETTINGS
+                            },
+                            onOpenProfiles = {
+                                scope.launch { drawerState.closeRespectingMotion() }
+                                showProfilesSheet = true
+                            },
+                            onOpenTrash = {
+                                scope.launch { drawerState.closeRespectingMotion() }
+                                pendingProviderId = null
+                                pendingSettingsSection = SettingsInitialSection.TRASH
+                                currentScreen = Screen.SETTINGS
+                            },
+                            onOpenUsage = {
+                                scope.launch { drawerState.closeRespectingMotion() }
+                                pendingProviderId = null
+                                pendingSettingsSection = SettingsInitialSection.USAGE
+                                currentScreen = Screen.SETTINGS
+                            },
+                            onOpenSettings = {
+                                scope.launch { drawerState.closeRespectingMotion() }
+                                pendingProviderId = null
+                                pendingSettingsSection = SettingsInitialSection.ROOT
+                                currentScreen = Screen.SETTINGS
+                            }
                         )
-                ) {
-                    AppDrawerContent(
-                        sessions = sessions,
-                        currentSessionId = currentSessionId,
-                        query = sessionsQuery,
-                        snippets = searchSnippets,
-                        onQueryChange = { viewModel.setSessionsQuery(it) },
-                        onNewChat = {
-                            if (!isRunning) {
-                                LiveAgentManager.reset()
-                            }
-                            viewModel.startNewChat()
-                            scope.launch { drawerState.closeRespectingMotion() }
-                        },
-                        onOpenSession = { sessionId ->
-                            if (!isRunning) {
-                                LiveAgentManager.reset()
-                            }
-                            viewModel.openSession(sessionId)
-                            scope.launch { drawerState.closeRespectingMotion() }
-                        },
-                        onRenameSession = { sessionId, title ->
-                            viewModel.renameSession(sessionId, title)
-                        },
-                        onDeleteSession = { viewModel.deleteSession(it) },
-                        onTogglePinSession = { sessionId, pinned ->
-                            viewModel.togglePinSession(sessionId, pinned)
-                        },
-                        appVersion = viewModel.appVersion,
-                        footerLabel = drawerFooter,
-                        onOpenSupport = {
-                            scope.launch { drawerState.closeRespectingMotion() }
-                            showSupportSheet = true
-                        },
-                        onOpenSettings = {
-                            scope.launch { drawerState.closeRespectingMotion() }
-                            currentScreen = Screen.SETTINGS
-                        }
-                    )
-                }
+                    }
             }
         ) {
             ChatScreen(
@@ -418,10 +432,12 @@ fun AppNavigation(viewModel: MainViewModel) {
                 onOpenDrawer = { scope.launch { drawerState.openRespectingMotion() } },
                 onOpenSettings = {
                     pendingProviderId = null
+                    pendingSettingsSection = SettingsInitialSection.ROOT
                     currentScreen = Screen.SETTINGS
                 },
                 onOpenProvider = { providerId ->
                     pendingProviderId = providerId
+                    pendingSettingsSection = SettingsInitialSection.ROOT
                     currentScreen = Screen.SETTINGS
                 },
                 onOpenStorageSettings = { openStorageSettings(context) }
@@ -432,14 +448,35 @@ fun AppNavigation(viewModel: MainViewModel) {
                 viewModel = viewModel,
                 onBackClick = {
                     pendingProviderId = null
+                    pendingSettingsSection = SettingsInitialSection.ROOT
                     currentScreen = Screen.CHAT
                 },
                 initialProviderId = pendingProviderId,
+                initialSection = pendingSettingsSection,
                 onOpenStorageSettings = { openStorageSettings(context) },
                 onOpenAppSettings = { openAppSettings(context) },
                 onOpenSupport = { showSupportSheet = true }
             )
         }
+    }
+
+    if (showProfilesSheet) {
+        InstructionProfileQuickSheet(
+            profiles = appSettings.instructionProfiles,
+            activeProfileId = appSettings.activeInstructionProfileId,
+            onSelectProfile = { profile ->
+                showProfilesSheet = false
+                viewModel.updateAppSettings { copy(activeInstructionProfileId = profile.id) }
+                Toast.makeText(context, "Профиль: ${profile.title}", Toast.LENGTH_SHORT).show()
+            },
+            onManageProfiles = {
+                showProfilesSheet = false
+                pendingProviderId = null
+                pendingSettingsSection = SettingsInitialSection.PROFILES
+                currentScreen = Screen.SETTINGS
+            },
+            onDismiss = { showProfilesSheet = false }
+        )
     }
 
     if (showSupportSheet) {

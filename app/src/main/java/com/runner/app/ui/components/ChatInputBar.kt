@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,19 +46,21 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.core.content.FileProvider
 import java.io.File
 import androidx.compose.runtime.Composable
@@ -343,6 +346,7 @@ fun ChatInputBar(
     val showMentionPalette = activeMention != null && (showClipboardMention || mentionFiles.isNotEmpty())
 
     var showAttachMenu by remember { mutableStateOf(false) }
+    var previewImageIndex by remember { mutableStateOf<Int?>(null) }
     var currentCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var currentCameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     val attachAction = {
@@ -763,9 +767,10 @@ fun ChatInputBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(selectedImages) { uri ->
+                    itemsIndexed(selectedImages) { index, uri ->
                         SelectedImageThumbnail(
                             uri = uri,
+                            onPreview = { previewImageIndex = index },
                             onRemove = { inputState.removeImage(uri) }
                         )
                     }
@@ -933,70 +938,6 @@ fun ChatInputBar(
                                 modifier = Modifier.size(19.dp)
                             )
                         }
-
-                        DropdownMenu(
-                            expanded = showAttachMenu,
-                            onDismissRequest = { showAttachMenu = false },
-                            modifier = Modifier.clip(RunnerShapes.large)
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text("Файл", fontSize = TypeScale.body)
-                                        Text(
-                                            text = "PDF, DOCX, XLSX, PPTX, текст и код",
-                                            fontSize = TypeScale.caption,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = RunnerIcons.Article,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showAttachMenu = false
-                                    filePickerLauncher.launch(arrayOf("*/*"))
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Камера", fontSize = TypeScale.body) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = RunnerIcons.CameraAlt,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showAttachMenu = false
-                                    launchCamera()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Галерея", fontSize = TypeScale.body) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = RunnerIcons.Image,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showAttachMenu = false
-                                    imagePickerLauncher.launch("image/*")
-                                }
-                            )
-                        }
                     }
 
                     InputModeChip(
@@ -1077,6 +1018,157 @@ fun ChatInputBar(
                     onVoiceFinish = { finishVoiceSession() }
                 )
             }
+        }
+    }
+
+    if (showAttachMenu) {
+        AttachmentPickerSheet(
+            onPickGallery = {
+                showAttachMenu = false
+                imagePickerLauncher.launch("image/*")
+            },
+            onLaunchCamera = {
+                showAttachMenu = false
+                launchCamera()
+            },
+            onPickFile = {
+                showAttachMenu = false
+                filePickerLauncher.launch(arrayOf("*/*"))
+            },
+            onDismiss = { showAttachMenu = false }
+        )
+    }
+
+    previewImageIndex?.let { idx ->
+        if (selectedImages.isNotEmpty()) {
+            ImageLightboxDialog(
+                imagePaths = selectedImages.map { it.toString() },
+                initialIndex = idx.coerceIn(0, selectedImages.lastIndex),
+                onDismiss = { previewImageIndex = null }
+            )
+        } else {
+            previewImageIndex = null
+        }
+    }
+}
+
+/** Современная нижняя шторка выбора вложений с 3 крупными плитками в один ряд. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AttachmentPickerSheet(
+    onPickGallery: () -> Unit,
+    onLaunchCamera: () -> Unit,
+    onPickFile: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptic = LocalHapticFeedback.current
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RunnerShapes.sheet,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 22.dp)
+        ) {
+            Text(
+                text = "Прикрепить",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = TypeScale.headline,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AttachmentTile(
+                    icon = RunnerIcons.Image,
+                    label = "Галерея",
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPickGallery()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                AttachmentTile(
+                    icon = RunnerIcons.CameraAlt,
+                    label = "Камера",
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onLaunchCamera()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                AttachmentTile(
+                    icon = RunnerIcons.Article,
+                    label = "Файл",
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPickFile()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Изображения, PDF, DOCX, XLSX, PPTX, текст и код до 25 МБ",
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                fontSize = TypeScale.micro,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AttachmentTile(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RunnerShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
+        modifier = modifier.height(102.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = label,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = TypeScale.label,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
         }
     }
 }
@@ -1294,6 +1386,7 @@ private sealed interface SelectedImageLoadState {
 @Composable
 private fun SelectedImageThumbnail(
     uri: Uri,
+    onPreview: () -> Unit,
     onRemove: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1316,6 +1409,7 @@ private fun SelectedImageThumbnail(
             .size(58.dp)
             .clip(RunnerShapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onPreview)
     ) {
         when (val state = imageState.value) {
             is SelectedImageLoadState.Ready -> {

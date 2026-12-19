@@ -156,7 +156,15 @@ import java.net.URI
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private sealed interface SettingsRoute {
+enum class SettingsInitialSection {
+    ROOT,
+    COMMANDS,
+    PROFILES,
+    TRASH,
+    USAGE
+}
+
+internal sealed interface SettingsRoute {
     data object Root : SettingsRoute
     data object Providers : SettingsRoute
     data class ProviderEdit(val providerId: String) : SettingsRoute
@@ -180,6 +188,23 @@ private sealed interface SettingsRoute {
     data object ShellLog : SettingsRoute
 }
 
+/** Строит стартовый стек навигации настроек для прямого входа из чата или бокового меню. */
+internal fun buildInitialSettingsStack(
+    initialProviderId: String?,
+    initialSection: SettingsInitialSection
+): List<SettingsRoute> = when {
+    !initialProviderId.isNullOrBlank() -> listOf(
+        SettingsRoute.Root,
+        SettingsRoute.Providers,
+        SettingsRoute.ProviderEdit(initialProviderId)
+    )
+    initialSection == SettingsInitialSection.COMMANDS -> listOf(SettingsRoute.Commands)
+    initialSection == SettingsInitialSection.PROFILES -> listOf(SettingsRoute.AgentBehavior)
+    initialSection == SettingsInitialSection.TRASH -> listOf(SettingsRoute.Trash)
+    initialSection == SettingsInitialSection.USAGE -> listOf(SettingsRoute.Usage)
+    else -> listOf(SettingsRoute.Root)
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -188,20 +213,11 @@ fun SettingsScreen(
     onOpenStorageSettings: () -> Unit,
     onOpenAppSettings: () -> Unit = {},
     onOpenSupport: () -> Unit = {},
-    initialProviderId: String? = null
+    initialProviderId: String? = null,
+    initialSection: SettingsInitialSection = SettingsInitialSection.ROOT
 ) {
-    var routeStack by remember(initialProviderId) {
-        mutableStateOf<List<SettingsRoute>>(
-            if (!initialProviderId.isNullOrBlank()) {
-                listOf(
-                    SettingsRoute.Root,
-                    SettingsRoute.Providers,
-                    SettingsRoute.ProviderEdit(initialProviderId)
-                )
-            } else {
-                listOf(SettingsRoute.Root)
-            }
-        )
+    var routeStack by remember(initialProviderId, initialSection) {
+        mutableStateOf(buildInitialSettingsStack(initialProviderId, initialSection))
     }
     val route = routeStack.lastOrNull() ?: SettingsRoute.Root
 
@@ -306,7 +322,11 @@ fun SettingsScreen(
                 label = "settings_route"
             ) { (current, _) ->
                 when (current) {
-                    SettingsRoute.Root -> SettingsRoot(viewModel) { navigateTo(it) }
+                    SettingsRoute.Root -> SettingsRoot(
+                        viewModel = viewModel,
+                        onOpenSupport = onOpenSupport,
+                        onNavigate = { navigateTo(it) }
+                    )
 
                     SettingsRoute.Providers -> ProvidersList(viewModel) { navigateTo(SettingsRoute.ProviderEdit(it)) }
 
@@ -361,6 +381,7 @@ private data class SearchableSetting(
 @Composable
 private fun SettingsRoot(
     viewModel: MainViewModel,
+    onOpenSupport: () -> Unit,
     onNavigate: (SettingsRoute) -> Unit
 ) {
     val providers by viewModel.providers.collectAsState()
@@ -911,8 +932,15 @@ private fun SettingsRoot(
 
         SettingsGroup("О приложении") {
             SettingsRow(
-                label = "Поддержка, каналы и сброс",
-                value = "Runner",
+                label = "Поддержать проект",
+                value = "TON · Telegram",
+                onClick = onOpenSupport,
+                icon = RunnerIcons.Favorite
+            )
+            SettingsDivider()
+            SettingsRow(
+                label = "О приложении и сброс",
+                value = if (viewModel.appVersion.isNotBlank()) "v${viewModel.appVersion}" else "Runner",
                 onClick = { onNavigate(SettingsRoute.About) },
                 icon = RunnerIcons.Info
             )
