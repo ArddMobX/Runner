@@ -1,6 +1,10 @@
 package com.runner.app.service
 
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
 import android.os.Process as AndroidProcess
+import android.view.Surface
 import androidx.annotation.Keep
 import com.runner.app.shizuku.IShizukuShellService
 import java.io.ByteArrayOutputStream
@@ -79,12 +83,20 @@ object ShizukuExecProtocol {
  * после отключения от Runner (`daemon(false)`).
  */
 @Keep
-class ShizukuShellUserService : IShizukuShellService.Stub() {
+class ShizukuShellUserService @Keep constructor(
+    private val serviceContext: Context? = null
+) : IShizukuShellService.Stub() {
+
+    @Keep
+    constructor() : this(null)
 
     private val runningProcesses = ConcurrentHashMap<String, Process>()
     private val cancelledTasks = ConcurrentHashMap.newKeySet<String>()
+    private val displayLock = Any()
+    private var activeVirtualDisplay: VirtualDisplay? = null
 
     override fun destroy() {
+        destroyVirtualDisplay()
         runningProcesses.values.forEach { proc ->
             runCatching { proc.destroyForcibly() }
         }
@@ -94,6 +106,77 @@ class ShizukuShellUserService : IShizukuShellService.Stub() {
     }
 
     override fun getUid(): Int = AndroidProcess.myUid()
+
+    override fun createVirtualDisplay(
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        surface: Surface?
+    ): Int = synchronized(displayLock) {
+        releaseVirtualDisplayLocked()
+        val ctx = serviceContext ?: return@synchronized -1
+        val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            ?: return@synchronized -1
+        val safeW = width.coerceIn(360, 1440)
+        val safeH = height.coerceIn(640, 2560)
+        val safeDpi = densityDpi.coerceIn(120, 480)
+
+        // Пробуем от максимально функциональных флагов (как у scrcpy --new-display)
+        // к более консервативным, если прошивка Android 15 ограничивает TRUSTED.
+        val flagCandidates = intArrayOf(
+            VD_FLAG_PUBLIC or VD_FLAG_OWN_CONTENT_ONLY or VD_FLAG_SUPPORTS_TOUCH or
+                VD_FLAG_ROTATES_WITH_CONTENT or VD_FLAG_DESTROY_CONTENT_ON_REMOVAL or
+                VD_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS or VD_FLAG_TRUSTED,
+            VD_FLAG_PUBLIC or VD_FLAG_OWN_CONTENT_ONLY or VD_FLAG_SUPPORTS_TOUCH or
+                VD_FLAG_ROTATES_WITH_CONTENT or VD_FLAG_DESTROY_CONTENT_ON_REMOVAL or
+                VD_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS,
+            VD_FLAG_PUBLIC or VD_FLAG_OWN_CONTENT_ONLY or VD_FLAG_SUPPORTS_TOUCH,
+            VD_FLAG_PUBLIC or VD_FLAG_PRESENTATION
+        )
+
+        for (flags in flagCandidates) {
+            val created = runCatching {
+                dm.createVirtualDisplay(
+                    VIRTUAL_DISPLAY_NAME,
+                    safeW,
+                    safeH,
+                    safeDpi,
+                    surface,
+                    flags
+                )
+            }.getOrNull()
+            if (created != null) {
+                val id = runCatching { created.display.displayId }.getOrDefault(-1)
+                if (id > 0) {
+                    activeVirtualDisplay = created
+                    return@synchronized id
+                }
+                runCatching { created.release() }
+            }
+        }
+        -1
+    }
+
+    override fun setVirtualDisplaySurface(surface: Surface?) {
+        synchronized(displayLock) {
+            runCatching { activeVirtualDisplay?.surface = surface }
+        }
+    }
+
+    override fun destroyVirtualDisplay() {
+        synchronized(displayLock) {
+            releaseVirtualDisplayLocked()
+        }
+    }
+
+    override fun getVirtualDisplayId(): Int = synchronized(displayLock) {
+        runCatching { activeVirtualDisplay?.display?.displayId }.getOrNull() ?: -1
+    }
+
+    private fun releaseVirtualDisplayLocked() {
+        runCatching { activeVirtualDisplay?.release() }
+        activeVirtualDisplay = null
+    }
 
     override fun cancelTask(taskId: String?) {
         val key = taskId?.takeIf { it.isNotBlank() } ?: return
@@ -222,5 +305,14 @@ class ShizukuShellUserService : IShizukuShellService.Stub() {
         // Ограничиваем объём ответа по Binder (~192 КБ), чтобы не упереться в лимит транзакции 1 МБ.
         internal const val MAX_OUTPUT_BYTES = 192 * 1024
         internal const val MAX_TIMEOUT_SECONDS = 300
+        private const val VIRTUAL_DISPLAY_NAME = "RunnerLiveBg"
+        private const val VD_FLAG_PUBLIC = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+        private const val VD_FLAG_PRESENTATION = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+        private const val VD_FLAG_OWN_CONTENT_ONLY = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        private const val VD_FLAG_SUPPORTS_TOUCH = 1 shl 6
+        private const val VD_FLAG_ROTATES_WITH_CONTENT = 1 shl 7
+        private const val VD_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
+        private const val VD_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS = 1 shl 9
+        private const val VD_FLAG_TRUSTED = 1 shl 10
     }
 }

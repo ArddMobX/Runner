@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import android.view.Surface
 import com.runner.app.service.ShizukuExecProtocol
 import com.runner.app.service.ShizukuExecResult
 import com.runner.app.service.ShizukuShellUserService
@@ -374,6 +375,78 @@ object ShizukuBridge {
             refreshStatus(context)
             null
         }
+    }
+
+    /**
+     * Выполняет системную команду напрямую через Shizuku UserService и возвращает
+     * сырой [ShizukuExecResult] (для внутренних механизмов вроде виртуального дисплея).
+     */
+    suspend fun runRawCommand(
+        context: Context,
+        command: String,
+        timeoutSeconds: Int = 15,
+        shouldStop: () -> Boolean = { false }
+    ): ShizukuExecResult? {
+        val service = getOrBindService(context) ?: return null
+        val safeTimeout = timeoutSeconds.coerceIn(1, ShizukuShellUserService.MAX_TIMEOUT_SECONDS)
+        val taskId = UUID.randomUUID().toString()
+        return try {
+            val payload = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    val stopWatcher = launch {
+                        while (true) {
+                            if (shouldStop()) {
+                                runCatching { service.cancelTask(taskId) }
+                                break
+                            }
+                            delay(120L)
+                        }
+                    }
+                    try {
+                        service.execCommand(taskId, command, safeTimeout)
+                    } finally {
+                        stopWatcher.cancel()
+                    }
+                }
+            }
+            ShizukuExecProtocol.decode(payload)
+        } catch (e: Exception) {
+            Log.w(TAG, "Сбой системной команды Shizuku: ${e.message}")
+            clearBoundServiceState()
+            refreshStatus(context)
+            null
+        }
+    }
+
+    /**
+     * Создаёт виртуальный дисплей в привилегированном процессе Shizuku (uid=2000/0).
+     * Возвращает `displayId` (> 0) либо `-1`, если создание не удалось.
+     */
+    suspend fun createVirtualDisplay(
+        context: Context,
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        surface: Surface?
+    ): Int {
+        val service = getOrBindService(context) ?: return -1
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                service.createVirtualDisplay(width, height, densityDpi, surface)
+            }.getOrDefault(-1)
+        }
+    }
+
+    /** Переключает Surface активного виртуального дисплея (например, на TextureView PiP-превью). */
+    fun setVirtualDisplaySurface(surface: Surface?) {
+        val svc = boundService ?: return
+        runCatching { svc.setVirtualDisplaySurface(surface) }
+    }
+
+    /** Освобождает виртуальный дисплей в Shizuku UserService. */
+    fun destroyVirtualDisplay() {
+        val svc = boundService ?: return
+        runCatching { svc.destroyVirtualDisplay() }
     }
 
     private suspend fun getOrBindService(context: Context): IShizukuShellService? {

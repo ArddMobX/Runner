@@ -260,6 +260,14 @@ data class AppSettings(
      */
     val liveSetOfMarkEnabled: Boolean = true,
     /**
+     * Live: фоновый режим на виртуальном дисплее (через Shizuku, Android 11+).
+     * Позволяет агенту запускать приложения и кликать на отдельном виртуальном экране,
+     * пока пользователь пользуется основным экраном телефона.
+     */
+    val liveVirtualDisplayEnabled: Boolean = false,
+    /** Показывать компактное перетаскиваемое PiP-превью виртуального дисплея. */
+    val liveVirtualDisplayPreview: Boolean = true,
+    /**
      * Уровень размышлений (Reasoning Effort) для моделей с его поддержкой.
      * Пусто = автоматический выбор по умолчанию модели; иначе apiValue (none/minimal/low/medium/high/xhigh/max).
      */
@@ -269,7 +277,13 @@ data class AppSettings(
      * По умолчанию RUSSIAN для совместимости со старыми установками и unit-тестами;
      * при первом чистом запуске SettingsStore выбирает SYSTEM.
      */
-    val appLanguage: AppLanguage = AppLanguage.RUSSIAN
+    val appLanguage: AppLanguage = AppLanguage.RUSSIAN,
+    /**
+     * Зимнее / новогоднее оформление: мягкий снег на фоне, деликатный иней
+     * и тонкий слой снега на верхнем крае поля ввода и плашки модели.
+     * `AUTO` активен в декабре–январе, можно выключить или зафиксировать в настройках.
+     */
+    val winterThemeMode: WinterThemeMode = WinterThemeMode.AUTO
 ) {
     /** Для обратной совместимости старых вызовов. */
     val timeoutSeconds: Int get() = responseTimeoutSeconds
@@ -735,6 +749,8 @@ class SettingsStore(context: Context) {
             liveFullAccess = prefs.getBoolean(KEY_LIVE_FULL_ACCESS, false),
             liveConfirmEveryStep = prefs.getBoolean(KEY_LIVE_CONFIRM_EVERY_STEP, false),
             liveSetOfMarkEnabled = prefs.getBoolean(KEY_LIVE_SET_OF_MARK_ENABLED, true),
+            liveVirtualDisplayEnabled = prefs.getBoolean(KEY_LIVE_VIRTUAL_DISPLAY_ENABLED, false),
+            liveVirtualDisplayPreview = prefs.getBoolean(KEY_LIVE_VIRTUAL_DISPLAY_PREVIEW, true),
             reasoningEffort = prefs.getString(KEY_REASONING_EFFORT, "").orEmpty(),
             appLanguage = run {
                 val storedLang = prefs.getString(KEY_APP_LANGUAGE, null)
@@ -743,7 +759,8 @@ class SettingsStore(context: Context) {
                     !prefs.getBoolean(KEY_DISCLAIMER_ACCEPTED, false) -> AppLanguage.SYSTEM
                     else -> AppLanguage.RUSSIAN
                 }
-            }
+            },
+            winterThemeMode = WinterThemeMode.fromCode(prefs.getString(KEY_WINTER_THEME_MODE, null))
         )
     }
 
@@ -828,8 +845,11 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_LIVE_FULL_ACCESS, settings.liveFullAccess)
             .putBoolean(KEY_LIVE_CONFIRM_EVERY_STEP, settings.liveConfirmEveryStep)
             .putBoolean(KEY_LIVE_SET_OF_MARK_ENABLED, settings.liveSetOfMarkEnabled)
+            .putBoolean(KEY_LIVE_VIRTUAL_DISPLAY_ENABLED, settings.liveVirtualDisplayEnabled)
+            .putBoolean(KEY_LIVE_VIRTUAL_DISPLAY_PREVIEW, settings.liveVirtualDisplayPreview)
             .putString(KEY_REASONING_EFFORT, settings.reasoningEffort)
             .putString(KEY_APP_LANGUAGE, settings.appLanguage.code)
+            .putString(KEY_WINTER_THEME_MODE, settings.winterThemeMode.code)
 
         if (encryptedHeaders != null) {
             editor.putString(KEY_CUSTOM_HEADERS_ENCRYPTED, encryptedHeaders)
@@ -944,8 +964,11 @@ class SettingsStore(context: Context) {
         const val KEY_LIVE_FULL_ACCESS = "live_full_access"
         const val KEY_LIVE_CONFIRM_EVERY_STEP = "live_confirm_every_step"
         const val KEY_LIVE_SET_OF_MARK_ENABLED = "live_set_of_mark_enabled"
+        const val KEY_LIVE_VIRTUAL_DISPLAY_ENABLED = "live_virtual_display_enabled"
+        const val KEY_LIVE_VIRTUAL_DISPLAY_PREVIEW = "live_virtual_display_preview"
         const val KEY_REASONING_EFFORT = "reasoning_effort"
         const val KEY_APP_LANGUAGE = "app_language"
+        const val KEY_WINTER_THEME_MODE = "winter_theme_mode"
 
         private fun parseCustomSuggestions(json: String?): List<String> {
             if (json.isNullOrBlank()) return emptyList()

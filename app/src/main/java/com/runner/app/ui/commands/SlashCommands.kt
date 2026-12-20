@@ -170,6 +170,16 @@ object SlashCommands {
             group = SlashCommandGroup.MODES
         ),
         SlashCommand(
+            name = "macro",
+            title = "Макрос",
+            titleEn = "Macro",
+            description = "Записать или запустить UI-макрос (без токенов)",
+            descriptionEn = "Record or run a UI macro (zero tokens)",
+            group = SlashCommandGroup.TASK,
+            argsHint = "имя | record",
+            argsHintEn = "name | record"
+        ),
+        SlashCommand(
             name = "stop",
             title = "Стоп",
             titleEn = "Stop",

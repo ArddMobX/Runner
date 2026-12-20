@@ -9,7 +9,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.runner.app.service.AgentExecutionService
+import com.runner.app.service.MacroPlayResult
+import com.runner.app.service.MacroPlayer
 import com.runner.app.service.RunnerAccessibilityService
+import com.runner.app.service.VirtualDisplayManager
 import com.runner.app.util.AppLocale
 import com.runner.app.util.CrashReportManager
 import com.runner.app.util.DocumentExtractor
@@ -35,7 +38,11 @@ import com.runner.app.data.ConnectionTestResult
 import com.runner.app.data.FileChange
 import com.runner.app.data.FileChangeKind
 import com.runner.app.data.GenerationMetrics
+import com.runner.app.data.MacroCompiler
+import com.runner.app.data.MacroStep
+import com.runner.app.data.MacroStore
 import com.runner.app.data.ModelCatalog
+import com.runner.app.data.UiMacro
 import com.runner.app.data.ModelInfo
 import com.runner.app.data.ModelRecommendations
 import com.runner.app.data.ProviderBalanceChecker
@@ -1034,9 +1041,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val providerStore = ProviderStore(application)
     private val settingsStore = SettingsStore(application)
+    private val macroStore = MacroStore(application)
     private val usageStore = UsageStore.get(application)
     private val repository = ChatRepository(ChatDatabase.get(application).chatDao())
     val usageEvents = usageStore.events
+    val uiMacros: StateFlow<List<UiMacro>> = macroStore.macros
     private val apiClient = OpenAIClient()
     val voiceManager = VoiceManager(application)
     val hapticManager = HapticManager(application)
@@ -1282,6 +1291,248 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (_: Exception) {
                 // Пользователь уже получил локально отформатированный текст.
+            }
+        }
+    }
+
+    // --- UI-макросы (Обучение показом / Teach by Demonstration) ---
+
+    fun saveUiMacro(macro: UiMacro): UiMacro = macroStore.save(macro)
+
+    fun deleteUiMacro(id: String) {
+        macroStore.delete(id)
+    }
+
+    fun findUiMacro(query: String): UiMacro? = macroStore.findByCommandOrName(query)
+
+    /**
+     * Одноразовая компиляция сырых записанных шагов в чистый параметризованный макрос
+     * через активную модель. Если модель недоступна — откатывается на детерминированный разбор.
+     */
+    fun compileRecordedMacro(
+        rawSteps: List<MacroStep>,
+        userHint: String,
+        onResult: (UiMacro, Boolean) -> Unit
+    ) {
+        val existingSlugs = macroStore.all().map { it.commandName }.toSet()
+        val activeProv = activeProvider.value
+        val model = activeProv?.activeModel?.trim().orEmpty()
+        if (activeProv == null || activeProv.apiKey.isBlank() || model.isEmpty()) {
+            onResult(MacroCompiler.buildDeterministicFallback(rawSteps, userHint, existingSlugs), false)
+            return
+        }
+
+        val settings = _settings.value
+        viewModelScope.launch {
+            val (compiled, usedAi) = withContext(Dispatchers.IO) {
+                try {
+                    val (sysPrompt, userPrompt) = MacroCompiler.buildCompilePrompt(
+                        rawSteps = rawSteps,
+                        userHint = userHint,
+                        existingSlugs = existingSlugs
+                    )
+                    val requestMessages = JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("role", "system")
+                            put("content", sysPrompt)
+                        })
+                        put(JSONObject().apply {
+                            put("role", "user")
+                            put("content", userPrompt)
+                        })
+                    }
+                    val metrics = GenerationMetrics()
+                    val result = apiClient.sendChatCompletion(
+                        baseUrl = activeProv.baseUrl,
+                        apiKey = activeProv.apiKey,
+                        modelName = model,
+                        messages = requestMessages,
+                        reverseProxyUrl = settings.reverseProxyUrl,
+                        connectTimeoutSeconds = minOf(settings.connectTimeoutSeconds, 12),
+                        responseTimeoutSeconds = minOf(settings.responseTimeoutSeconds, 35),
+                        customHeaders = settings.customHeaders,
+                        temperature = 0.15,
+                        maxTokens = 2048,
+                        streaming = false,
+                        metrics = metrics,
+                        withTools = false,
+                        contextBudgetChars = 24_000,
+                        providerKind = activeProv.kind,
+                        officialDeepSeekHost = activeProv.isOfficialDeepSeekHost
+                    )
+                    val usedPrompt = metrics.promptTokens ?: 0
+                    val usedCompletion = metrics.completionTokens ?: 0
+                    if (usedPrompt + usedCompletion > 0) {
+                        usageStore.record(activeProv, model, _currentSessionId.value, usedPrompt, usedCompletion)
+                    }
+                    if (result is AIResponseResult.TextResult && result.text.isNotBlank()) {
+                        MacroCompiler.parseCompiledResponse(
+                            llmResponse = result.text,
+                            rawSteps = rawSteps,
+                            userHint = userHint,
+                            existingSlugs = existingSlugs
+                        ) to true
+                    } else {
+                        MacroCompiler.buildDeterministicFallback(rawSteps, userHint, existingSlugs) to false
+                    }
+                } catch (_: Throwable) {
+                    MacroCompiler.buildDeterministicFallback(rawSteps, userHint, existingSlugs) to false
+                }
+            }
+            onResult(compiled, usedAi)
+        }
+    }
+
+    /**
+     * Если включён фоновый Live-режим на виртуальном дисплее и готов Shizuku,
+     * поднимает отдельный виртуальный дисплей и (при включённом PiP) показывает
+     * компактное превью-окошко вместо обычного пузыря Live.
+     */
+    private suspend fun maybeAcquireVirtualDisplayForLive() {
+        val current = _settings.value
+        if (!current.liveVirtualDisplayEnabled || !current.shizukuEnabled) return
+        val appCtx = getApplication<Application>()
+        val acquired = VirtualDisplayManager.acquire(appCtx)
+        if (acquired != null && acquired.isActive) {
+            LiveAgentManager.setVirtualDisplayId(acquired.displayId)
+            if (current.liveVirtualDisplayPreview &&
+                android.provider.Settings.canDrawOverlays(appCtx)
+            ) {
+                LiveFloatingOverlay.dismiss()
+                VirtualDisplayPreviewOverlay.show(appCtx)
+            }
+        } else {
+            val reason = VirtualDisplayManager.state.value.lastError
+            if (!reason.isNullOrBlank()) {
+                appendSystemInfo(
+                    tr(
+                        "$reason — продолжаю на основном экране.",
+                        "$reason — falling back to main screen."
+                    ),
+                    null
+                )
+            }
+        }
+    }
+
+    private suspend fun releaseVirtualDisplayIfActive() {
+        if (VirtualDisplayManager.isActive || VirtualDisplayPreviewOverlay.isActive()) {
+            VirtualDisplayManager.release(getApplication())
+            LiveAgentManager.setVirtualDisplayId(null)
+        }
+    }
+
+    /**
+     * Запускает UI-макрос детерминированно (0 токенов).
+     * Если шаг падает из-за изменившегося интерфейса, автоматически подключает
+     * Live-агент в режиме self-healing, чтобы довести оставшиеся шаги до конца.
+     */
+    fun runUiMacro(macro: UiMacro, paramValues: Map<String, String> = emptyMap()) {
+        if (_isRunning.value) return
+        val appCtx = getApplication<Application>()
+        val sessionId = _currentSessionId.value ?: ""
+
+        stopRequested = false
+        _isRunning.value = true
+        _currentStatus.value = tr("Макрос «${macro.name}»…", "Macro \"${macro.name}\"…")
+
+        viewModelScope.launch {
+            var selfHealPrompt: String? = null
+            try {
+                if (_settings.value.liveVirtualDisplayEnabled && _settings.value.shizukuEnabled) {
+                    maybeAcquireVirtualDisplayForLive()
+                }
+                val result = withContext(Dispatchers.IO) {
+                    MacroPlayer.play(
+                        context = appCtx,
+                        macro = macro,
+                        paramValues = paramValues,
+                        sessionId = sessionId,
+                        shouldStop = { stopRequested },
+                        onStopRequested = { stopRequested = true }
+                    )
+                }
+
+                when (result) {
+                    is MacroPlayResult.Completed -> {
+                        macroStore.recordRun(macro.id)
+                        hapticManager.onTaskComplete(_settings.value)
+                        val sec = String.format(java.util.Locale.US, "%.1f", result.elapsedMs / 1000.0)
+                        appendSystemInfo(
+                            tr(
+                                "Макрос «${macro.name}» выполнен за $sec с (${result.executedSteps} шагов, 0 токенов).",
+                                "Macro \"${macro.name}\" completed in ${sec}s (${result.executedSteps} steps, 0 tokens)."
+                            ),
+                            null
+                        )
+                    }
+
+                    is MacroPlayResult.Stopped -> {
+                        appendSystemInfo(
+                            tr(
+                                "Макрос «${macro.name}» остановлен: ${result.reason}",
+                                "Macro \"${macro.name}\" stopped: ${result.reason}"
+                            ),
+                            null
+                        )
+                    }
+
+                    is MacroPlayResult.SecurityBlocked -> {
+                        hapticManager.onError(_settings.value)
+                        appendSystemInfo(result.reason, null, forceError = true)
+                    }
+
+                    is MacroPlayResult.Error -> {
+                        hapticManager.onError(_settings.value)
+                        appendSystemInfo(result.message, null, forceError = true)
+                    }
+
+                    is MacroPlayResult.NeedsSelfHealing -> {
+                        val prov = activeProvider.value
+                        val canHealWithLlm = prov != null && prov.apiKey.isNotBlank() && prov.activeModel.isNotBlank()
+                        if (canHealWithLlm) {
+                            appendSystemInfo(
+                                tr(
+                                    "Макрос «${macro.name}»: шаг ${result.failedStepIndex + 1}/${result.totalSteps} не сработал (${result.reason}). Подключаю Live-агент для восстановления (self-healing)…",
+                                    "Macro \"${macro.name}\": step ${result.failedStepIndex + 1}/${result.totalSteps} failed (${result.reason}). Handing off to Live agent for self-healing…"
+                                ),
+                                null
+                            )
+                            if (!_settings.value.liveModeEnabled) {
+                                updateAppSettings { copy(liveModeEnabled = true) }
+                            }
+                            selfHealPrompt = MacroPlayer.buildSelfHealingPrompt(result)
+                        } else {
+                            LiveAgentManager.stop(
+                                tr(
+                                    "Шаг ${result.failedStepIndex + 1} не найден",
+                                    "Step ${result.failedStepIndex + 1} failed"
+                                )
+                            )
+                            hapticManager.onError(_settings.value)
+                            appendSystemInfo(
+                                tr(
+                                    "Макрос «${macro.name}» остановился на шаге ${result.failedStepIndex + 1}/${result.totalSteps}: ${result.reason}. Настройте API-ключ, чтобы работал self-healing.",
+                                    "Macro \"${macro.name}\" stopped at step ${result.failedStepIndex + 1}/${result.totalSteps}: ${result.reason}. Add an API key to enable self-healing."
+                                ),
+                                MessageAction.OPEN_PROVIDER,
+                                forceError = true
+                            )
+                        }
+                    }
+                }
+            } finally {
+                if (selfHealPrompt == null) {
+                    releaseVirtualDisplayIfActive()
+                }
+                _isRunning.value = false
+                _currentStatus.value = null
+            }
+
+            // Запускаем self-healing уже после освобождения `_isRunning`.
+            val promptForHealing = selfHealPrompt
+            if (promptForHealing != null && !stopRequested) {
+                sendMessage(prompt = promptForHealing)
             }
         }
     }
@@ -3156,6 +3407,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         voiceManager.setTtsParameters(liveSettings.ttsSpeed, liveSettings.ttsPitch, liveSettings.ttsVoiceName)
         if (wasLive && !liveSettings.liveModeEnabled) {
             LiveAgentManager.reset()
+            viewModelScope.launch { releaseVirtualDisplayIfActive() }
         }
         updateContextUsage()
     }
@@ -3337,6 +3589,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         stopRequested = true
         voiceManager.stopSpeaking()
         LiveAgentManager.stop(tr("Остановлено пользователем", "Stopped by user"))
+        viewModelScope.launch { releaseVirtualDisplayIfActive() }
         // Обрыв текущего HTTP-запроса.
         apiClient.cancelActive()
         // Корутину хода намеренно НЕ отменяем. Отмена может прервать запись
@@ -3472,6 +3725,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
+                if (_settings.value.liveModeEnabled) {
+                    maybeAcquireVirtualDisplayForLive()
+                }
                 // Файлы и изображения читаются/копируются в фоне: PDF или тяжёлые
                 // фото не должны подвешивать интерфейс. Пока идёт разбор, в статусе
                 // честно написано, чем занят агент.
@@ -3654,6 +3910,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         else -> LiveAgentManager.finishIfRunning(tr("Завершено", "Done"))
                     }
                 }
+                releaseVirtualDisplayIfActive()
                 if (!stopRequested) {
                     hapticManager.onTaskComplete(_settings.value)
                     maybeNotifyTaskCompleted(sessionId)
@@ -3736,6 +3993,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
+                if (_settings.value.liveModeEnabled) {
+                    maybeAcquireVirtualDisplayForLive()
+                }
                 repository.deleteMessagesAfter(sessionId, target.timestamp)
                 // В контексте у сообщения с файлами текст вложений стоит после
                 // реплики. Восстанавливаем его тем же способом, иначе повтор
@@ -3832,6 +4092,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         else -> LiveAgentManager.finishIfRunning(tr("Завершено", "Done"))
                     }
                 }
+                releaseVirtualDisplayIfActive()
                 if (!stopRequested) {
                     hapticManager.onTaskComplete(_settings.value)
                     maybeNotifyTaskCompleted(sessionId)
@@ -5473,6 +5734,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             appendLine("- Shizuku: $shizukuStatus")
             appendLine("- Спецвозможности: ${if (hasAccessibility) "включены" else "выключены"}")
             appendLine("- Live-режим: ${if (settings.liveModeEnabled) "включён" else "выключен"}")
+            if (VirtualDisplayManager.isActive) {
+                appendLine(
+                    "- Фоновый виртуальный дисплей: активен (#${VirtualDisplayManager.activeDisplayId}). " +
+                        "Все open_app, open_url и ui_* идут в этот дисплей в фоне. " +
+                        "Если на нём ещё нет окна, сначала вызови open_app, затем ui_inspect."
+                )
+            }
             appendLine(
                 "Termux-команды (pkg, apt, python, ffmpeg) запускай через termux_run. " +
                         "ADB-команды (pm, am, settings, cmd) — через shizuku_run. " +

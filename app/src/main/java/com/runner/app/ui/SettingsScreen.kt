@@ -120,6 +120,7 @@ import androidx.compose.ui.unit.sp
 import com.runner.app.data.AppSettings
 import com.runner.app.data.AppThemeMode
 import com.runner.app.data.ColorSource
+import com.runner.app.data.WinterThemeMode
 import com.runner.app.service.RunnerAccessibilityService
 import com.runner.app.ui.theme.SecondaryMint
 import com.runner.app.data.ConnectionTestResult
@@ -167,6 +168,7 @@ import kotlin.math.roundToInt
 enum class SettingsInitialSection {
     ROOT,
     COMMANDS,
+    MACROS,
     PROFILES,
     TRASH,
     USAGE
@@ -180,6 +182,7 @@ internal sealed interface SettingsRoute {
     data object AgentTools : SettingsRoute
     data object AgentWorkspace : SettingsRoute
     data object Commands : SettingsRoute
+    data object Macros : SettingsRoute
     data object Access : SettingsRoute
     data object Security : SettingsRoute
     data object Appearance : SettingsRoute
@@ -207,6 +210,7 @@ internal fun buildInitialSettingsStack(
         SettingsRoute.ProviderEdit(initialProviderId)
     )
     initialSection == SettingsInitialSection.COMMANDS -> listOf(SettingsRoute.Commands)
+    initialSection == SettingsInitialSection.MACROS -> listOf(SettingsRoute.Macros)
     initialSection == SettingsInitialSection.PROFILES -> listOf(SettingsRoute.AgentBehavior)
     initialSection == SettingsInitialSection.TRASH -> listOf(SettingsRoute.Trash)
     initialSection == SettingsInitialSection.USAGE -> listOf(SettingsRoute.Usage)
@@ -253,6 +257,7 @@ fun SettingsScreen(
         SettingsRoute.AgentTools -> tr("Инструменты и доступ", "Tools & access")
         SettingsRoute.AgentWorkspace -> tr("Рабочая папка", "Working folder")
         SettingsRoute.Commands -> tr("Свои команды", "Custom commands")
+        SettingsRoute.Macros -> tr("Макросы", "Macros")
         SettingsRoute.Access -> tr("Доступы", "Permissions")
         SettingsRoute.Security -> tr("Безопасность", "Security")
         SettingsRoute.Appearance -> tr("Внешний вид", "Appearance")
@@ -355,6 +360,10 @@ fun SettingsScreen(
                     SettingsRoute.AgentWorkspace -> AgentWorkspaceSettings(viewModel)
 
                     SettingsRoute.Commands -> CustomCommandsScreen(viewModel)
+                    SettingsRoute.Macros -> MacrosScreen(
+                        viewModel = viewModel,
+                        onRunStarted = onBackClick
+                    )
 
                     SettingsRoute.Access -> AccessSettings(viewModel, onOpenStorageSettings, onOpenAppSettings)
 
@@ -409,6 +418,7 @@ private fun SettingsRoot(
         else -> tr("Всё выключено", "Off")
     }
     val customCommands by viewModel.customCommands.collectAsState()
+    val uiMacros by viewModel.uiMacros.collectAsState()
     val context = LocalContext.current
 
     var searchQuery by remember { mutableStateOf("") }
@@ -547,6 +557,18 @@ private fun SettingsRoot(
             route = SettingsRoute.Commands
         ),
         SearchableSetting(
+            title = tr("Макросы (обучение показом)", "Macros (teach by demo)"),
+            section = tr("Агент", "Agent"),
+            description = if (uiMacros.isEmpty()) {
+                tr("Запись сценариев без траты токенов", "Record UI workflows with zero tokens")
+            } else {
+                tr("Сохранено: ${uiMacros.size}", "Saved: ${uiMacros.size}")
+            },
+            keywords = "макросы обучение показом запись teach demonstration macro record self-healing",
+            icon = RunnerIcons.PlayCircle,
+            route = SettingsRoute.Macros
+        ),
+        SearchableSetting(
             title = tr("Разрешения и доступы", "Permissions & access"),
             section = tr("Доступы", "Permissions"),
             description = if (allPermissionsGranted) {
@@ -566,6 +588,18 @@ private fun SettingsRoot(
                 tr("Выключена · только текстовое дерево", "Off · text hierarchy only")
             },
             icon = RunnerIcons.Visibility,
+            route = SettingsRoute.Access
+        ),
+        SearchableSetting(
+            title = tr("Фоновый Live на виртуальном дисплее", "Background Live virtual display"),
+            section = tr("Доступы · Live-режим", "Permissions · Live mode"),
+            description = if (appSettings.liveVirtualDisplayEnabled) {
+                tr("Включён · Shizuku + PiP-превью", "On · Shizuku + PiP preview")
+            } else {
+                tr("Выключен · работа на основном экране", "Off · runs on main screen")
+            },
+            keywords = "виртуальный дисплей фон pip virtual display background shizuku",
+            icon = RunnerIcons.Layers,
             route = SettingsRoute.Access
         ),
         SearchableSetting(
@@ -596,6 +630,18 @@ private fun SettingsRoot(
             keywords = "Язык Language English Русский перевод locale",
             icon = RunnerIcons.Public,
             onClick = { showLanguageSheet = true }
+        ),
+        SearchableSetting(
+            title = tr("Зимнее оформление", "Winter theme"),
+            section = tr("Внешний вид", "Appearance"),
+            description = when (appSettings.winterThemeMode) {
+                WinterThemeMode.OFF -> tr("Выключено", "Off")
+                WinterThemeMode.AUTO -> tr("Авто (декабрь–январь)", "Auto (Dec–Jan)")
+                WinterThemeMode.ON -> tr("Включено", "On")
+            },
+            keywords = "снег новый год зима иней лёд snow winter holiday frost new year",
+            icon = RunnerIcons.FormatPaint,
+            route = SettingsRoute.Appearance
         ),
         SearchableSetting(
             title = tr("Тема и AMOLED", "Theme & AMOLED"),
@@ -993,6 +1039,17 @@ private fun SettingsRoot(
                 value = if (customCommands.isEmpty()) tr("Нет команд", "No commands") else formatCommandsCount(customCommands.size),
                 onClick = { onNavigate(SettingsRoute.Commands) },
                 icon = RunnerIcons.Terminal
+            )
+            SettingsDivider()
+            SettingsRow(
+                label = tr("Макросы", "Macros"),
+                value = if (uiMacros.isEmpty()) {
+                    tr("Обучение показом", "Teach by demo")
+                } else {
+                    tr("Сохранено: ${uiMacros.size}", "Saved: ${uiMacros.size}")
+                },
+                onClick = { onNavigate(SettingsRoute.Macros) },
+                icon = RunnerIcons.PlayCircle
             )
         }
 
@@ -2197,6 +2254,41 @@ private fun AppearanceSettings(viewModel: MainViewModel) {
                         viewModel.updateSettings(appSettings.copy(terminalAmbientEnabled = it))
                     },
                     colors = runnerSwitchColors()
+                )
+            }
+
+            SettingsDivider()
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = tr("Зимнее оформление", "Winter theme"),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = TypeScale.body
+                )
+                Text(
+                    text = tr(
+                        "Мягкий снег на фоне, лёгкий иней по углам и снежная кромка на поле ввода. «Авто» включается в декабре–январе.",
+                        "Soft snowfall, subtle corner frost, and a snow rim on the input bar. Auto enables in Dec–Jan."
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption,
+                    lineHeight = 16.sp
+                )
+                SegmentedChips(
+                    options = listOf(
+                        WinterThemeMode.OFF to tr("Выкл", "Off"),
+                        WinterThemeMode.AUTO to tr("Авто", "Auto"),
+                        WinterThemeMode.ON to tr("Вкл", "On")
+                    ),
+                    selected = appSettings.winterThemeMode,
+                    onSelect = { mode ->
+                        viewModel.updateSettings(appSettings.copy(winterThemeMode = mode))
+                    }
                 )
             }
 
@@ -6823,6 +6915,102 @@ private fun AccessSettings(
                         },
                         colors = runnerSwitchColors()
                     )
+                }
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    thickness = 0.5.dp
+                )
+
+                val shizukuStatus by ShizukuBridge.status.collectAsState()
+                val vdSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+                val vdReady = vdSupported && appSettings.shizukuEnabled && shizukuStatus.isNativeReady
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tr(
+                                "Фоновый виртуальный дисплей (Shizuku)",
+                                "Background virtual display (Shizuku)"
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = TypeScale.body,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = when {
+                                !vdSupported -> tr(
+                                    "Требуется Android 11 или выше.",
+                                    "Requires Android 11 or higher."
+                                )
+                                !appSettings.shizukuEnabled || !shizukuStatus.isNativeReady -> tr(
+                                    "Запускает приложения и клики в фоновом дисплее, пока вы пользуетесь телефоном. Нужен активный Shizuku (Binder API).",
+                                    "Runs apps and taps on a background display while you keep using your phone. Requires active Shizuku (Binder API)."
+                                )
+                                else -> tr(
+                                    "Shizuku готов — агент будет запускать приложения на отдельном виртуальном экране, не мешая основному.",
+                                    "Shizuku is ready — agent will launch apps on a separate virtual screen without interrupting your main screen."
+                                )
+                            },
+                            color = if (vdReady || !appSettings.liveVirtualDisplayEnabled) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                StatusWarning
+                            },
+                            fontSize = TypeScale.caption,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = appSettings.liveVirtualDisplayEnabled,
+                        enabled = vdSupported,
+                        onCheckedChange = { checked ->
+                            viewModel.updateSettings(appSettings.copy(liveVirtualDisplayEnabled = checked))
+                        },
+                        colors = runnerSwitchColors()
+                    )
+                }
+
+                if (appSettings.liveVirtualDisplayEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr(
+                                    "Плавающее превью-окошко (PiP)",
+                                    "Floating preview window (PiP)"
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = TypeScale.body,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = tr(
+                                    "Показывает компактное живое превью виртуального экрана с кнопками паузы и остановки поверх приложений.",
+                                    "Shows a compact live preview of the virtual screen with pause and stop controls over other apps."
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = TypeScale.caption,
+                                lineHeight = 16.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = appSettings.liveVirtualDisplayPreview,
+                            onCheckedChange = { checked ->
+                                viewModel.updateSettings(appSettings.copy(liveVirtualDisplayPreview = checked))
+                            },
+                            colors = runnerSwitchColors()
+                        )
+                    }
                 }
             }
         }

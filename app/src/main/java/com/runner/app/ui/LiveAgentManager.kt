@@ -47,7 +47,9 @@ object LiveAgentManager {
         /** Сессия, из которой запущена задача: нужна кнопке «В Runner». */
         val sessionId: String = "",
         /** Ожидаемое приложение Live-задачи. Пусто - без ограничения. */
-        val expectedPackage: String = ""
+        val expectedPackage: String = "",
+        /** Идентификатор фонового виртуального дисплея (null = основной экран). */
+        val virtualDisplayId: Int? = null
     )
 
     private val _stateFlow = MutableStateFlow(State())
@@ -61,8 +63,9 @@ object LiveAgentManager {
     private var sessionStopHandler: (() -> Unit)? = null
 
     /** Хуки оверлея, позволяющие проверять логику LiveAgentManager в pure-JVM тестах. */
+    internal var previewOverlayActiveCheck: () -> Boolean = { false }
     internal var overlayAvailableCheck: () -> Boolean = {
-        LiveFloatingOverlay.isAvailableForConfirmation()
+        LiveFloatingOverlay.isAvailableForConfirmation() || previewOverlayActiveCheck()
     }
     internal var showOverlayHook: (Context) -> Unit = { ctx -> LiveFloatingOverlay.show(ctx) }
     internal var dismissOverlayHook: () -> Unit = { LiveFloatingOverlay.dismiss() }
@@ -80,6 +83,10 @@ object LiveAgentManager {
         val clean = packageName.trim()
         targetPackage = clean
         _stateFlow.update { it.copy(expectedPackage = clean) }
+    }
+
+    fun setVirtualDisplayId(displayId: Int?) {
+        _stateFlow.update { it.copy(virtualDisplayId = displayId) }
     }
 
     @Volatile

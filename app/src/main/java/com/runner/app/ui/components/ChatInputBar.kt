@@ -304,6 +304,8 @@ fun ChatInputBar(
     onToggleThinkOverride: (() -> Unit)? = null,
     onLongClickThink: (() -> Unit)? = null,
     thinkMenu: (@Composable () -> Unit)? = null,
+    /** Включает деликатную снежную кромку и морозный блик сверху поля ввода. */
+    winterThemeActive: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -783,6 +785,11 @@ fun ChatInputBar(
                 .border(
                     BorderStroke(0.8.dp, borderColor),
                     RunnerShapes.extraLarge
+                )
+                .winterSnowCap(
+                    enabled = winterThemeActive,
+                    cornerRadius = 28.dp,
+                    maxThickness = 5.2.dp
                 )
         ) {
             // Прикреплённые фото, файлы и фрагменты буфера — внутри верхней зоны композера

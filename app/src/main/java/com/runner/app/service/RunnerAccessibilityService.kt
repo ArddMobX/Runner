@@ -16,6 +16,7 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.runner.app.ui.LiveAgentManager
 import com.runner.app.util.CrashReportManager
 import kotlinx.coroutines.delay
@@ -40,7 +41,48 @@ class RunnerAccessibilityService : AccessibilityService() {
     /** Пакет и окно, для которых построен кэш #id. */
     private var cachedPackage: String = ""
     private var cachedWindowId: Int = -1
+    private var cachedDisplayId: Int = Display.DEFAULT_DISPLAY
     private var cachedAtMs: Long = 0L
+
+    /** Возвращает активный displayId (0 — основной экран, >0 — фоновый виртуальный дисплей). */
+    private fun resolvedTargetDisplayId(): Int = VirtualDisplayManager.activeDisplayId
+
+    /** Возвращает корневой узел активного окна на целевом дисплее (Android 11+ поддерживает multi-display). */
+    private fun targetWindowRoot(displayId: Int = resolvedTargetDisplayId()): AccessibilityNodeInfo? {
+        if (displayId == Display.DEFAULT_DISPLAY || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return rootInActiveWindow
+        }
+        val displayWindows = try {
+            windowsOnAllDisplays.get(displayId)
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+
+        val appWindows = displayWindows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.layer }
+        for (w in appWindows) {
+            val r = runCatching { w.root }.getOrNull()
+            if (r != null) return r
+        }
+        for (w in displayWindows.sortedByDescending { it.layer }) {
+            val r = runCatching { w.root }.getOrNull()
+            if (r != null) return r
+        }
+        return null
+    }
+
+    /** Возвращает размеры экрана для целевого displayId. */
+    private fun targetDisplayDimensions(displayId: Int = resolvedTargetDisplayId()): Pair<Int, Int> {
+        if (displayId != Display.DEFAULT_DISPLAY) {
+            val vdState = VirtualDisplayManager.state.value
+            if (vdState.isActive && vdState.displayId == displayId && vdState.width > 0 && vdState.height > 0) {
+                return vdState.width to vdState.height
+            }
+        }
+        val dm = resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
 
     /** Когда последний раз приходило событие accessibility. Нужно для ui_wait. */
     @Volatile
@@ -59,6 +101,12 @@ class RunnerAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg.isNotBlank()) lastEventPackage = pkg
         lastEventAtMs = SystemClock.uptimeMillis()
+        if (MacroRecorder.isRecordingActive()) {
+            val metrics = resources.displayMetrics
+            runCatching {
+                MacroRecorder.onAccessibilityEvent(event, metrics.widthPixels, metrics.heightPixels)
+            }
+        }
     }
 
     override fun onInterrupt() {
@@ -81,6 +129,10 @@ class RunnerAccessibilityService : AccessibilityService() {
                 LiveAgentManager.stop("Остановлено физической кнопкой громкости")
                 return true
             }
+            if (isVolumeKey && MacroRecorder.isRecording) {
+                MacroRecorder.finishRecording(returnToApp = true)
+                return true
+            }
         }
         return super.onKeyEvent(event)
     }
@@ -93,6 +145,7 @@ class RunnerAccessibilityService : AccessibilityService() {
             cachedLabels.clear()
             cachedPackage = ""
             cachedWindowId = -1
+            cachedDisplayId = Display.DEFAULT_DISPLAY
             cachedAtMs = 0L
         }
     }
@@ -146,14 +199,21 @@ class RunnerAccessibilityService : AccessibilityService() {
     fun dumpScreenHierarchy(): ScreenInspectionResult {
         return try {
             clearNodeCache()
+            val displayId = resolvedTargetDisplayId()
 
-            // Проверяем ВСЕ окна, а не только активное: банк может быть
+            // Проверяем ВСЕ окна на целевом дисплее, а не только активное: банк может быть
             // открыт вторым окном в split-screen, а сверху висеть браузер.
-            // Делаем это до получения rootInActiveWindow, чтобы recycle()
-            // корней окон не задел тот же объект.
-            val sensitivePackage = sensitiveWindowPackage()
+            // Делаем это до получения корня, чтобы recycle() не задел тот же объект.
+            val sensitivePackage = sensitiveWindowPackage(displayId)
 
-            val root = rootInActiveWindow ?: return ScreenInspectionResult.Error("Экран недоступен или заблокирован")
+            val root = targetWindowRoot(displayId)
+                ?: return ScreenInspectionResult.Error(
+                    if (displayId != Display.DEFAULT_DISPLAY) {
+                        "На виртуальном дисплее #$displayId пока нет открытого окна. Сначала вызови open_app."
+                    } else {
+                        "Экран недоступен или заблокирован"
+                    }
+                )
             val pkg = root.packageName?.toString().orEmpty()
             lastExtractedPackage = pkg
             CrashReportManager.setLastActivePackage(pkg)
@@ -176,17 +236,16 @@ class RunnerAccessibilityService : AccessibilityService() {
                 )
             }
 
-            // С этого момента кэш #id привязан к конкретному окну. Перед
+            // С этого момента кэш #id привязан к конкретному окну и дисплею. Перед
             // кликом проверим, что экран не сменился и кэш не устарел.
             synchronized(cacheLock) {
                 cachedPackage = pkg
                 cachedWindowId = root.windowId
+                cachedDisplayId = displayId
                 cachedAtMs = SystemClock.uptimeMillis()
             }
 
-            val displayMetrics = resources.displayMetrics
-            val screenWidth = displayMetrics.widthPixels
-            val screenHeight = displayMetrics.heightPixels
+            val (screenWidth, screenHeight) = targetDisplayDimensions(displayId)
 
             val visibleNodes = mutableListOf<NodeEntry>()
             val seenKeys = mutableSetOf<String>()
@@ -254,7 +313,8 @@ class RunnerAccessibilityService : AccessibilityService() {
                                 isClickable = isClickable,
                                 isEditable = isEditable,
                                 isScrollable = isScrollable,
-                                isChecked = if (isCheckable) node.isChecked else null
+                                isChecked = if (isCheckable) node.isChecked else null,
+                                viewId = node.viewIdResourceName?.trim().orEmpty()
                             )
                         )
                     }
@@ -366,13 +426,13 @@ class RunnerAccessibilityService : AccessibilityService() {
         object Failed : ScreenshotAttempt()
     }
 
-    private suspend fun takeScreenshotOnce(): ScreenshotAttempt {
+    private suspend fun takeScreenshotOnce(displayId: Int = resolvedTargetDisplayId()): ScreenshotAttempt {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ScreenshotAttempt.Failed
         return withTimeoutOrNull(SCREENSHOT_TIMEOUT_MS) {
             suspendCancellableCoroutine { cont ->
                 try {
                     takeScreenshot(
-                        Display.DEFAULT_DISPLAY,
+                        displayId,
                         mainExecutor,
                         object : TakeScreenshotCallback {
                             override fun onSuccess(screenshot: ScreenshotResult) {
@@ -490,9 +550,13 @@ class RunnerAccessibilityService : AccessibilityService() {
      * Читаем только имя пакета корня окна, без обхода дерева: обход всех
      * окон на каждом ui_inspect был бы слишком дорогим.
      */
-    private fun sensitiveWindowPackage(): String? {
+    private fun sensitiveWindowPackage(displayId: Int = resolvedTargetDisplayId()): String? {
         val windowList = try {
-            windows
+            if (displayId != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                windowsOnAllDisplays.get(displayId)
+            } else {
+                windows
+            }
         } catch (_: Exception) {
             null
         } ?: return null
@@ -514,19 +578,20 @@ class RunnerAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Проверяет, нет ли на текущем экране чувствительного приложения (включая
+     * Проверяет, нет ли на целевом экране чувствительного приложения (включая
      * соседние окна в split-screen) или видимого поля пароля. При срабатывании
      * останавливает Live-режим и возвращает текст отказа.
      */
     fun activeScreenSecurityBlockReason(stopLiveOnBlock: Boolean = true): String? {
-        val sensitiveWindow = sensitiveWindowPackage()
+        val displayId = resolvedTargetDisplayId()
+        val sensitiveWindow = sensitiveWindowPackage(displayId)
         if (sensitiveWindow != null) {
             val reason = "Блокировка безопасности: обнаружено чувствительное приложение " +
                     "($sensitiveWindow). В целях защиты данных Live-режим остановлен."
             if (stopLiveOnBlock) LiveAgentManager.stop(reason, isError = true)
             return reason
         }
-        val root = rootInActiveWindow ?: return null
+        val root = targetWindowRoot(displayId) ?: return null
         return try {
             val pkg = root.packageName?.toString().orEmpty()
             if (isSensitivePackage(pkg)) {
@@ -559,11 +624,15 @@ class RunnerAccessibilityService : AccessibilityService() {
     private fun isSensitivePackage(packageName: String): Boolean =
         isSensitivePackageName(packageName)
 
-    /** Пакет активного окна. */
+    /** Пакет активного окна (на целевом дисплее). */
     fun currentPackageName(): String {
-        val root = rootInActiveWindow ?: return lastEventPackage
+        val displayId = resolvedTargetDisplayId()
+        val root = targetWindowRoot(displayId)
+            ?: return if (displayId == Display.DEFAULT_DISPLAY) lastEventPackage else ""
         return try {
-            root.packageName?.toString().orEmpty().ifBlank { lastEventPackage }
+            root.packageName?.toString().orEmpty().ifBlank {
+                if (displayId == Display.DEFAULT_DISPLAY) lastEventPackage else ""
+            }
         } finally {
             runCatching { root.recycle() }
         }
@@ -598,18 +667,21 @@ class RunnerAccessibilityService : AccessibilityService() {
      * Иначе старый номер может указывать на другой элемент.
      */
     private fun cacheFreshnessError(): String? {
+        val displayId = resolvedTargetDisplayId()
         val snapshotAtMs: Long
         val snapshotPkg: String
         val snapshotWindowId: Int
+        val snapshotDisplayId: Int
         synchronized(cacheLock) {
             snapshotAtMs = cachedAtMs
             snapshotPkg = cachedPackage
             snapshotWindowId = cachedWindowId
+            snapshotDisplayId = cachedDisplayId
         }
-        if (snapshotAtMs == 0L) {
+        if (snapshotAtMs == 0L || snapshotDisplayId != displayId) {
             return "Сначала вызови ui_inspect: список элементов ещё не построен."
         }
-        val root = rootInActiveWindow ?: return "Экран недоступен. Повтори ui_inspect."
+        val root = targetWindowRoot(displayId) ?: return "Экран недоступен. Повтори ui_inspect."
         return try {
             val pkg = root.packageName?.toString().orEmpty()
             val windowId = root.windowId
@@ -630,7 +702,7 @@ class RunnerAccessibilityService : AccessibilityService() {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return false
         if (activeScreenSecurityBlockReason(stopLiveOnBlock = true) != null) return false
-        val root = rootInActiveWindow ?: return false
+        val root = targetWindowRoot() ?: return false
         return try {
             nodeContainsText(root, needle)
         } finally {
@@ -663,6 +735,7 @@ class RunnerAccessibilityService : AccessibilityService() {
         cacheFreshnessError()?.let { return ActionResult.Error(it) }
         targetMismatchReason()?.let { return ActionResult.Error(it) }
 
+        val displayId = resolvedTargetDisplayId()
         val (targetBounds, immediateResult) = synchronized(cacheLock) {
             val bounds = cachedBounds[elementId]
             val node = cachedNodes[elementId]
@@ -672,7 +745,9 @@ class RunnerAccessibilityService : AccessibilityService() {
                 val rect = bounds?.let { Rect(it) } ?: Rect().also { node?.getBoundsInScreen(it) }
                 val cx = rect.centerX().toFloat()
                 val cy = rect.centerY().toFloat()
-                TouchVisualizerOverlay.showTouchRipple(cx, cy, rect)
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    TouchVisualizerOverlay.showTouchRipple(cx, cy, rect)
+                }
 
                 // Сначала ACTION_CLICK: он не зависит от того, перекрыт ли центр
                 // элемента другим view. Жест оставляем как резерв.
@@ -692,7 +767,11 @@ class RunnerAccessibilityService : AccessibilityService() {
 
         val cx = rect.centerX().toFloat()
         val cy = rect.centerY().toFloat()
-        val gestureSuccess = tapAtCoordinates(cx, cy)
+        val gestureSuccess = if (displayId != Display.DEFAULT_DISPLAY) {
+            VirtualDisplayManager.injectTap(this, displayId, cx, cy)
+        } else {
+            tapAtCoordinates(cx, cy)
+        }
         return if (gestureSuccess) {
             ActionResult.Success("Успешный клик по элементу #$elementId в точке ($cx, $cy)")
         } else {
@@ -725,8 +804,15 @@ class RunnerAccessibilityService : AccessibilityService() {
     suspend fun clickCoordinates(x: Float, y: Float): ActionResult {
         activeScreenSecurityBlockReason()?.let { return ActionResult.Error(it) }
         targetMismatchReason()?.let { return ActionResult.Error(it) }
-        TouchVisualizerOverlay.showTouchRipple(x, y, null)
-        val success = tapAtCoordinates(x, y)
+        val displayId = resolvedTargetDisplayId()
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            TouchVisualizerOverlay.showTouchRipple(x, y, null)
+        }
+        val success = if (displayId != Display.DEFAULT_DISPLAY) {
+            VirtualDisplayManager.injectTap(this, displayId, x, y)
+        } else {
+            tapAtCoordinates(x, y)
+        }
         return if (success) {
             ActionResult.Success("Клик по координатам ($x, $y) выполнен")
         } else {
@@ -743,6 +829,7 @@ class RunnerAccessibilityService : AccessibilityService() {
         cacheFreshnessError()?.let { return ActionResult.Error(it) }
         targetMismatchReason()?.let { return ActionResult.Error(it) }
 
+        val displayId = resolvedTargetDisplayId()
         val (targetBounds, immediateResult) = synchronized(cacheLock) {
             val bounds = cachedBounds[elementId]
             val node = cachedNodes[elementId]
@@ -752,7 +839,9 @@ class RunnerAccessibilityService : AccessibilityService() {
                 val rect = bounds?.let { Rect(it) } ?: Rect().also { node?.getBoundsInScreen(it) }
                 val cx = rect.centerX().toFloat()
                 val cy = rect.centerY().toFloat()
-                TouchVisualizerOverlay.showTouchRipple(cx, cy, rect)
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    TouchVisualizerOverlay.showTouchRipple(cx, cy, rect)
+                }
 
                 val result = when {
                     node?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true ->
@@ -770,7 +859,12 @@ class RunnerAccessibilityService : AccessibilityService() {
 
         val cx = rect.centerX().toFloat()
         val cy = rect.centerY().toFloat()
-        return if (longPressAtCoordinates(cx, cy)) {
+        val ok = if (displayId != Display.DEFAULT_DISPLAY) {
+            VirtualDisplayManager.injectLongPress(this, displayId, cx, cy)
+        } else {
+            longPressAtCoordinates(cx, cy)
+        }
+        return if (ok) {
             ActionResult.Success("Долгое нажатие на элемент #$elementId выполнено в точке ($cx, $cy)")
         } else {
             ActionResult.Error("Не удалось выполнить долгое нажатие на #$elementId")
@@ -799,8 +893,16 @@ class RunnerAccessibilityService : AccessibilityService() {
     suspend fun longClickCoordinates(x: Float, y: Float): ActionResult {
         activeScreenSecurityBlockReason()?.let { return ActionResult.Error(it) }
         targetMismatchReason()?.let { return ActionResult.Error(it) }
-        TouchVisualizerOverlay.showTouchRipple(x, y, null)
-        return if (longPressAtCoordinates(x, y)) {
+        val displayId = resolvedTargetDisplayId()
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            TouchVisualizerOverlay.showTouchRipple(x, y, null)
+        }
+        val ok = if (displayId != Display.DEFAULT_DISPLAY) {
+            VirtualDisplayManager.injectLongPress(this, displayId, x, y)
+        } else {
+            longPressAtCoordinates(x, y)
+        }
+        return if (ok) {
             ActionResult.Success("Долгое нажатие в точке ($x, $y) выполнено")
         } else {
             ActionResult.Error("Не удалось выполнить долгое нажатие в точке ($x, $y)")
@@ -822,9 +924,10 @@ class RunnerAccessibilityService : AccessibilityService() {
             cacheFreshnessError()?.let { return ActionResult.Error(it) }
         }
 
+        val displayId = resolvedTargetDisplayId()
         return synchronized(cacheLock) {
             val cachedRef = if (elementId != null) cachedNodes[elementId] else null
-            val rootNode = if (elementId == null) rootInActiveWindow else null
+            val rootNode = if (elementId == null) targetWindowRoot(displayId) else null
             val rawNode = if (elementId != null) {
                 cachedRef
             } else {
@@ -846,7 +949,9 @@ class RunnerAccessibilityService : AccessibilityService() {
                 }
 
                 val bounds = Rect().also { node.getBoundsInScreen(it) }
-                TouchVisualizerOverlay.highlightTarget(bounds)
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    TouchVisualizerOverlay.highlightTarget(bounds)
+                }
 
                 node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
 
@@ -970,10 +1075,11 @@ class RunnerAccessibilityService : AccessibilityService() {
             return ActionResult.Error("Неизвестное направление скролла: $direction")
         }
 
+        val displayId = resolvedTargetDisplayId()
         val (boundsSnapshot, scrolledViaA11y) = synchronized(cacheLock) {
             val cachedRef = if (elementId != null) cachedNodes[elementId] else null
             val rectSnapshot = if (elementId != null) cachedBounds[elementId]?.let { Rect(it) } else null
-            val rootNode = if (elementId == null) rootInActiveWindow else null
+            val rootNode = if (elementId == null) targetWindowRoot(displayId) else null
             val scrollNode = if (elementId != null) {
                 findScrollableNode(cachedRef)
             } else {
@@ -1007,9 +1113,9 @@ class RunnerAccessibilityService : AccessibilityService() {
             return ActionResult.Success("Скролл $direction выполнен через Accessibility")
         }
 
-        val displayMetrics = resources.displayMetrics
-        val width = displayMetrics.widthPixels.toFloat()
-        val height = displayMetrics.heightPixels.toFloat()
+        val (wInt, hInt) = targetDisplayDimensions(displayId)
+        val width = wInt.toFloat()
+        val height = hInt.toFloat()
         val bounds = boundsSnapshot
 
         val startX: Float
@@ -1075,7 +1181,11 @@ class RunnerAccessibilityService : AccessibilityService() {
             }
         }
 
-        val success = dispatchSwipeGesture(startX, startY, endX, endY, 300)
+        val success = if (displayId != Display.DEFAULT_DISPLAY) {
+            VirtualDisplayManager.injectSwipe(this, displayId, startX, startY, endX, endY, 300)
+        } else {
+            dispatchSwipeGesture(startX, startY, endX, endY, 300)
+        }
         return if (success) {
             ActionResult.Success("Скролл $direction выполнен")
         } else {
@@ -1131,7 +1241,24 @@ class RunnerAccessibilityService : AccessibilityService() {
     /**
      * Системные глобальные действия: back, home, recents, notifications.
      */
-    fun performSystemAction(action: String): ActionResult {
+    suspend fun performSystemAction(action: String): ActionResult {
+        val displayId = resolvedTargetDisplayId()
+        if (displayId != Display.DEFAULT_DISPLAY) {
+            val keyCode = when (action.lowercase()) {
+                "back", "назад" -> KeyEvent.KEYCODE_BACK
+                "home", "домой" -> KeyEvent.KEYCODE_HOME
+                "recents", "недавние" -> KeyEvent.KEYCODE_APP_SWITCH
+                else -> null
+            }
+            if (keyCode != null) {
+                val ok = VirtualDisplayManager.injectKeyEvent(this, displayId, keyCode)
+                return if (ok) {
+                    ActionResult.Success("Системное действие $action выполнено на виртуальном дисплее #$displayId")
+                } else {
+                    ActionResult.Error("Не удалось выполнить системное действие $action на виртуальном дисплее")
+                }
+            }
+        }
         val globalAction = when (action.lowercase()) {
             "back", "назад" -> GLOBAL_ACTION_BACK
             "home", "домой" -> GLOBAL_ACTION_HOME
@@ -1371,6 +1498,7 @@ class RunnerAccessibilityService : AccessibilityService() {
         val isClickable: Boolean,
         val isEditable: Boolean,
         val isScrollable: Boolean,
-        val isChecked: Boolean?
+        val isChecked: Boolean?,
+        val viewId: String = ""
     )
 }

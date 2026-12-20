@@ -164,8 +164,10 @@ fun AppDrawerContent(
     onDeleteSession: (String) -> Unit,
     onTogglePinSession: (String, Boolean) -> Unit,
     activeProfileBadge: String? = null,
+    macrosCount: Int = 0,
     trashCount: Int = 0,
     onOpenCommands: () -> Unit = {},
+    onOpenMacros: () -> Unit = {},
     onOpenProfiles: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onOpenUsage: () -> Unit = {},
@@ -239,6 +241,15 @@ fun AppDrawerContent(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenCommands()
+                        }
+                    )
+                    DrawerShortcutRow(
+                        icon = RunnerIcons.PlayCircle,
+                        label = tr("Макросы", "Macros"),
+                        badge = if (macrosCount > 0) macrosCount.toString() else null,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenMacros()
                         }
                     )
                     DrawerShortcutRow(

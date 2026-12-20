@@ -1,5 +1,7 @@
 package com.runner.app.shizuku;
 
+import android.view.Surface;
+
 interface IShizukuShellService {
     // Фиксированный код транзакции, которым Shizuku-сервер останавливает UserService.
     void destroy() = 16777114;
@@ -13,4 +15,17 @@ interface IShizukuShellService {
 
     // Возвращает текущий UID процесса UserService (2000 = ADB, 0 = root).
     int getUid() = 3;
+
+    // Создаёт виртуальный дисплей в привилегированном процессе Shizuku (uid=2000/0).
+    // Возвращает displayId (>= 1) или -1 при ошибке.
+    int createVirtualDisplay(int width, int height, int densityDpi, in Surface surface) = 4;
+
+    // Переключает Surface активного виртуального дисплея (например, для PiP-превью).
+    void setVirtualDisplaySurface(in Surface surface) = 5;
+
+    // Освобождает активный виртуальный дисплей.
+    void destroyVirtualDisplay() = 6;
+
+    // Возвращает displayId активного виртуального дисплея или -1.
+    int getVirtualDisplayId() = 7;
 }

@@ -192,7 +192,12 @@ import com.runner.app.ui.components.WebPreviewSource
 import com.runner.app.ui.components.attachmentTypeName
 import com.runner.app.ui.components.findWebPreviewInMarkdown
 import com.runner.app.ui.components.findWebPreviewInToolCall
+import com.runner.app.data.MacroParamResolver
+import com.runner.app.data.WinterThemePolicy
+import com.runner.app.service.MacroRecorder
+import com.runner.app.ui.components.WinterSnowfallBackground
 import com.runner.app.ui.components.rememberChatInputState
+import com.runner.app.ui.components.winterSnowCap
 import androidx.compose.ui.graphics.Brush
 import com.runner.app.ui.components.TerminalAmbientBackground
 import com.runner.app.ui.components.WorkspaceFolderSheet
@@ -225,6 +230,7 @@ fun ChatScreen(
     onOpenDrawer: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenProvider: (String?) -> Unit = { onOpenSettings() },
+    onOpenMacros: () -> Unit = {},
     onOpenStorageSettings: () -> Unit
 ) {
     val messages by viewModel.messages.collectAsState()
@@ -255,6 +261,10 @@ fun ChatScreen(
     val connectionState by viewModel.connectionTestState.collectAsState()
     val hasStoragePermission by viewModel.hasStoragePermission.collectAsState()
     val appSettings by viewModel.settings.collectAsState()
+    val winterThemeActive = remember(appSettings.winterThemeMode) {
+        WinterThemePolicy.isActive(appSettings.winterThemeMode)
+    }
+    var snowGustSignal by remember { mutableStateOf(0) }
     val currentSessionId by viewModel.currentSessionId.collectAsState()
     val currentSessionTitle by viewModel.currentSessionTitle.collectAsState()
     val customCommands by viewModel.customCommands.collectAsState()
@@ -624,6 +634,49 @@ fun ChatScreen(
                     }
                 }
                 true
+            }
+            "macro" -> {
+                val cleanArgs = args.trim()
+                when {
+                    cleanArgs.isEmpty() -> {
+                        onOpenMacros()
+                        true
+                    }
+                    cleanArgs.equals("record", ignoreCase = true) ||
+                        cleanArgs.equals("запись", ignoreCase = true) -> {
+                        val hasAccessibility = RunnerAccessibilityService.isEnabled(context)
+                        val hasOverlay = android.provider.Settings.canDrawOverlays(context)
+                        if (hasAccessibility && hasOverlay) {
+                            MacroRecorder.startRecording(context, goHome = true)
+                        } else {
+                            showLivePermissionSheet = true
+                        }
+                        true
+                    }
+                    else -> {
+                        val firstToken = cleanArgs.substringBefore(' ').trim()
+                        val restArgs = cleanArgs.substringAfter(' ', missingDelimiterValue = "").trim()
+                        val macro = viewModel.findUiMacro(firstToken)
+                        if (macro == null) {
+                            Toast.makeText(
+                                context,
+                                tr("Макрос «$firstToken» не найден", "Macro \"$firstToken\" not found"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            false
+                        } else {
+                            val hasAccessibility = RunnerAccessibilityService.isEnabled(context)
+                            val hasOverlay = android.provider.Settings.canDrawOverlays(context)
+                            if (hasAccessibility && hasOverlay) {
+                                val resolved = MacroParamResolver.parseCommandArgs(restArgs, macro.params)
+                                viewModel.runUiMacro(macro, resolved)
+                            } else {
+                                showLivePermissionSheet = true
+                            }
+                            true
+                        }
+                    }
+                }
             }
             "readonly" -> {
                 val enabled = !appSettings.readOnlyMode
@@ -1077,6 +1130,7 @@ fun ChatScreen(
                         isLoading = modelsLoadingFor != null,
                         effortState = effortState,
                         onSelectEffort = { viewModel.setReasoningEffort(it) },
+                        winterThemeActive = winterThemeActive,
                         onClick = { showModelPicker = true }
                     )
                 },
@@ -1227,6 +1281,14 @@ fun ChatScreen(
                 TerminalAmbientBackground(
                     enabled = true,
                     isLiveMode = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (winterThemeActive) {
+                WinterSnowfallBackground(
+                    enabled = true,
+                    isEmptyChat = isEmptyChat,
+                    gustSignal = snowGustSignal,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1657,8 +1719,10 @@ fun ChatScreen(
                 isLiveMode = appSettings.liveModeEnabled,
                 workingDir = appSettings.defaultWorkingDir,
                 autoApproveInWorkingDir = appSettings.autoApproveInWorkingDir,
+                winterThemeActive = winterThemeActive,
                 onOpenFolderSheet = { showFolderSheet = true },
                 onQueue = { text, images, files ->
+                    if (winterThemeActive) snowGustSignal++
                     viewModel.enqueueMessage(
                         prompt = text,
                         images = images,
@@ -1668,6 +1732,7 @@ fun ChatScreen(
                     )
                 },
                 onSend = { text, images, files ->
+                    if (winterThemeActive) snowGustSignal++
                     val started = viewModel.sendMessage(
                         text,
                         images,
@@ -1809,7 +1874,8 @@ private fun ModelChip(
     displayName: String = "",
     providerBaseUrl: String = "",
     effortState: ResolvedReasoningEffort = ResolvedReasoningEffort.Unsupported,
-    onSelectEffort: (ReasoningEffort) -> Unit = {}
+    onSelectEffort: (ReasoningEffort) -> Unit = {},
+    winterThemeActive: Boolean = false
 ) {
     val isEnglish = AppLocale.isEnglish
     val cleanModel = remember(displayName, modelName, isEnglish) {
@@ -1846,6 +1912,12 @@ private fun ModelChip(
         modifier = Modifier
             .clip(RunnerShapes.pill)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .winterSnowCap(
+                enabled = winterThemeActive,
+                cornerRadius = 22.dp,
+                maxThickness = 3.2.dp,
+                subtle = true
+            )
             .heightIn(min = accessibleMinHeight())
             .animateContentSize(animationSpec = MotionTokens.spatialFast()),
         verticalAlignment = Alignment.CenterVertically

@@ -3021,6 +3021,19 @@ object ToolDispatcher {
         pkg: String,
         label: String? = null
     ): String {
+        if (com.runner.app.service.VirtualDisplayManager.isActive) {
+            val displayId = com.runner.app.service.VirtualDisplayManager.activeDisplayId
+            val bgRes = com.runner.app.service.VirtualDisplayManager.launchPackageOnDisplay(context, pkg, displayId)
+            return bgRes.fold(
+                onSuccess = {
+                    com.runner.app.ui.LiveAgentManager.setTargetPackage(pkg)
+                    "Открыл ${label ?: pkg} на фоновом виртуальном дисплее #$displayId."
+                },
+                onFailure = { err ->
+                    "Не удалось открыть '$pkg' на виртуальном дисплее #$displayId: ${err.localizedMessage ?: err.message}"
+                }
+            )
+        }
         val intent = pm.getLaunchIntentForPackage(pkg)
             ?: return "Пакет '$pkg' установлен, но запустить его нечем: у приложения нет иконки в меню."
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -3270,6 +3283,24 @@ object ToolDispatcher {
         val safe = buildSafeUrl(rawUrl)
         safe.error?.let { return@withContext it }
         val target = safe.url ?: return@withContext "Ошибка: ссылка не указана."
+
+        if (com.runner.app.service.VirtualDisplayManager.isActive) {
+            val displayId = com.runner.app.service.VirtualDisplayManager.activeDisplayId
+            val bgRes = withContext(Dispatchers.IO) {
+                com.runner.app.service.VirtualDisplayManager.launchUrlOnDisplay(context, target, displayId)
+            }
+            return@withContext bgRes.fold(
+                onSuccess = {
+                    val resolved = Intent(Intent.ACTION_VIEW, Uri.parse(target))
+                        .resolveActivity(context.packageManager)?.packageName
+                    com.runner.app.ui.LiveAgentManager.setTargetPackage(resolved.orEmpty())
+                    "Открыл $target на фоновом виртуальном дисплее #$displayId"
+                },
+                onFailure = { err ->
+                    "Не удалось открыть ссылку на виртуальном дисплее #$displayId: ${err.localizedMessage ?: err.message}"
+                }
+            )
+        }
 
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

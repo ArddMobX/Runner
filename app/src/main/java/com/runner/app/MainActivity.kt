@@ -54,7 +54,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import com.runner.app.service.MacroRecorder
 import com.runner.app.ui.ChatScreen
+import com.runner.app.ui.MacroReviewAndCompileSheet
 import com.runner.app.ui.LiveAgentManager
 import com.runner.app.ui.LiveFloatingOverlay
 import com.runner.app.ui.MainViewModel
@@ -278,6 +280,8 @@ fun AppNavigation(viewModel: MainViewModel) {
     val searchSnippets by viewModel.searchSnippets.collectAsState()
     val providers by viewModel.providers.collectAsState()
     val trashState by viewModel.trashState.collectAsState()
+    val uiMacros by viewModel.uiMacros.collectAsState()
+    val recorderState by MacroRecorder.state.collectAsState()
 
     LaunchedEffect(drawerState.isOpen) {
         if (drawerState.isOpen) {
@@ -444,11 +448,18 @@ fun AppNavigation(viewModel: MainViewModel) {
                                 profiles = appSettings.instructionProfiles,
                                 activeProfileId = appSettings.activeInstructionProfileId
                             ),
+                            macrosCount = uiMacros.size,
                             trashCount = trashState.count,
                             onOpenCommands = {
                                 scope.launch { drawerState.closeRespectingMotion() }
                                 pendingProviderId = null
                                 pendingSettingsSection = SettingsInitialSection.COMMANDS
+                                currentScreen = Screen.SETTINGS
+                            },
+                            onOpenMacros = {
+                                scope.launch { drawerState.closeRespectingMotion() }
+                                pendingProviderId = null
+                                pendingSettingsSection = SettingsInitialSection.MACROS
                                 currentScreen = Screen.SETTINGS
                             },
                             onOpenProfiles = {
@@ -491,6 +502,11 @@ fun AppNavigation(viewModel: MainViewModel) {
                 onOpenProvider = { providerId ->
                     pendingProviderId = providerId
                     pendingSettingsSection = SettingsInitialSection.ROOT
+                    currentScreen = Screen.SETTINGS
+                },
+                onOpenMacros = {
+                    pendingProviderId = null
+                    pendingSettingsSection = SettingsInitialSection.MACROS
                     currentScreen = Screen.SETTINGS
                 },
                 onOpenStorageSettings = { openStorageSettings(context) }
@@ -538,6 +554,16 @@ fun AppNavigation(viewModel: MainViewModel) {
 
     if (showSupportSheet) {
         SupportSheet(onDismiss = { showSupportSheet = false })
+    }
+
+    val recordedReviewSteps = recorderState.pendingReviewSteps
+    if (recordedReviewSteps != null) {
+        MacroReviewAndCompileSheet(
+            rawSteps = recordedReviewSteps,
+            viewModel = viewModel,
+            onDismiss = { MacroRecorder.clearPendingReview() },
+            onSaved = { MacroRecorder.clearPendingReview() }
+        )
     }
 }
 
