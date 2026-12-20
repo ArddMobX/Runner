@@ -19,4 +19,15 @@ class ChatInputStateTest {
         assertTrue(state.webSearch)
         assertTrue(state.think)
     }
+
+    @Test
+    fun setTextMovesCursorToEndAndPreservesUtf16Length() {
+        val state = ChatInputState()
+        val message = "Проверь батарею и кэш"
+        state.setText(message)
+
+        assertEquals(message, state.text)
+        assertEquals(message.length, state.textFieldValue.selection.start)
+        assertEquals(message.length, state.textFieldValue.selection.end)
+    }
 }

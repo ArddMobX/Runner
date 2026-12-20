@@ -213,7 +213,9 @@ import com.runner.app.util.PrefatoryText
 import com.runner.app.ui.theme.bounceClick
 import com.runner.app.ui.theme.bounceOnPress
 import com.runner.app.ui.theme.scrollToItemRespectingMotion
+import com.runner.app.util.AppLocale
 import com.runner.app.util.PluralUtils
+import com.runner.app.util.tr
 import com.runner.app.ui.components.RunnerIcons
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -270,7 +272,8 @@ fun ChatScreen(
     var undoCandidate by remember { mutableStateOf<TrashStore.TrashEntry?>(null) }
 
     val inputState = rememberChatInputState()
-    val allCommands = remember(customCommands) {
+    val isEnglish = AppLocale.isEnglish
+    val allCommands = remember(customCommands, isEnglish) {
         // Своя команда не должна перекрывать встроенную, даже если в базе
         // когда-то окажется старая запись с занятым именем.
         val reserved = SlashCommands.all
@@ -318,7 +321,11 @@ fun ChatScreen(
                 }
             )
         } else {
-            Toast.makeText(context, "Для голосового ввода нужен доступ к микрофону", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                tr("Для голосового ввода нужен доступ к микрофону", "Microphone permission is required for voice input"),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -352,28 +359,28 @@ fun ChatScreen(
             ?.takeIf { it.isNotBlank() }
         val modes = buildList {
             if (appSettings.liveModeEnabled) add("Live")
-            if (appSettings.readOnlyMode) add("Только чтение")
-            if (appSettings.dryRunFirst) add("Сухой прогон")
-            if (inputState.webSearch) add("Поиск")
+            if (appSettings.readOnlyMode) add(tr("Только чтение", "Read-only"))
+            if (appSettings.dryRunFirst) add(tr("Сухой прогон", "Dry run"))
+            if (inputState.webSearch) add(tr("Поиск", "Search"))
             if (effortState.isSupported) {
                 effortState.activeEffort?.takeIf { it.isActive }?.let {
-                    add("Думать (${it.shortLabel})")
+                    add(tr("Думать (${it.shortLabel})", "Think (${it.shortLabel})"))
                 }
             } else if (inputState.think) {
-                add("Думать")
+                add(tr("Думать", "Think"))
             }
-        }.ifEmpty { listOf("Обычный") }.joinToString(", ")
+        }.ifEmpty { listOf(tr("Обычный", "Standard")) }.joinToString(", ")
         val lastStats = messages.lastOrNull {
             it.role == MessageRole.ASSISTANT &&
                     ((it.promptTokens ?: 0) > 0 || (it.completionTokens ?: 0) > 0)
         }
         val tools = viewModel.currentToolSummaries()
         return CommandStatusInfo(
-            sessionTitle = currentSessionTitle.ifBlank { "Новый чат" },
-            providerName = provider?.name?.takeIf { it.isNotBlank() } ?: "не выбран",
-            modelName = modelLabel ?: modelId.ifBlank { "не выбрана" },
+            sessionTitle = currentSessionTitle.ifBlank { tr("Новый чат", "New chat") },
+            providerName = provider?.name?.takeIf { it.isNotBlank() } ?: tr("не выбран", "not selected"),
+            modelName = modelLabel ?: modelId.ifBlank { tr("не выбрана", "not selected") },
             modes = modes,
-            workingDir = appSettings.defaultWorkingDir.ifBlank { "не задана" },
+            workingDir = appSettings.defaultWorkingDir.ifBlank { tr("не задана", "not set") },
             contextChars = viewModel.currentContextChars(),
             contextBudgetChars = appSettings.contextBudgetChars,
             activeTools = tools.size,
@@ -408,7 +415,7 @@ fun ChatScreen(
     }
 
     fun shareMarkdown(markdown: String) {
-        val title = currentSessionTitle.ifBlank { "Чат Runner" }
+        val title = currentSessionTitle.ifBlank { tr("Чат Runner", "Runner chat") }
         val safeName = title
             .replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
             .trim('_')
@@ -438,7 +445,7 @@ fun ChatScreen(
                 clipData = android.content.ClipData.newUri(context.contentResolver, title, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val chooser = Intent.createChooser(send, "Экспорт чата")
+            val chooser = Intent.createChooser(send, tr("Экспорт чата", "Export chat"))
             if (context !is android.app.Activity) {
                 chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -446,7 +453,10 @@ fun ChatScreen(
         } catch (e: Exception) {
             Toast.makeText(
                 context,
-                "Не удалось открыть экспорт: ${e.message ?: "нет приложения"}",
+                tr(
+                    "Не удалось открыть экспорт: ${e.message ?: "нет приложения"}",
+                    "Couldn't export chat: ${e.message ?: "no app available"}"
+                ),
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -461,7 +471,7 @@ fun ChatScreen(
         if (isRunning && !command.availableWhileRunning) {
             Toast.makeText(
                 context,
-                "Дождитесь завершения задачи или нажмите /stop",
+                tr("Дождитесь завершения задачи или нажмите /stop", "Wait for the current task to finish or run /stop"),
                 Toast.LENGTH_SHORT
             ).show()
             return true
@@ -474,7 +484,7 @@ fun ChatScreen(
             }
             "new" -> {
                 if (messages.none { it.role != MessageRole.SYSTEM_INFO }) {
-                    Toast.makeText(context, "Текущий чат уже пуст", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("Текущий чат уже пуст", "Current chat is already empty"), Toast.LENGTH_SHORT).show()
                 } else {
                     LiveAgentManager.reset()
                     // Новый чат не должен тянуть за собой вложения из старого.
@@ -494,7 +504,7 @@ fun ChatScreen(
                     }
                     Toast.makeText(
                         context,
-                        "Использование: $usage",
+                        tr("Использование: $usage", "Usage: $usage"),
                         Toast.LENGTH_SHORT
                     ).show()
                     false
@@ -514,7 +524,7 @@ fun ChatScreen(
             "export" -> {
                 val markdown = viewModel.buildChatMarkdown()
                 if (markdown.isBlank()) {
-                    Toast.makeText(context, "В чате пока нечего экспортировать", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("В чате пока нечего экспортировать", "Nothing to export yet"), Toast.LENGTH_SHORT).show()
                     false
                 } else {
                     shareMarkdown(markdown)
@@ -524,7 +534,7 @@ fun ChatScreen(
             "diff" -> {
                 val changes = messages.flatMap { it.fileChanges }
                 if (changes.isEmpty()) {
-                    Toast.makeText(context, "В этом чате не было изменений файлов", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("В этом чате не было изменений файлов", "No file changes in this chat"), Toast.LENGTH_SHORT).show()
                     false
                 } else {
                     changesSheet = changes
@@ -540,13 +550,13 @@ fun ChatScreen(
                     appSettings.defaultWorkingDir.isBlank() -> {
                         Toast.makeText(
                             context,
-                            "Сначала выбери рабочую папку проекта",
+                            tr("Сначала выбери рабочую папку проекта", "Select a project folder first"),
                             Toast.LENGTH_SHORT
                         ).show()
                         false
                     }
                     appSettings.readOnlyMode -> {
-                        Toast.makeText(context, "Режим только чтения включён", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, tr("Режим только чтения включён", "Read-only mode is on"), Toast.LENGTH_SHORT).show()
                         false
                     }
                     else -> {
@@ -570,18 +580,18 @@ fun ChatScreen(
                     cleanArgs.isEmpty() -> {
                         Toast.makeText(
                             context,
-                            "Использование: /rename новое имя",
+                            tr("Использование: /rename новое имя", "Usage: /rename new name"),
                             Toast.LENGTH_SHORT
                         ).show()
                         false
                     }
                     sessionId == null -> {
-                        Toast.makeText(context, "Нет активного чата", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, tr("Нет активного чата", "No active chat"), Toast.LENGTH_SHORT).show()
                         true
                     }
                     else -> {
                         viewModel.renameSession(sessionId, cleanArgs)
-                        Toast.makeText(context, "Чат переименован", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, tr("Чат переименован", "Chat renamed"), Toast.LENGTH_SHORT).show()
                         true
                     }
                 }
@@ -590,7 +600,7 @@ fun ChatScreen(
                 if (pendingConfirmation != null || pendingPlan != null) {
                     Toast.makeText(
                         context,
-                        "Сначала ответь на план или подтверждение",
+                        tr("Сначала ответь на план или подтверждение", "Respond to the pending plan or confirmation first"),
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
@@ -602,13 +612,13 @@ fun ChatScreen(
                 if (appSettings.liveModeEnabled) {
                     viewModel.updateAppSettings { copy(liveModeEnabled = false) }
                     LiveAgentManager.reset()
-                    Toast.makeText(context, "Live выключен", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("Live выключен", "Live mode off"), Toast.LENGTH_SHORT).show()
                 } else {
                     val hasAccessibility = RunnerAccessibilityService.isEnabled(context)
                     val hasOverlay = android.provider.Settings.canDrawOverlays(context)
                     if (hasAccessibility && hasOverlay) {
                         viewModel.updateAppSettings { copy(liveModeEnabled = true) }
-                        Toast.makeText(context, "Live включён", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, tr("Live включён", "Live mode on"), Toast.LENGTH_SHORT).show()
                     } else {
                         showLivePermissionSheet = true
                     }
@@ -620,7 +630,7 @@ fun ChatScreen(
                 viewModel.updateAppSettings { copy(readOnlyMode = enabled) }
                 Toast.makeText(
                     context,
-                    if (enabled) "Только чтение включено" else "Только чтение выключено",
+                    if (enabled) tr("Только чтение включено", "Read-only mode on") else tr("Только чтение выключено", "Read-only mode off"),
                     Toast.LENGTH_SHORT
                 ).show()
                 true
@@ -630,7 +640,7 @@ fun ChatScreen(
                 viewModel.updateAppSettings { copy(dryRunFirst = enabled) }
                 Toast.makeText(
                     context,
-                    if (enabled) "Сухой прогон включён" else "Сухой прогон выключен",
+                    if (enabled) tr("Сухой прогон включён", "Dry run on") else tr("Сухой прогон выключен", "Dry run off"),
                     Toast.LENGTH_SHORT
                 ).show()
                 true
@@ -639,7 +649,7 @@ fun ChatScreen(
                 inputState.think = !inputState.think
                 Toast.makeText(
                     context,
-                    if (inputState.think) "Думать включено" else "Думать выключено",
+                    if (inputState.think) tr("Думать включено", "Thinking on") else tr("Думать выключено", "Thinking off"),
                     Toast.LENGTH_SHORT
                 ).show()
                 true
@@ -648,14 +658,14 @@ fun ChatScreen(
                 if (isRunning) {
                     viewModel.stopGeneration()
                 } else {
-                    Toast.makeText(context, "Сейчас нечего останавливать", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("Сейчас нечего останавливать", "Nothing is running"), Toast.LENGTH_SHORT).show()
                 }
                 true
             }
             "undo" -> {
                 val entry = lastUndoable
                 if (entry == null) {
-                    Toast.makeText(context, "Нечего отменять", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("Нечего отменять", "Nothing to undo"), Toast.LENGTH_SHORT).show()
                     false
                 } else {
                     undoCandidate = entry
@@ -787,7 +797,11 @@ fun ChatScreen(
                     forceThinking = if (effortState.isSupported) false else inputState.think
                 )
                 if (started) {
-                    Toast.makeText(context, "Повторяю через ${alt.name}…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        tr("Повторяю через ${alt.name}…", "Retrying with ${alt.name}…"),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             },
             onDismiss = { retryProviderChoices = emptyList() }
@@ -805,8 +819,8 @@ fun ChatScreen(
             onCopy = {
                 userMessageActionTarget = null
                 val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                manager.setPrimaryClip(ClipData.newPlainText("Сообщение", target.content))
-                Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+                manager.setPrimaryClip(ClipData.newPlainText(tr("Сообщение", "Message"), target.content))
+                Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
             },
             onEdit = {
                 userMessageActionTarget = null
@@ -904,10 +918,10 @@ fun ChatScreen(
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         context.startActivity(intent)
                     } else {
-                        Toast.makeText(context, "Недопустимая ссылка", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, tr("Недопустимая ссылка", "Invalid link"), Toast.LENGTH_SHORT).show()
                     }
                 } catch (_: Exception) {
-                    Toast.makeText(context, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("Не удалось открыть ссылку", "Couldn't open link"), Toast.LENGTH_SHORT).show()
                 }
             }
         )
@@ -943,7 +957,7 @@ fun ChatScreen(
 
     if (showConnectionCheck) {
         ConnectionCheckDialog(
-            providerName = provider?.name ?: "Провайдер не настроен",
+            providerName = provider?.name ?: tr("Провайдер не настроен", "No provider configured"),
             state = connectionState,
             onCheck = { viewModel.testConnection() },
             onOpenSettings = {
@@ -960,9 +974,9 @@ fun ChatScreen(
             title = {
                 Text(
                     when {
-                        entry.isMove -> "Отменить перемещение?"
-                        entry.isOverwrite -> "Вернуть прежнюю версию?"
-                        else -> "Вернуть из корзины?"
+                        entry.isMove -> tr("Отменить перемещение?", "Undo move?")
+                        entry.isOverwrite -> tr("Вернуть прежнюю версию?", "Restore previous version?")
+                        else -> tr("Вернуть из корзины?", "Restore from trash?")
                     }
                 )
             },
@@ -973,19 +987,37 @@ fun ChatScreen(
                             if (entry.items.size == 1) {
                                 entry.items.first().name
                             } else {
-                                PluralUtils.pluralize(
-                                    entry.items.size, "объект", "объекта", "объектов"
+                                tr(
+                                    PluralUtils.pluralize(
+                                        entry.items.size, "объект", "объекта", "объектов"
+                                    ),
+                                    "${entry.items.size} items"
                                 )
                             }
                         )
                         append("\n\n")
                         when {
                             entry.isMove ->
-                                append("Объекты вернутся туда, откуда их взяли. Если место занято, файл получит новое имя.")
+                                append(
+                                    tr(
+                                        "Объекты вернутся туда, откуда их взяли. Если место занято, файл получит новое имя.",
+                                        "Items will return to their original location. If a path is taken, the file will be renamed."
+                                    )
+                                )
                             entry.isOverwrite ->
-                                append("Прежнее содержимое файла будет записано поверх текущего. Текущий текст будет потерян.")
+                                append(
+                                    tr(
+                                        "Прежнее содержимое файла будет записано поверх текущего. Текущий текст будет потерян.",
+                                        "The previous file content will overwrite the current version. Current changes will be lost."
+                                    )
+                                )
                             else ->
-                                append("Объекты вернутся на исходные места. Если место занято, файл получит новое имя.")
+                                append(
+                                    tr(
+                                        "Объекты вернутся на исходные места. Если место занято, файл получит новое имя.",
+                                        "Items will return to their original locations. If a path is taken, the file will be renamed."
+                                    )
+                                )
                         }
                     }
                 )
@@ -998,12 +1030,12 @@ fun ChatScreen(
                         viewModel.restoreFromTrash(id)
                     }
                 ) {
-                    Text("Отменить")
+                    Text(tr("Отменить", "Undo"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { undoCandidate = null }) {
-                    Text("Оставить")
+                    Text(tr("Оставить", "Keep"))
                 }
             }
         )
@@ -1021,7 +1053,7 @@ fun ChatScreen(
                     ) {
                         Icon(
                             imageVector = RunnerIcons.Menu,
-                            contentDescription = "Чаты",
+                            contentDescription = tr("Чаты", "Chats"),
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)
                         )
@@ -1037,9 +1069,9 @@ fun ChatScreen(
                         ?.label?.takeIf { it.isNotBlank() }
                     ModelChip(
                         providerId = provider?.id.orEmpty(),
-                        providerName = provider?.name ?: "Провайдер",
+                        providerName = provider?.name ?: tr("Провайдер", "Provider"),
                         providerBaseUrl = provider?.baseUrl.orEmpty(),
-                        modelName = activeModelId.ifBlank { "модель не выбрана" },
+                        modelName = activeModelId.ifBlank { tr("модель не выбрана", "no model selected") },
                         displayName = activeModelLabel.orEmpty(),
                         hasKey = provider?.apiKey?.isNotBlank() == true,
                         isLoading = modelsLoadingFor != null,
@@ -1101,7 +1133,7 @@ fun ChatScreen(
                             ) {
                                 Icon(
                                     imageVector = RunnerIcons.Add,
-                                    contentDescription = "Новый чат",
+                                    contentDescription = tr("Новый чат", "New chat"),
                                     tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                                     modifier = Modifier.size(19.dp)
                                 )
@@ -1174,7 +1206,7 @@ fun ChatScreen(
                             ) {
                                 Icon(
                                     imageVector = RunnerIcons.Undo,
-                                    contentDescription = "Отменить последнюю операцию",
+                                    contentDescription = tr("Отменить последнюю операцию", "Undo last action"),
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -1230,7 +1262,10 @@ fun ChatScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Live-режим: агент видит экран и выполняет жесты автономно",
+                                text = tr(
+                                    "Live-режим: агент видит экран и выполняет жесты автономно",
+                                    "Live mode: agent sees your screen and acts autonomously"
+                                ),
                                 color = MaterialTheme.colorScheme.primary,
                                 fontSize = TypeScale.caption,
                                 fontWeight = FontWeight.Medium,
@@ -1289,7 +1324,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .nestedScroll(dismissImeOnScrollUp),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 20.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 56.dp),
                             verticalArrangement = Arrangement.spacedBy(Spacing.md)
                         ) {
                             items(
@@ -1368,7 +1403,7 @@ fun ChatScreen(
                                                                 if (started) {
                                                                     Toast.makeText(
                                                                         context,
-                                                                        "Повторяю через ${alt.name}…",
+                                                                        tr("Повторяю через ${alt.name}…", "Retrying with ${alt.name}…"),
                                                                         Toast.LENGTH_SHORT
                                                                     ).show()
                                                                 }
@@ -1379,7 +1414,10 @@ fun ChatScreen(
                                                             else -> {
                                                                 Toast.makeText(
                                                                     context,
-                                                                    "Настройте ещё одного провайдера для быстрого повтора",
+                                                                    tr(
+                                                                        "Настройте ещё одного провайдера для быстрого повтора",
+                                                                        "Add another provider for quick retry"
+                                                                    ),
                                                                     Toast.LENGTH_SHORT
                                                                 ).show()
                                                                 onOpenSettings()
@@ -1466,7 +1504,7 @@ fun ChatScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(20.dp)
+                                .height(28.dp)
                                 .align(Alignment.BottomCenter)
                                 .background(
                                     Brush.verticalGradient(
@@ -1508,8 +1546,12 @@ fun ChatScreen(
                         val report = CrashReportManager.getPendingCrashReport(context)
                         if (report != null) {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("Отчёт о сбое Runner", report))
-                            Toast.makeText(context, "Отчёт о сбое скопирован в буфер", Toast.LENGTH_SHORT).show()
+                            clipboard?.setPrimaryClip(ClipData.newPlainText(tr("Отчёт о сбое Runner", "Runner crash report"), report))
+                            Toast.makeText(
+                                context,
+                                tr("Отчёт о сбое скопирован в буфер", "Crash report copied"),
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                         CrashReportManager.clearPendingCrashReport(context)
                         pendingCrashReport = false
@@ -1607,7 +1649,11 @@ fun ChatScreen(
                 isListening = isListening,
                 rmsLevel = rmsLevel,
                 sendOnEnter = appSettings.sendOnEnter,
-                placeholder = if (appSettings.liveModeEnabled) "Что сделать на экране…" else "Задать задачу…",
+                placeholder = if (appSettings.liveModeEnabled) {
+                    tr("Что сделать на экране…", "What should I do on screen…")
+                } else {
+                    tr("Задать задачу…", "Ask anything…")
+                },
                 isLiveMode = appSettings.liveModeEnabled,
                 workingDir = appSettings.defaultWorkingDir,
                 autoApproveInWorkingDir = appSettings.autoApproveInWorkingDir,
@@ -1697,7 +1743,12 @@ fun ChatScreen(
 
 /** Человекочитаемое имя модели: отсекает префиксы models/, вендоров и технические суффиксы. */
 fun formatModelName(raw: String): String {
-    if (raw.isBlank() || raw == "модель не выбрана") return "Выбрать модель"
+    if (raw.isBlank() ||
+        raw.equals("модель не выбрана", ignoreCase = true) ||
+        raw.equals("no model selected", ignoreCase = true)
+    ) {
+        return tr("Выбрать модель", "Select model")
+    }
     var name = raw.trim()
     if (name.startsWith("models/")) {
         name = name.removePrefix("models/")
@@ -1760,7 +1811,8 @@ private fun ModelChip(
     effortState: ResolvedReasoningEffort = ResolvedReasoningEffort.Unsupported,
     onSelectEffort: (ReasoningEffort) -> Unit = {}
 ) {
-    val cleanModel = remember(displayName, modelName) {
+    val isEnglish = AppLocale.isEnglish
+    val cleanModel = remember(displayName, modelName, isEnglish) {
         val raw = displayName.ifBlank { modelName }
         formatModelName(raw)
     }
@@ -1853,7 +1905,7 @@ private fun ModelChip(
                 } else {
                     Icon(
                         imageVector = RunnerIcons.KeyboardArrowDown,
-                        contentDescription = "Выбрать модель",
+                        contentDescription = tr("Выбрать модель", "Select model"),
                         tint = MaterialTheme.colorScheme.outline,
                         modifier = Modifier.size(15.dp)
                     )
@@ -1946,51 +1998,75 @@ private fun EmptyChatState(
     val defaultSuggestions = listOf(
         EmptyStateSuggestion(
             icon = RunnerIcons.Delete,
-            title = "Найти мусор",
-            prompt = "Найди мусор: кэш, пустые папки и временные файлы"
+            title = tr("Найти мусор", "Clean junk"),
+            prompt = tr(
+                "Найди мусор: кэш, пустые папки и временные файлы",
+                "Find junk files: cache, empty folders, and temporary files"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.VideoLibrary,
-            title = "Тяжёлые файлы",
-            prompt = "Найди файлы тяжелее 50 МБ: видео, архивы и загрузки"
+            title = tr("Тяжёлые файлы", "Large files"),
+            prompt = tr(
+                "Найди файлы тяжелее 50 МБ: видео, архивы и загрузки",
+                "Find files larger than 50 MB: videos, archives, and downloads"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.FolderOpen,
-            title = "Разобрать Download",
-            prompt = "Разбери папку Download: архивы и свежие файлы"
+            title = tr("Разобрать Download", "Sort Downloads"),
+            prompt = tr(
+                "Разбери папку Download: архивы и свежие файлы",
+                "Organize the Download folder: archives and recent files"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.ContentPaste,
-            title = "Буфер обмена",
-            prompt = "Прочитай буфер обмена"
+            title = tr("Буфер обмена", "Clipboard"),
+            prompt = tr("Прочитай буфер обмена", "Read the clipboard")
         )
     )
 
     val liveSuggestions = listOf(
         EmptyStateSuggestion(
             icon = RunnerIcons.Visibility,
-            title = "Что на экране?",
-            prompt = "Посмотри на экран и подробно опиши, что сейчас открыто"
+            title = tr("Что на экране?", "What's on screen?"),
+            prompt = tr(
+                "Посмотри на экран и подробно опиши, что сейчас открыто",
+                "Look at the screen and describe what's currently open"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.Settings,
-            title = "Настройки системы",
-            prompt = "Открой настройки телефона и проверь статус сети"
+            title = tr("Настройки системы", "System settings"),
+            prompt = tr(
+                "Открой настройки телефона и проверь статус сети",
+                "Open phone settings and check network status"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.Telegram,
-            title = "Поиск в Telegram",
-            prompt = "Открой Telegram и найди последний чат"
+            title = tr("Поиск в Telegram", "Search Telegram"),
+            prompt = tr(
+                "Открой Telegram и найди последний чат",
+                "Open Telegram and find the latest chat"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.Info,
-            title = "Проверить заряд и сеть",
-            prompt = "Проверь уровень заряда батареи и статус Wi-Fi"
+            title = tr("Проверить заряд и сеть", "Battery & Wi-Fi"),
+            prompt = tr(
+                "Проверь уровень заряда батареи и статус Wi-Fi",
+                "Check battery level and Wi-Fi status"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.Public,
-            title = "Погода в браузере",
-            prompt = "Открой браузер и найди прогноз погоды на сегодня"
+            title = tr("Погода в браузере", "Check weather"),
+            prompt = tr(
+                "Открой браузер и найди прогноз погоды на сегодня",
+                "Open the browser and check today's weather forecast"
+            )
         )
     )
 
@@ -2044,7 +2120,11 @@ private fun EmptyChatState(
             ) { live ->
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = if (live) "Что сделать на экране?" else "Чем помочь?",
+                        text = if (live) {
+                            tr("Что сделать на экране?", "What should I do on screen?")
+                        } else {
+                            tr("Чем помочь?", "What can I help with?")
+                        },
                         fontFamily = GoogleSansDisplay,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 28.sp,
@@ -2055,9 +2135,9 @@ private fun EmptyChatState(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = if (live) {
-                            "Агент видит экран и выполняет действия"
+                            tr("Агент видит экран и выполняет действия", "The agent sees your screen and takes actions")
                         } else {
-                            "Файлы, команды, поиск и память в одном чате"
+                            tr("Файлы, команды, поиск и память в одном чате", "Files, commands, search, and memory in one chat")
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.body,
@@ -2127,6 +2207,33 @@ private val CLASSIC_LIVE_GREETING_TEMPLATES = listOf(
     "Готов к действиям в системе"
 )
 
+private val CLASSIC_GREETING_TEMPLATES_EN = listOf(
+    "What's the plan?",
+    "Ready",
+    "What can I help with?",
+    "Standing by",
+    "Ready to run",
+    "Where do we start?",
+    "At your command",
+    "Systems ready",
+    "Online",
+    "Listening",
+    "What are we building?",
+    "Need help with files?",
+    "Ready to go",
+    "Terminal ready",
+    "What's next?"
+)
+
+private val CLASSIC_LIVE_GREETING_TEMPLATES_EN = listOf(
+    "What should I do on screen?",
+    "Autopilot ready",
+    "Which app should I open?",
+    "What should I find or tap?",
+    "Ready for screen tasks",
+    "Ready to navigate"
+)
+
 @Composable
 private fun ClassicEmptyChatState(
     settings: AppSettings,
@@ -2136,18 +2243,21 @@ private fun ClassicEmptyChatState(
     modifier: Modifier = Modifier
 ) {
     val isLive = settings.liveModeEnabled
+    val isEnglish = AppLocale.isEnglish
     val liveContext = LocalContext.current
     val liveHints = rememberLiveEmptyHints(
         hasStoragePermission = hasStoragePermission,
         isLiveMode = isLive
     )
-    val greeting = remember(sessionId, isLive) {
-        if (isLive) {
-            CLASSIC_LIVE_GREETING_TEMPLATES.random()
-        } else {
-            CLASSIC_GREETING_TEMPLATES.random()
-        }
+    val templates = if (isLive) {
+        if (isEnglish) CLASSIC_LIVE_GREETING_TEMPLATES_EN else CLASSIC_LIVE_GREETING_TEMPLATES
+    } else {
+        if (isEnglish) CLASSIC_GREETING_TEMPLATES_EN else CLASSIC_GREETING_TEMPLATES
     }
+    val greetingIndex = remember(sessionId, isLive) {
+        templates.indices.random()
+    }
+    val greeting = templates[greetingIndex % templates.size]
 
     val context = LocalContext.current
     var resumeTrigger by remember { mutableStateOf(0) }
@@ -2237,51 +2347,75 @@ private fun ClassicEmptyChatState(
     val defaultSuggestions = listOf(
         EmptyStateSuggestion(
             icon = RunnerIcons.Delete,
-            title = "Очистить кэш",
-            prompt = "Найди мусор: кэш, пустые папки и временные файлы"
+            title = tr("Очистить кэш", "Clean cache"),
+            prompt = tr(
+                "Найди мусор: кэш, пустые папки и временные файлы",
+                "Find junk files: cache, empty folders, and temporary files"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.VideoLibrary,
-            title = "Тяжёлые файлы",
-            prompt = "Найди файлы тяжелее 50 МБ: видео, архивы и загрузки"
+            title = tr("Тяжёлые файлы", "Large files"),
+            prompt = tr(
+                "Найди файлы тяжелее 50 МБ: видео, архивы и загрузки",
+                "Find files larger than 50 MB: videos, archives, and downloads"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.FolderOpen,
-            title = "Разобрать Download",
-            prompt = "Разбери папку Download: архивы и свежие файлы"
+            title = tr("Разобрать Download", "Sort Downloads"),
+            prompt = tr(
+                "Разбери папку Download: архивы и свежие файлы",
+                "Organize the Download folder: archives and recent files"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.ContentPaste,
-            title = "Буфер обмена",
-            prompt = "Прочитай буфер обмена"
+            title = tr("Буфер обмена", "Clipboard"),
+            prompt = tr("Прочитай буфер обмена", "Read the clipboard")
         )
     )
 
     val liveSuggestions = listOf(
         EmptyStateSuggestion(
             icon = RunnerIcons.Visibility,
-            title = "Что на экране?",
-            prompt = "Посмотри на экран и подробно опиши, что сейчас открыто"
+            title = tr("Что на экране?", "What's on screen?"),
+            prompt = tr(
+                "Посмотри на экран и подробно опиши, что сейчас открыто",
+                "Look at the screen and describe what's currently open"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.Settings,
-            title = "Настройки системы",
-            prompt = "Открой настройки телефона и проверь статус сети"
+            title = tr("Настройки системы", "System settings"),
+            prompt = tr(
+                "Открой настройки телефона и проверь статус сети",
+                "Open phone settings and check network status"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.Telegram,
-            title = "Поиск в Telegram",
-            prompt = "Открой Telegram и найди последний чат"
+            title = tr("Поиск в Telegram", "Search Telegram"),
+            prompt = tr(
+                "Открой Telegram и найди последний чат",
+                "Open Telegram and find the latest chat"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.Info,
-            title = "Проверить заряд и сеть",
-            prompt = "Проверь уровень заряда батареи и статус Wi-Fi"
+            title = tr("Проверить заряд и сеть", "Battery & Wi-Fi"),
+            prompt = tr(
+                "Проверь уровень заряда батареи и статус Wi-Fi",
+                "Check battery level and Wi-Fi status"
+            )
         ),
         EmptyStateSuggestion(
             icon = RunnerIcons.Public,
-            title = "Погода в браузере",
-            prompt = "Открой браузер и найди прогноз погоды на сегодня"
+            title = tr("Погода в браузере", "Check weather"),
+            prompt = tr(
+                "Открой браузер и найди прогноз погоды на сегодня",
+                "Open the browser and check today's weather forecast"
+            )
         )
     )
 
@@ -2418,9 +2552,15 @@ private fun ClassicEmptyChatState(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = if (isLive) {
-                        "Агент видит экран и автономно выполняет действия перед вашими глазами"
+                        tr(
+                            "Агент видит экран и автономно выполняет действия перед вашими глазами",
+                            "The agent sees your screen and acts autonomously"
+                        )
                     } else {
-                        "Спросите о файлах, памяти или выберите сценарий"
+                        tr(
+                            "Спросите о файлах, памяти или выберите сценарий",
+                            "Ask about files, storage, or pick a prompt"
+                        )
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.body,
@@ -2497,7 +2637,8 @@ private fun rememberLiveEmptyHints(
         onDispose { activity.lifecycle.removeObserver(observer) }
     }
     var hints by remember { mutableStateOf<List<LiveEmptyHint>>(emptyList()) }
-    LaunchedEffect(hasStoragePermission, resumeNonce) {
+    val isEnglish = AppLocale.isEnglish
+    LaunchedEffect(hasStoragePermission, resumeNonce, isEnglish) {
         hints = withContext(Dispatchers.IO) {
             ContextualSuggestions.collectLiveEmptyHints(context, hasStoragePermission)
         }
@@ -2526,7 +2667,10 @@ private fun mergeWithLiveHints(
     }
     val filteredBase = baseSuggestions.filterNot { item ->
         (hasDownloadLive && item.title.contains("Download", ignoreCase = true)) ||
-                (hasClipboardLive && item.title.contains("Буфер", ignoreCase = true))
+                (hasClipboardLive && (
+                    item.title.contains("Буфер", ignoreCase = true) ||
+                        item.title.contains("Clipboard", ignoreCase = true)
+                    ))
     }
     return (liveChips + filteredBase + customSuggestions).distinctBy {
         it.liveHintKind?.name ?: (it.title.lowercase() + "_" + it.prompt.lowercase())
@@ -2620,7 +2764,7 @@ private fun ScrollToBottomButton(
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = RunnerIcons.KeyboardArrowDown,
-                contentDescription = "К последнему сообщению",
+                contentDescription = tr("К последнему сообщению", "Scroll to bottom"),
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -2700,7 +2844,7 @@ private fun MessageItem(
     SwipeableMessageWrapper(
         enabled = canSwipeEdit || canSwipeFork,
         icon = if (canSwipeEdit) RunnerIcons.Edit else RunnerIcons.Layers,
-        contentDescription = if (canSwipeEdit) "Изменить сообщение" else "Ветка отсюда",
+        contentDescription = if (canSwipeEdit) tr("Изменить сообщение", "Edit message") else tr("Ветка отсюда", "Branch from here"),
         onTrigger = {
             if (canSwipeEdit) {
                 onEditMessage(message.content)
@@ -2815,7 +2959,7 @@ private fun MessageItemContent(
                                         indication = null,
                                         onClick = openActionsOnClick,
                                         onLongClick = openActionsOnLongClick,
-                                        onLongClickLabel = "Действия с сообщением"
+                                        onLongClickLabel = tr("Действия с сообщением", "Message actions")
                                     )
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
@@ -2881,7 +3025,7 @@ private fun MessageItemContent(
                 if (preview != null) {
                     Spacer(modifier = Modifier.height(8.dp))
                     PreviewButton(
-                        label = "Открыть превью ${preview.title}",
+                        label = tr("Открыть превью ${preview.title}", "Preview ${preview.title}"),
                         onClick = { onOpenPreview(preview) }
                     )
                 }
@@ -2911,30 +3055,35 @@ private fun MessageItemContent(
                                 val volumeIcon = RunnerIcons.VolumeUp
                                 MessageActionIcon(
                                     icon = if (isCurrentSpeaking) RunnerIcons.Stop else volumeIcon,
-                                    label = if (isCurrentSpeaking) "Остановить" else "Озвучить",
+                                    label = if (isCurrentSpeaking) tr("Остановить", "Stop") else tr("Озвучить", "Read aloud"),
                                     onClick = { onToggleSpeak(message.id, message.content) }
                                 )
                                 MessageActionIcon(
                                     icon = RunnerIcons.ContentCopy,
-                                    label = "Копировать",
+                                    label = tr("Копировать", "Copy"),
                                     onClick = {
                                         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        manager.setPrimaryClip(ClipData.newPlainText("Ответ", message.content))
-                                        Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+                                        manager.setPrimaryClip(ClipData.newPlainText(tr("Ответ", "Response"), message.content))
+                                        Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
                                     }
                                 )
                                 if (canFork) {
                                     MessageActionIcon(
                                         icon = RunnerIcons.Layers,
-                                        label = "Ветка отсюда",
+                                        label = tr("Ветка отсюда", "Branch from here"),
                                         onClick = { onForkMessage(message.id) }
                                     )
                                 }
                                 if (message.isError) {
                                     MessageActionIcon(
                                         icon = RunnerIcons.BugReport,
-                                        label = "Отчёт о сбое",
-                                        onClick = { CrashReportManager.copyReport(context, "Ответ ассистента с ошибкой: ${message.content}") }
+                                        label = tr("Отчёт о сбое", "Crash report"),
+                                        onClick = {
+                                            CrashReportManager.copyReport(
+                                                context,
+                                                tr("Ответ ассистента с ошибкой: ${message.content}", "Assistant error response: ${message.content}")
+                                            )
+                                        }
                                     )
                                 }
                             }
@@ -2953,7 +3102,8 @@ private fun MessageItemContent(
                 }
 
                 if (isLastAssistantMessage && canActOnContent) {
-                    val followUps = remember(message.content) {
+                    val isEnglish = AppLocale.isEnglish
+                    val followUps = remember(message.content, isEnglish) {
                         SmartFollowUpGenerator.generate(message.content)
                     }
                     if (followUps.isNotEmpty()) {
@@ -2986,7 +3136,8 @@ private fun MessageItemContent(
         )
 
         MessageRole.SYSTEM_INFO -> {
-            val transferredSummary = remember(message.content, message.isError, message.action) {
+            val isEnglish = AppLocale.isEnglish
+            val transferredSummary = remember(message.content, message.isError, message.action, isEnglish) {
                 if (!message.isError && message.action == null) {
                     parseTransferredSummaryBanner(message.content)
                 } else {
@@ -3100,7 +3251,7 @@ private fun SingleMessageImage(
         indication = null,
         onClick = onClick,
         onLongClick = onLongClick,
-        onLongClickLabel = "Действия с сообщением"
+        onLongClickLabel = tr("Действия с сообщением", "Message actions")
     )
 
     when (val state = imageState.value) {
@@ -3113,7 +3264,7 @@ private fun SingleMessageImage(
             )
             Image(
                 bitmap = state.bitmap,
-                contentDescription = "Прикреплённое фото",
+                contentDescription = tr("Прикреплённое фото", "Attached image"),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .width(wDp.dp)
@@ -3147,7 +3298,7 @@ private fun SingleMessageImage(
             ) {
                 Icon(
                     imageVector = RunnerIcons.BrokenImage,
-                    contentDescription = "Изображение недоступно",
+                    contentDescription = tr("Изображение недоступно", "Image unavailable"),
                     tint = MaterialTheme.colorScheme.outline,
                     modifier = Modifier.size(26.dp)
                 )
@@ -3192,14 +3343,14 @@ private fun MessageImageItem(
         indication = null,
         onClick = onClick,
         onLongClick = onLongClick,
-        onLongClickLabel = "Действия с сообщением"
+        onLongClickLabel = tr("Действия с сообщением", "Message actions")
     )
 
     when (val state = imageState.value) {
         is ChatImageLoadState.Ready -> {
             Image(
                 bitmap = state.bitmap,
-                contentDescription = "Прикреплённое фото",
+                contentDescription = tr("Прикреплённое фото", "Attached image"),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(128.dp)
@@ -3232,7 +3383,7 @@ private fun MessageImageItem(
             ) {
                 Icon(
                     imageVector = RunnerIcons.BrokenImage,
-                    contentDescription = "Изображение недоступно",
+                    contentDescription = tr("Изображение недоступно", "Image unavailable"),
                     tint = MaterialTheme.colorScheme.outline,
                     modifier = Modifier.size(24.dp)
                 )
@@ -3297,7 +3448,7 @@ private fun UserAttachmentCard(attachment: ChatAttachment) {
         Spacer(modifier = Modifier.width(6.dp))
         Icon(
             imageVector = RunnerIcons.OpenInNew,
-            contentDescription = "Открыть файл",
+            contentDescription = tr("Открыть файл", "Open file"),
             tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
             modifier = Modifier.size(14.dp)
         )
@@ -3326,7 +3477,7 @@ private fun openAttachment(context: Context, attachment: ChatAttachment) {
     } catch (_: Exception) {
         Toast.makeText(
             context,
-            "Не удалось найти приложение для этого файла",
+            tr("Не удалось найти приложение для этого файла", "No app found to open this file"),
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -3343,11 +3494,22 @@ internal fun formatResponseStatsParts(message: ChatMessage): List<String> = buil
         tokens in 1..100_000 && tokens <= maxOf(512, message.content.length)
     }
     if (prompt != null && completion != null) {
-        add("${formatGroupedInt(prompt)}→${formatGroupedInt(completion)} ток.")
+        if (AppLocale.isEnglish) {
+            add("${formatGroupedInt(prompt, ',')}→${formatGroupedInt(completion, ',')} tok")
+        } else {
+            add("${formatGroupedInt(prompt)}→${formatGroupedInt(completion)} ток.")
+        }
     }
     message.tokensPerSecond
         ?.takeIf { it in 0.1..300.0 }
-        ?.let { add("%.0f т/с".format(java.util.Locale.US, it)) }
+        ?.let {
+            add(
+                tr(
+                    "%.0f т/с".format(java.util.Locale.US, it),
+                    "%.0f tok/s".format(java.util.Locale.US, it)
+                )
+            )
+        }
 }
 
 /** Спокойная строка телеметрии под ответом: время, токены и скорость генерации. */
@@ -3356,7 +3518,15 @@ private fun ResponseStats(
     message: ChatMessage,
     modifier: Modifier = Modifier
 ) {
-    val summary = remember(message.durationMs, message.promptTokens, message.completionTokens, message.tokensPerSecond, message.content.length) {
+    val isEnglish = AppLocale.isEnglish
+    val summary = remember(
+        message.durationMs,
+        message.promptTokens,
+        message.completionTokens,
+        message.tokensPerSecond,
+        message.content.length,
+        isEnglish
+    ) {
         formatResponseStatsParts(message).joinToString(" · ")
     }
     if (summary.isEmpty()) return
@@ -3420,14 +3590,17 @@ private fun LiveTaskStrip(
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = " · шаг ${state.stepIndex.coerceAtLeast(1)}",
+                text = tr(
+                    " · шаг ${state.stepIndex.coerceAtLeast(1)}",
+                    " · step ${state.stepIndex.coerceAtLeast(1)}"
+                ),
                 color = MaterialTheme.colorScheme.outline,
                 fontSize = TypeScale.caption,
                 maxLines = 1
             )
             if (state.isPaused) {
                 Text(
-                    text = " · пауза",
+                    text = tr(" · пауза", " · paused"),
                     color = StatusWarning,
                     fontSize = TypeScale.caption,
                     maxLines = 1
@@ -3444,7 +3617,7 @@ private fun LiveTaskStrip(
                 onClick = onOpenActivity,
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
             ) {
-                Text("К ленте", fontSize = TypeScale.caption)
+                Text(tr("К ленте", "View feed"), fontSize = TypeScale.caption)
             }
             Button(
                 onClick = onStop,
@@ -3457,7 +3630,7 @@ private fun LiveTaskStrip(
                 modifier = Modifier.height(30.dp)
             ) {
                 Text(
-                    text = "Стоп",
+                    text = tr("Стоп", "Stop"),
                     fontSize = TypeScale.caption,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -3520,7 +3693,7 @@ private fun LiveReasoningBlock(reasoning: String, classicLook: Boolean = false) 
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Размышления",
+                    text = tr("Размышления", "Thinking"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
                     fontWeight = FontWeight.Medium
@@ -3563,6 +3736,7 @@ private fun ReasoningBlock(
         label = "reasoning_chevron"
     )
 
+    val expandedStateDesc = if (expanded) tr("Развёрнуто", "Expanded") else tr("Свёрнуто", "Collapsed")
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -3582,7 +3756,7 @@ private fun ReasoningBlock(
             .animateContentSize(animationSpec = MotionTokens.fluidSpring())
             .semantics(mergeDescendants = true) {
                 role = Role.Button
-                stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто"
+                stateDescription = expandedStateDesc
             }
             .clickable { expanded = !expanded }
             .padding(horizontal = 12.dp, vertical = 9.dp)
@@ -3601,9 +3775,9 @@ private fun ReasoningBlock(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = if (reasoningMs != null && reasoningMs > 0) {
-                    "Думал ${formatDuration(reasoningMs)}"
+                    tr("Думал ${formatDuration(reasoningMs)}", "Thought for ${formatDuration(reasoningMs)}")
                 } else {
-                    "Размышления"
+                    tr("Размышления", "Thinking")
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption,
@@ -3611,7 +3785,7 @@ private fun ReasoningBlock(
             )
             Icon(
                 imageVector = RunnerIcons.KeyboardArrowDown,
-                contentDescription = if (expanded) "Свернуть" else "Развернуть",
+                contentDescription = if (expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
                 tint = MaterialTheme.colorScheme.outline,
                 modifier = Modifier
                     .size(16.dp)
@@ -3635,11 +3809,18 @@ private fun ReasoningBlock(
 
 /** Компактная длительность: 480 мс, 2.4 с, 1 мин 12 с. */
 internal fun formatDuration(millis: Long): String = when {
-    millis < 1000L -> "$millis мс"
-    millis < 60_000L -> "%.1f с".format(millis / 1000.0)
+    millis < 1000L -> tr("$millis мс", "$millis ms")
+    millis < 60_000L -> if (AppLocale.isEnglish) {
+        "%.1f s".format(java.util.Locale.US, millis / 1000.0)
+    } else {
+        "%.1f с".format(millis / 1000.0)
+    }
     else -> {
         val totalSeconds = millis / 1000
-        "${totalSeconds / 60} мин ${totalSeconds % 60} с"
+        tr(
+            "${totalSeconds / 60} мин ${totalSeconds % 60} с",
+            "${totalSeconds / 60}m ${totalSeconds % 60}s"
+        )
     }
 }
 
@@ -3683,7 +3864,11 @@ internal fun PlanCard(
     val successCriteria = remember(message.content) {
         message.content.lineSequence()
             .map { it.trim() }
-            .firstOrNull { it.contains("Критерий успеха", ignoreCase = true) }
+            .firstOrNull {
+                it.contains("Критерий успеха", ignoreCase = true) ||
+                    it.contains("Success criteria", ignoreCase = true) ||
+                    it.contains("Success criterion", ignoreCase = true)
+            }
             ?.substringAfter(':', "")
             ?.trim()
             .orEmpty()
@@ -3708,12 +3893,13 @@ internal fun PlanCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            val expandedStateDesc = if (expanded) tr("Развёрнуто", "Expanded") else tr("Свёрнуто", "Collapsed")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics(mergeDescendants = true) {
                         role = Role.Button
-                        stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто"
+                        stateDescription = expandedStateDesc
                     }
                     .clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically
@@ -3726,14 +3912,17 @@ internal fun PlanCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "План действий",
+                    text = tr("План действий", "Action plan"),
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = TypeScale.label,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = PluralUtils.steps(steps.size),
+                    text = tr(
+                        PluralUtils.steps(steps.size),
+                        if (steps.size == 1) "1 step" else "${steps.size} steps"
+                    ),
                     color = MaterialTheme.colorScheme.outline,
                     fontSize = TypeScale.caption,
                     fontFamily = FontFamily.Monospace
@@ -3741,7 +3930,7 @@ internal fun PlanCard(
                 Spacer(modifier = Modifier.width(6.dp))
                 Icon(
                     imageVector = RunnerIcons.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Свернуть" else "Показать шаги",
+                    contentDescription = if (expanded) tr("Свернуть", "Collapse") else tr("Показать шаги", "Show steps"),
                     tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                     modifier = Modifier
                         .size(14.dp)
@@ -3812,7 +4001,7 @@ internal fun PlanCard(
                 if (successCriteria.isNotBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Критерий успеха: $successCriteria",
+                        text = tr("Критерий успеха: $successCriteria", "Success criteria: $successCriteria"),
                         color = MaterialTheme.colorScheme.primary,
                         fontSize = TypeScale.caption,
                         lineHeight = 17.sp
@@ -3839,7 +4028,7 @@ internal fun PlanCard(
                             .height(42.dp),
                         shape = RunnerShapes.medium
                     ) {
-                        Text("Утвердить", fontSize = TypeScale.label)
+                        Text(tr("Утвердить", "Approve"), fontSize = TypeScale.label)
                     }
                     OutlinedButton(
                         onClick = {
@@ -3851,7 +4040,7 @@ internal fun PlanCard(
                             .height(42.dp),
                         shape = RunnerShapes.medium
                     ) {
-                        Text("Отклонить", fontSize = TypeScale.label)
+                        Text(tr("Отклонить", "Reject"), fontSize = TypeScale.label)
                     }
                 }
                 }
@@ -3917,21 +4106,25 @@ internal fun formatPlanHeaderSubtitle(
     isActiveTurn: Boolean
 ): String? {
     if (planStepsCount <= 0) return null
+    val stepsLabel = tr(
+        PluralUtils.steps(planStepsCount),
+        if (planStepsCount == 1) "1 step" else "$planStepsCount steps"
+    )
     if (planAwaiting) {
-        return "Ожидает утверждения · ${PluralUtils.steps(planStepsCount)}"
+        return tr("Ожидает утверждения · $stepsLabel", "Awaiting approval · $stepsLabel")
     }
     if (stepStates.isEmpty()) {
         return if (isActiveTurn) {
-            "Выполняется план · ${PluralUtils.steps(planStepsCount)}"
+            tr("Выполняется план · $stepsLabel", "Running plan · $stepsLabel")
         } else {
-            "План · ${PluralUtils.steps(planStepsCount)}"
+            tr("План · $stepsLabel", "Plan · $stepsLabel")
         }
     }
     val current = stepStates.indexOfFirst { it != PlanStepState.DONE }
     return if (current < 0) {
-        "План выполнен"
+        tr("План выполнен", "Plan complete")
     } else {
-        "Шаг ${current + 1} из $planStepsCount"
+        tr("Шаг ${current + 1} из $planStepsCount", "Step ${current + 1} of $planStepsCount")
     }
 }
 
@@ -4111,9 +4304,9 @@ private fun appendSegment(
 
 /** Подпись кнопки отмены: вид операции виден прямо на кнопке. */
 internal fun undoLabel(ref: TrashStore.UndoRef): String = when (ref.kind) {
-    TrashStore.EntryKind.MOVE -> "Отменить перемещение"
-    TrashStore.EntryKind.OVERWRITE -> "Отменить перезапись"
-    TrashStore.EntryKind.DELETE -> "Отменить удаление"
+    TrashStore.EntryKind.MOVE -> tr("Отменить перемещение", "Undo move")
+    TrashStore.EntryKind.OVERWRITE -> tr("Отменить перезапись", "Undo overwrite")
+    TrashStore.EntryKind.DELETE -> tr("Отменить удаление", "Undo delete")
 }
 
 /**
@@ -4241,6 +4434,7 @@ private fun TaskActivityCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            val expandedStateDesc = if (expanded) tr("Развёрнуто", "Expanded") else tr("Свёрнуто", "Collapsed")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4249,7 +4443,7 @@ private fun TaskActivityCard(
                     // утверждения находятся внутри.
                     .semantics(mergeDescendants = true) {
                         role = Role.Button
-                        stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто"
+                        stateDescription = expandedStateDesc
                     }
                     .clickable(enabled = !planAwaiting) { expanded = !expanded }
                     .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -4272,7 +4466,7 @@ private fun TaskActivityCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = "Ход задачи",
+                        text = tr("Ход задачи", "Task activity"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.label,
                         fontWeight = FontWeight.Medium
@@ -4308,7 +4502,7 @@ private fun TaskActivityCard(
                 )
                 Icon(
                     imageVector = RunnerIcons.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Свернуть" else "Развернуть",
+                    contentDescription = if (expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
                     tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                     modifier = Modifier
                         .size(14.dp)
@@ -4359,8 +4553,12 @@ private fun TaskActivityCard(
                     CompactActionLine(message = message)
                 }
                 if (toolMessages.size > 3) {
+                    val remaining = toolMessages.size - 3
                     Text(
-                        text = "Ещё ${PluralUtils.actions(toolMessages.size - 3)}",
+                        text = tr(
+                            "Ещё ${PluralUtils.actions(remaining)}",
+                            "+$remaining more ${if (remaining == 1) "action" else "actions"}"
+                        ),
                         color = MaterialTheme.colorScheme.outline,
                         fontSize = TypeScale.micro,
                         modifier = Modifier.padding(start = 15.dp, top = 1.dp, bottom = 2.dp)
@@ -4462,7 +4660,7 @@ private fun CompactActionLine(message: ChatMessage) {
         Spacer(modifier = Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = message.content.ifBlank { message.toolName ?: "Действие" },
+                text = message.content.ifBlank { message.toolName ?: tr("Действие", "Action") },
                 color = if (message.isDeclined) {
                     MaterialTheme.colorScheme.outline
                 } else {
@@ -4473,7 +4671,7 @@ private fun CompactActionLine(message: ChatMessage) {
                 overflow = TextOverflow.Ellipsis
             )
             val summary = when {
-                message.isRunning -> "выполняется…"
+                message.isRunning -> tr("выполняется…", "running…")
                 !message.toolSummary.isNullOrBlank() -> message.toolSummary
                 else -> null
             }
@@ -4584,7 +4782,7 @@ private fun TimelineStepRow(
                     }
                     if (message.isRunning) {
                         if (isNotEmpty()) append(" · ")
-                        append("выполняется…")
+                        append(tr("выполняется…", "running…"))
                     }
                 }
                 if (detailLine.isNotBlank()) {
@@ -4600,7 +4798,7 @@ private fun TimelineStepRow(
             if (hasDetails && !message.isRunning) {
                 Icon(
                     imageVector = RunnerIcons.KeyboardArrowDown,
-                    contentDescription = if (detailsExpanded) "Свернуть" else "Детали",
+                    contentDescription = if (detailsExpanded) tr("Свернуть", "Collapse") else tr("Детали", "Details"),
                     tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                     modifier = Modifier
                         .size(14.dp)
@@ -4642,7 +4840,7 @@ private fun TimelineStepRow(
         if (preview != null) {
             Spacer(modifier = Modifier.height(5.dp))
             PreviewButton(
-                label = "Открыть превью ${preview.title}",
+                label = tr("Открыть превью ${preview.title}", "Preview ${preview.title}"),
                 onClick = { onOpenPreview(preview) }
             )
         }
@@ -4653,7 +4851,7 @@ private fun TimelineStepRow(
             Spacer(modifier = Modifier.height(7.dp))
             if (!message.toolArgs.isNullOrBlank() && message.toolArgs != "{}") {
                 Text(
-                    text = "Аргументы",
+                    text = tr("Аргументы", "Arguments"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
                     fontWeight = FontWeight.Medium
@@ -4674,7 +4872,7 @@ private fun TimelineStepRow(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Результат",
+                        text = tr("Результат", "Output"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption,
                         fontWeight = FontWeight.Medium,
@@ -4684,15 +4882,15 @@ private fun TimelineStepRow(
                         onClick = {
                             val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             manager.setPrimaryClip(
-                                ClipData.newPlainText("Результат инструмента", message.toolOutput)
+                                ClipData.newPlainText(tr("Результат инструмента", "Tool output"), message.toolOutput)
                             )
-                            Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.size(24.dp)
                     ) {
                         Icon(
                             imageVector = RunnerIcons.ContentCopy,
-                            contentDescription = "Копировать",
+                            contentDescription = tr("Копировать", "Copy"),
                             tint = MaterialTheme.colorScheme.outline,
                             modifier = Modifier.size(13.dp)
                         )
@@ -4733,6 +4931,7 @@ private fun ToolCard(
     // Лёгкая плашка-аккордеон: едва заметный фон, волосяная рамка,
     // свернутый текст 12.5sp. Раскрытие — по тапу на всю строку.
     val compactShape = RunnerShapes.small
+    val expandedStateDesc = if (expanded) tr("Развёрнуто", "Expanded") else tr("Свёрнуто", "Collapsed")
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -4754,7 +4953,7 @@ private fun ToolCard(
             .animateContentSize(animationSpec = MotionTokens.fluidSpring())
             .semantics(mergeDescendants = true) {
                 role = Role.Button
-                stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто"
+                stateDescription = expandedStateDesc
             }
             .clickable(enabled = hasDetails && !message.isRunning) { expanded = !expanded }
     ) {
@@ -4804,7 +5003,7 @@ private fun ToolCard(
                 if (hasDetails && !message.isRunning) {
                     Icon(
                         imageVector = RunnerIcons.KeyboardArrowDown,
-                        contentDescription = if (expanded) "Свернуть" else "Развернуть",
+                        contentDescription = if (expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
                         tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                         modifier = Modifier
                             .size(14.dp)
@@ -4843,7 +5042,7 @@ private fun ToolCard(
 
                 if (!message.toolArgs.isNullOrBlank() && message.toolArgs != "{}") {
                     Text(
-                        text = "Аргументы",
+                        text = tr("Аргументы", "Arguments"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption,
                         fontWeight = FontWeight.Medium
@@ -4865,7 +5064,7 @@ private fun ToolCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Результат",
+                            text = tr("Результат", "Output"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.caption,
                             fontWeight = FontWeight.Medium,
@@ -4875,15 +5074,15 @@ private fun ToolCard(
                             onClick = {
                                 val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 manager.setPrimaryClip(
-                                    ClipData.newPlainText("Результат инструмента", message.toolOutput)
+                                    ClipData.newPlainText(tr("Результат инструмента", "Tool output"), message.toolOutput)
                                 )
-                                Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier.size(24.dp)
                         ) {
                             Icon(
                                 imageVector = RunnerIcons.ContentCopy,
-                                contentDescription = "Копировать",
+                                contentDescription = tr("Копировать", "Copy"),
                                 tint = MaterialTheme.colorScheme.outline,
                                 modifier = Modifier.size(13.dp)
                             )
@@ -4906,7 +5105,7 @@ private fun ToolCard(
             if (preview != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 PreviewButton(
-                    label = "Открыть превью ${preview.title}",
+                    label = tr("Открыть превью ${preview.title}", "Preview ${preview.title}"),
                     onClick = { onOpenPreview(preview) }
                 )
             }
@@ -4952,7 +5151,7 @@ private fun ChangeLine(
         if (onClick != null) {
             Spacer(modifier = Modifier.width(4.dp))
             Text(
-                text = "Показать",
+                text = tr("Показать", "View"),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                 fontSize = TypeScale.micro,
                 fontWeight = FontWeight.Medium
@@ -4996,9 +5195,9 @@ private fun TaskTotalsRow(
             ) {
                 Text(
                     text = when {
-                        isActiveTurn -> "В работе"
-                        hasFailed -> "Итог с замечаниями"
-                        else -> "Итог"
+                        isActiveTurn -> tr("В работе", "In progress")
+                        hasFailed -> tr("Итог с замечаниями", "Finished with issues")
+                        else -> tr("Итог", "Summary")
                     },
                     color = if (!isActiveTurn && hasFailed) {
                         StatusWarning
@@ -5009,8 +5208,22 @@ private fun TaskTotalsRow(
                     fontWeight = FontWeight.Medium
                 )
                 val meta = buildList {
-                    if (actionCount > 0) add(PluralUtils.actions(actionCount))
-                    if (sourcesCount > 0) add(PluralUtils.sources(sourcesCount))
+                    if (actionCount > 0) {
+                        add(
+                            tr(
+                                PluralUtils.actions(actionCount),
+                                if (actionCount == 1) "1 action" else "$actionCount actions"
+                            )
+                        )
+                    }
+                    if (sourcesCount > 0) {
+                        add(
+                            tr(
+                                PluralUtils.sources(sourcesCount),
+                                if (sourcesCount == 1) "1 source" else "$sourcesCount sources"
+                            )
+                        )
+                    }
                 }
                 if (meta.isNotEmpty()) {
                     Text(
@@ -5029,7 +5242,7 @@ private fun TaskTotalsRow(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "Изменения",
+                        text = tr("Изменения", "Changes"),
                         color = MaterialTheme.colorScheme.primary,
                         fontSize = TypeScale.caption
                     )
@@ -5065,12 +5278,16 @@ private fun TaskTotalsRow(
             val errors = failedSteps.filter { it.isError }
             val declined = failedSteps.filter { it.isDeclined }
             val label = when {
-                errors.isNotEmpty() && declined.isNotEmpty() -> "Замечания"
-                errors.isNotEmpty() -> "Ошибки"
-                else -> "Отклонено"
+                errors.isNotEmpty() && declined.isNotEmpty() -> tr("Замечания", "Issues")
+                errors.isNotEmpty() -> tr("Ошибки", "Errors")
+                else -> tr("Отклонено", "Declined")
             }
             val names = failedSteps.take(3).joinToString("; ") { failedStepLabel(it) }
-            val suffix = if (failedSteps.size > 3) " и ещё ${failedSteps.size - 3}" else ""
+            val suffix = if (failedSteps.size > 3) {
+                tr(" и ещё ${failedSteps.size - 3}", " and ${failedSteps.size - 3} more")
+            } else {
+                ""
+            }
             Text(
                 text = "$label: $names$suffix",
                 color = StatusWarning,
@@ -5101,7 +5318,7 @@ private fun fileTotalsText(totals: ChangeTotals): AnnotatedString {
     val deletedColor = MaterialTheme.colorScheme.error
     val movedColor = MaterialTheme.colorScheme.primary
     return buildAnnotatedString {
-        append("Файлы: ")
+        append(tr("Файлы: ", "Files: "))
         var first = true
         fun next() {
             if (!first) append(" · ")
@@ -5110,31 +5327,31 @@ private fun fileTotalsText(totals: ChangeTotals): AnnotatedString {
         if (totals.created > 0) {
             next()
             withStyle(SpanStyle(color = createdColor)) {
-                append("создано ${totals.created}")
+                append(tr("создано ${totals.created}", "created ${totals.created}"))
             }
         }
         if (totals.modified > 0) {
             next()
             withStyle(SpanStyle(color = modifiedColor)) {
-                append("изменено ${totals.modified}")
+                append(tr("изменено ${totals.modified}", "modified ${totals.modified}"))
             }
         }
         if (totals.deleted > 0) {
             next()
             withStyle(SpanStyle(color = deletedColor)) {
-                append("удалено ${totals.deleted}")
+                append(tr("удалено ${totals.deleted}", "deleted ${totals.deleted}"))
             }
         }
         if (totals.moved > 0) {
             next()
             withStyle(SpanStyle(color = movedColor)) {
-                append("перемещено ${totals.moved}")
+                append(tr("перемещено ${totals.moved}", "moved ${totals.moved}"))
             }
         }
         if (totals.copied > 0) {
             next()
             withStyle(SpanStyle(color = movedColor)) {
-                append("скопировано ${totals.copied}")
+                append(tr("скопировано ${totals.copied}", "copied ${totals.copied}"))
             }
         }
         if (totals.added > 0 || totals.removed > 0) {
@@ -5156,23 +5373,27 @@ private fun fileTotalsText(totals: ChangeTotals): AnnotatedString {
 
 /** Человеческая подпись упавшего шага вместо безликого «Выполняю команду». */
 private fun failedStepLabel(step: ChatMessage): String {
-    val summary = step.toolSummary
-        ?.takeIf { it.isNotBlank() && !it.startsWith("Выполнено", ignoreCase = true) }
+    val summary = step.toolSummary?.takeIf {
+        it.isNotBlank() &&
+            !it.startsWith("Выполнено", ignoreCase = true) &&
+            !it.startsWith("Done", ignoreCase = true) &&
+            !it.startsWith("Completed", ignoreCase = true)
+    }
     if (summary != null) return summary
 
     val rawName = step.toolName?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
     return when (rawName) {
-        "run_shell_command" -> "shell-команда"
-        "write_file" -> "запись файла"
-        "delete_file" -> "удаление файла"
-        "move_file" -> "перемещение файла"
-        "copy_file" -> "копирование файла"
-        "create_dir" -> "создание папки"
+        "run_shell_command" -> tr("shell-команда", "shell command")
+        "write_file" -> tr("запись файла", "file write")
+        "delete_file" -> tr("удаление файла", "file delete")
+        "move_file" -> tr("перемещение файла", "file move")
+        "copy_file" -> tr("копирование файла", "file copy")
+        "create_dir" -> tr("создание папки", "folder creation")
         "ui_click", "ui_long_click", "ui_type", "ui_scroll", "ui_global_action" ->
-            "действие на экране"
-        "web_search" -> "поиск в сети"
-        "web_fetch" -> "чтение страницы"
-        null -> "действие"
+            tr("действие на экране", "screen action")
+        "web_search" -> tr("поиск в сети", "web search")
+        "web_fetch" -> tr("чтение страницы", "page fetch")
+        null -> tr("действие", "action")
         else -> rawName
     }
 }
@@ -5221,27 +5442,27 @@ private fun changeLabel(change: FileChange): String {
     val name = change.displayPath
     val base = when (change.kind) {
         FileChangeKind.CREATED -> if (change.itemCount == 1) {
-            "Создан $name"
+            tr("Создан $name", "Created $name")
         } else {
-            "Создано ${PluralUtils.files(change.itemCount)}"
+            tr("Создано ${PluralUtils.files(change.itemCount)}", "Created ${change.itemCount} files")
         }
         FileChangeKind.MODIFIED -> if (change.itemCount == 1) {
-            "Изменён $name"
+            tr("Изменён $name", "Modified $name")
         } else {
-            "Изменено ${PluralUtils.files(change.itemCount)}"
+            tr("Изменено ${PluralUtils.files(change.itemCount)}", "Modified ${change.itemCount} files")
         }
         FileChangeKind.DELETED -> if (change.itemCount == 1) {
-            "Удалён $name"
+            tr("Удалён $name", "Deleted $name")
         } else {
-            "Удалено ${PluralUtils.files(change.itemCount)}"
+            tr("Удалено ${PluralUtils.files(change.itemCount)}", "Deleted ${change.itemCount} files")
         }
         FileChangeKind.MOVED -> if (change.itemCount == 1) {
-            "Перемещён $name"
+            tr("Перемещён $name", "Moved $name")
         } else {
-            "Перемещено ${PluralUtils.files(change.itemCount)}"
+            tr("Перемещено ${PluralUtils.files(change.itemCount)}", "Moved ${change.itemCount} files")
         }
-        FileChangeKind.COPIED -> "Скопирован $name"
-        FileChangeKind.DIR_CREATED -> "Создана папка $name"
+        FileChangeKind.COPIED -> tr("Скопирован $name", "Copied $name")
+        FileChangeKind.DIR_CREATED -> tr("Создана папка $name", "Created folder $name")
     }
     val numbers = buildList {
         if (change.linesAdded > 0) add("+${change.linesAdded}")
@@ -5300,14 +5521,17 @@ private fun FileChangesSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Изменения",
+                    text = tr("Изменения", "Changes"),
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = TypeScale.title,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = PluralUtils.files(totalFiles),
+                    text = tr(
+                        PluralUtils.files(totalFiles),
+                        if (totalFiles == 1) "1 file" else "$totalFiles files"
+                    ),
                     color = MaterialTheme.colorScheme.outline,
                     fontSize = TypeScale.caption,
                     fontFamily = FontFamily.Monospace
@@ -5315,7 +5539,10 @@ private fun FileChangesSheet(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Красным — удалённые строки, зелёным — добавленные.",
+                text = tr(
+                    "Красным — удалённые строки, зелёным — добавленные.",
+                    "Red for removed lines, green for added."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption
             )
@@ -5402,7 +5629,10 @@ private fun FileChangeCard(change: FileChange) {
             } else if (change.kind == FileChangeKind.MODIFIED) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Построчный diff недоступен: файл слишком большой или не читается.",
+                    text = tr(
+                        "Построчный diff недоступен: файл слишком большой или не читается.",
+                        "Line diff unavailable: file is too large or unreadable."
+                    ),
                     color = MaterialTheme.colorScheme.outline,
                     fontSize = TypeScale.caption,
                     lineHeight = 15.sp
@@ -5466,7 +5696,10 @@ internal fun WebSourcesRow(
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-            text = PluralUtils.sources(sources.size),
+            text = tr(
+                PluralUtils.sources(sources.size),
+                if (sources.size == 1) "1 source" else "${sources.size} sources"
+            ),
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = TypeScale.label,
             fontWeight = FontWeight.Medium
@@ -5486,7 +5719,7 @@ internal fun WebSourcesRow(
         Spacer(modifier = Modifier.width(6.dp))
         Icon(
             imageVector = RunnerIcons.KeyboardArrowRight,
-            contentDescription = "Открыть источники",
+            contentDescription = tr("Открыть источники", "Open sources"),
             tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
             modifier = Modifier.size(15.dp)
         )
@@ -5530,14 +5763,17 @@ private fun WebSourcesSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Источники",
+                    text = tr("Источники", "Sources"),
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = TypeScale.title,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = PluralUtils.sources(sources.size),
+                    text = tr(
+                        PluralUtils.sources(sources.size),
+                        if (sources.size == 1) "1 source" else "${sources.size} sources"
+                    ),
                     color = MaterialTheme.colorScheme.outline,
                     fontSize = TypeScale.caption,
                     fontFamily = FontFamily.Monospace
@@ -5545,7 +5781,10 @@ private fun WebSourcesSheet(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Нажмите на карточку, чтобы открыть страницу в браузере.",
+                text = tr(
+                    "Нажмите на карточку, чтобы открыть страницу в браузере.",
+                    "Tap a card to open the page in your browser."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption
             )
@@ -5667,7 +5906,7 @@ private fun ReadOnlyBadge() {
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
-                text = "чтение",
+                text = tr("чтение", "read-only"),
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 fontSize = TypeScale.micro,
                 fontWeight = FontWeight.Medium
@@ -5752,20 +5991,71 @@ internal fun ToolStatusIcon(message: ChatMessage) {
 private fun getErrorHint(text: String): String? {
     val lower = text.lowercase()
     return when {
-        lower.contains("(400)") || lower.contains("400") ->
-            "Провайдер отклонил запрос. Проверьте выбранную модель и параметры генерации."
-        lower.contains("(401)") || lower.contains("401") || lower.contains("авторизац") ->
-            "Ключ не подходит выбранному провайдеру. Проверьте, что он от этого сервиса и что Base URL совпадает. Заголовок Authorization, если он задан, заменяет ключ."
-        lower.contains("(403)") || lower.contains("403") || lower.contains("доступ запрещ") ->
-            "Провайдер запретил доступ: возможно, закончились средства, у ключа нет прав к этой модели или нужен VPN."
-        lower.contains("(404)") || lower.contains("404") || lower.contains("не найден") ->
-            "Проверьте Base URL: возможно, в адресе опечатка или провайдер убрал эту модель."
-        lower.contains("(429)") || lower.contains("429") || lower.contains("лимит") ->
-            "Превышен лимит запросов или исчерпан баланс. Подождите пару минут или смените модель."
-        lower.contains("500") || lower.contains("502") || lower.contains("503") || lower.contains("504") || lower.contains("сервер") ->
-            "Провайдер временно недоступен. Повторите запрос позже."
-        lower.contains("таймаут") || lower.contains("timeout") || lower.contains("сеть") || lower.contains("connection") ->
-            "Нет связи с провайдером. Проверьте интернет, VPN или настройки прокси-сервера."
+        lower.contains("(401)") || lower.contains("401") ->
+            tr(
+                "Ключ не подходит выбранному провайдеру. Проверьте, что он от этого сервиса и что Base URL совпадает. Заголовок Authorization, если он задан, заменяет ключ.",
+                "The API key doesn't match this provider. Make sure it belongs to this service and the Base URL is right. A custom Authorization header overrides the key."
+            )
+        lower.contains("(403)") || lower.contains("403") ->
+            tr(
+                "Провайдер запретил доступ: возможно, закончились средства, у ключа нет прав к этой модели или нужен VPN.",
+                "Access denied by the provider: you may be out of credits, lack access to this model, or need a VPN."
+            )
+        lower.contains("(404)") || lower.contains("404") ->
+            tr(
+                "Проверьте Base URL: возможно, в адресе опечатка или провайдер убрал эту модель.",
+                "Check the Base URL for typos, or switch to another model if this one was removed."
+            )
+        lower.contains("(429)") || lower.contains("429") ->
+            tr(
+                "Превышен лимит запросов или исчерпан баланс. Подождите пару минут или смените модель.",
+                "Rate limit or quota exceeded. Wait a couple of minutes or switch models."
+            )
+        lower.contains("500") || lower.contains("502") || lower.contains("503") || lower.contains("504") ->
+            tr(
+                "Провайдер временно недоступен. Повторите запрос позже.",
+                "The provider is temporarily unavailable. Try again shortly."
+            )
+        lower.contains("(400)") || lower.contains("400") || lower.contains("bad request") ->
+            tr(
+                "Провайдер отклонил запрос. Проверьте выбранную модель и параметры генерации.",
+                "The provider rejected the request. Check the selected model and generation parameters."
+            )
+        lower.contains("авторизац") || lower.contains("unauthorized") ||
+            lower.contains("api key") || lower.contains("ключ") ->
+            tr(
+                "Ключ не подходит выбранному провайдеру. Проверьте, что он от этого сервиса и что Base URL совпадает. Заголовок Authorization, если он задан, заменяет ключ.",
+                "The API key doesn't match this provider. Make sure it belongs to this service and the Base URL is right. A custom Authorization header overrides the key."
+            )
+        lower.contains("доступ запрещ") || lower.contains("forbidden") || lower.contains("access denied") ->
+            tr(
+                "Провайдер запретил доступ: возможно, закончились средства, у ключа нет прав к этой модели или нужен VPN.",
+                "Access denied by the provider: you may be out of credits, lack access to this model, or need a VPN."
+            )
+        lower.contains("не найден") || lower.contains("not found") ||
+            lower.contains("модел") || lower.contains("model") ->
+            tr(
+                "Проверьте Base URL: возможно, в адресе опечатка или провайдер убрал эту модель.",
+                "Check the Base URL for typos, or switch to another model if this one was removed."
+            )
+        lower.contains("лимит") || lower.contains("rate limit") ||
+            lower.contains("too many requests") || lower.contains("quota") ->
+            tr(
+                "Превышен лимит запросов или исчерпан баланс. Подождите пару минут или смените модель.",
+                "Rate limit or quota exceeded. Wait a couple of minutes or switch models."
+            )
+        lower.contains("сервер") || lower.contains("overloaded") ||
+            lower.contains("перегруж") || lower.contains("service unavailable") ->
+            tr(
+                "Провайдер временно недоступен. Повторите запрос позже.",
+                "The provider is temporarily unavailable. Try again shortly."
+            )
+        lower.contains("таймаут") || lower.contains("timeout") || lower.contains("timed out") ||
+            lower.contains("сеть") || lower.contains("network") || lower.contains("connection") ->
+            tr(
+                "Нет связи с провайдером. Проверьте интернет, VPN или настройки прокси-сервера.",
+                "Can't reach the provider. Check your internet connection, VPN, or proxy settings."
+            )
         else -> null
     }
 }
@@ -5782,17 +6072,24 @@ internal data class TransferredSummaryBannerData(
  */
 internal fun parseTransferredSummaryBanner(text: String): TransferredSummaryBannerData? {
     val trimmed = text.trim()
-    if (!trimmed.startsWith("Открыт новый чат со сводкой")) return null
+    val isKnownPrefix = trimmed.startsWith("Открыт новый чат со сводкой") ||
+        trimmed.startsWith("Started a new chat with summary", ignoreCase = true) ||
+        trimmed.startsWith("New chat with summary", ignoreCase = true)
+    if (!isKnownPrefix) return null
     val splitIdx = trimmed.indexOf("\n\n")
     if (splitIdx <= 0) return null
     val headerLine = trimmed.substring(0, splitIdx).trim().removeSuffix(":")
     val body = trimmed.substring(splitIdx + 2).trim()
     if (body.isBlank()) return null
-    val sourceName = Regex("«([^»]+)»").find(headerLine)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    val sourceName = (
+        Regex("«([^»]+)»").find(headerLine)
+            ?: Regex("\"([^\"]+)\"").find(headerLine)
+            ?: Regex("“([^”]+)”").find(headerLine)
+        )?.groupValues?.getOrNull(1)?.trim().orEmpty()
     val title = if (sourceName.isNotEmpty()) {
-        "Контекст из «$sourceName»"
+        tr("Контекст из «$sourceName»", "Context from \"$sourceName\"")
     } else {
-        "Перенесённый контекст"
+        tr("Перенесённый контекст", "Transferred context")
     }
     return TransferredSummaryBannerData(title = title, markdownBody = body)
 }
@@ -5804,7 +6101,7 @@ internal fun parseTransferredSummaryBanner(text: String): TransferredSummaryBann
 @Composable
 private fun TransferredSummaryCard(data: TransferredSummaryBannerData) {
     val haptic = LocalHapticFeedback.current
-    var expanded by remember(data.title, data.markdownBody) { mutableStateOf(true) }
+    var expanded by remember(data.markdownBody) { mutableStateOf(true) }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.spatialFast(),
@@ -5850,7 +6147,7 @@ private fun TransferredSummaryCard(data: TransferredSummaryBannerData) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Icon(
                     imageVector = RunnerIcons.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Свернуть сводку" else "Развернуть сводку",
+                    contentDescription = if (expanded) tr("Свернуть сводку", "Collapse summary") else tr("Развернуть сводку", "Expand summary"),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(18.dp)
@@ -5889,7 +6186,8 @@ private fun NoticeBanner(
     onAction: (MessageAction) -> Unit
 ) {
     val accent = if (isError) MaterialTheme.colorScheme.error else StatusWarning
-    val hint = if (isError) remember(text) { getErrorHint(text) } else null
+    val isEnglish = AppLocale.isEnglish
+    val hint = if (isError) remember(text, isEnglish) { getErrorHint(text) } else null
 
     Column(
         modifier = Modifier
@@ -5936,13 +6234,13 @@ private fun NoticeBanner(
             ) {
                 if (action != null) {
                     val label = when (action) {
-                        MessageAction.OPEN_SETTINGS -> "Открыть настройки"
-                        MessageAction.OPEN_PROVIDER -> "Открыть провайдера"
-                        MessageAction.OPEN_MODELS -> "Сменить модель"
-                        MessageAction.GRANT_STORAGE -> "Выдать доступ"
-                        MessageAction.EXECUTE_DRY_RUN -> "Выполнить"
-                        MessageAction.TEST_CONNECTION -> "Проверить соединение"
-                        MessageAction.RETRY_OTHER_PROVIDER -> "Повторить на другом провайдере"
+                        MessageAction.OPEN_SETTINGS -> tr("Открыть настройки", "Open settings")
+                        MessageAction.OPEN_PROVIDER -> tr("Открыть провайдера", "Open provider")
+                        MessageAction.OPEN_MODELS -> tr("Сменить модель", "Change model")
+                        MessageAction.GRANT_STORAGE -> tr("Выдать доступ", "Grant access")
+                        MessageAction.EXECUTE_DRY_RUN -> tr("Выполнить", "Run")
+                        MessageAction.TEST_CONNECTION -> tr("Проверить соединение", "Test connection")
+                        MessageAction.RETRY_OTHER_PROVIDER -> tr("Повторить на другом провайдере", "Retry on another provider")
                     }
                     TextButton(onClick = { onAction(action) }) {
                         Text(label, color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
@@ -5951,7 +6249,12 @@ private fun NoticeBanner(
                 }
                 if (isError) {
                     TextButton(
-                        onClick = { CrashReportManager.copyReport(context, "Системное уведомление: $text") }
+                        onClick = {
+                            CrashReportManager.copyReport(
+                                context,
+                                tr("Системное уведомление: $text", "System notice: $text")
+                            )
+                        }
                     ) {
                         Icon(
                             imageVector = RunnerIcons.ContentCopy,
@@ -5960,7 +6263,11 @@ private fun NoticeBanner(
                             tint = MaterialTheme.colorScheme.error
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Скопировать отчёт", color = MaterialTheme.colorScheme.error, fontSize = TypeScale.label)
+                        Text(
+                            tr("Скопировать отчёт", "Copy report"),
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = TypeScale.label
+                        )
                     }
                 }
             }
@@ -5989,13 +6296,13 @@ private fun CrashReportBanner(onCopy: () -> Unit, onDismiss: () -> Unit) {
         Spacer(modifier = Modifier.width(9.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Предыдущий запуск завершился сбоем",
+                text = tr("Предыдущий запуск завершился сбоем", "Last session crashed"),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = TypeScale.label,
                 fontWeight = FontWeight.Medium
             )
             Text(
-                text = "Скопируйте отчёт и передайте разработчику",
+                text = tr("Скопируйте отчёт и передайте разработчику", "Copy the report and share it with the developer"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption
             )
@@ -6011,7 +6318,7 @@ private fun CrashReportBanner(onCopy: () -> Unit, onDismiss: () -> Unit) {
                 tint = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.width(4.dp))
-            Text("Отчёт", fontSize = TypeScale.caption, color = MaterialTheme.colorScheme.primary)
+            Text(tr("Отчёт", "Report"), fontSize = TypeScale.caption, color = MaterialTheme.colorScheme.primary)
         }
         IconButton(
             onClick = onDismiss,
@@ -6019,7 +6326,7 @@ private fun CrashReportBanner(onCopy: () -> Unit, onDismiss: () -> Unit) {
         ) {
             Icon(
                 imageVector = RunnerIcons.Close,
-                contentDescription = "Закрыть",
+                contentDescription = tr("Закрыть", "Close"),
                 modifier = Modifier.size(14.dp),
                 tint = MaterialTheme.colorScheme.outline
             )
@@ -6047,13 +6354,13 @@ private fun PermissionBanner(onOpenSettings: () -> Unit) {
         )
         Spacer(modifier = Modifier.width(9.dp))
         Text(
-            text = "Нужен доступ ко всем файлам",
+            text = tr("Нужен доступ ко всем файлам", "All files access required"),
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = TypeScale.label,
             modifier = Modifier.weight(1f)
         )
         TextButton(onClick = onOpenSettings) {
-            Text("Выдать доступ", color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
+            Text(tr("Выдать доступ", "Grant access"), color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
         }
     }
 }
@@ -6120,13 +6427,16 @@ private fun StoragePromptSheet(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Доступ ко всем файлам",
+                        text = tr("Доступ ко всем файлам", "All files access"),
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = TypeScale.title,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "Нужен, чтобы агент читал и раскладывал файлы",
+                        text = tr(
+                            "Нужен, чтобы агент читал и раскладывал файлы",
+                            "Needed for the agent to read and organize files"
+                        ),
                         color = MaterialTheme.colorScheme.outline,
                         fontSize = TypeScale.label
                     )
@@ -6134,7 +6444,10 @@ private fun StoragePromptSheet(
             }
 
             Text(
-                text = "Без него файловые инструменты не сработают. Право выдаётся только в системных настройках. Кнопка ниже их откроет.",
+                text = tr(
+                    "Без него файловые инструменты не сработают. Право выдаётся только в системных настройках. Кнопка ниже их откроет.",
+                    "File tools won't work without it. Android requires granting this in system settings. The button below opens them."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.label,
                 lineHeight = 19.sp
@@ -6147,14 +6460,14 @@ private fun StoragePromptSheet(
                     .height(46.dp),
                 shape = RunnerShapes.medium
             ) {
-                Text("Выдать доступ", fontSize = TypeScale.body, fontWeight = FontWeight.Medium)
+                Text(tr("Выдать доступ", "Grant access"), fontSize = TypeScale.body, fontWeight = FontWeight.Medium)
             }
 
             TextButton(
                 onClick = onLater,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Позже", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = TypeScale.label)
+                Text(tr("Позже", "Later"), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = TypeScale.label)
             }
         }
     }
@@ -6193,7 +6506,7 @@ private fun PendingConfirmationBar(
             Spacer(modifier = Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Ожидает подтверждения",
+                    text = tr("Ожидает подтверждения", "Awaiting confirmation"),
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = TypeScale.label,
                     fontWeight = FontWeight.Medium
@@ -6211,7 +6524,7 @@ private fun PendingConfirmationBar(
                 contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
                 Text(
-                    text = "Отклонить",
+                    text = tr("Отклонить", "Decline"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption
                 )
@@ -6225,7 +6538,7 @@ private fun PendingConfirmationBar(
                 modifier = Modifier.height(34.dp)
             ) {
                 Text(
-                    text = if (request.items.isNotEmpty()) "Проверить" else "Разрешить",
+                    text = if (request.items.isNotEmpty()) tr("Проверить", "Review") else tr("Разрешить", "Allow"),
                     fontSize = TypeScale.caption
                 )
             }
@@ -6304,7 +6617,7 @@ private fun ConfirmationBottomSheet(
                     )
                     if (classicLook) {
                         Text(
-                            text = "Подтверждение операции",
+                            text = tr("Подтверждение операции", "Action confirmation"),
                             color = MaterialTheme.colorScheme.outline,
                             fontSize = TypeScale.label
                         )
@@ -6313,7 +6626,7 @@ private fun ConfirmationBottomSheet(
                 IconButton(onClick = { collapse() }) {
                     Icon(
                         imageVector = RunnerIcons.KeyboardArrowDown,
-                        contentDescription = "Свернуть подтверждение",
+                        contentDescription = tr("Свернуть подтверждение", "Collapse confirmation"),
                         tint = MaterialTheme.colorScheme.outline,
                         modifier = Modifier.size(20.dp)
                     )
@@ -6420,14 +6733,14 @@ private fun ConfirmationBottomSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Что удалить",
+                        text = tr("Что удалить", "Items to delete"),
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = TypeScale.label,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "${selectedIds.size} из ${request.items.size}",
+                        text = tr("${selectedIds.size} из ${request.items.size}", "${selectedIds.size} of ${request.items.size}"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption,
                         fontFamily = FontFamily.Monospace
@@ -6519,13 +6832,17 @@ private fun ConfirmationBottomSheet(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Больше не спрашивать это действие",
+                            text = tr("Больше не спрашивать это действие", "Don't ask again for this action"),
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = TypeScale.label
                         )
                         Text(
-                            text = "Повтор этой же операции пойдёт без подтверждения. " +
+                            text = tr(
+                                "Повтор этой же операции пойдёт без подтверждения. " +
                                     "Другие действия всё равно спросят.",
+                                "Repeating this exact action won't prompt again. " +
+                                    "Other actions will still ask."
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.caption,
                             lineHeight = 15.sp
@@ -6548,7 +6865,7 @@ private fun ConfirmationBottomSheet(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = RunnerShapes.medium
                 ) {
-                    Text("Отклонить", fontSize = TypeScale.body)
+                    Text(tr("Отклонить", "Decline"), fontSize = TypeScale.body)
                 }
 
                 Button(
@@ -6567,9 +6884,12 @@ private fun ConfirmationBottomSheet(
                 ) {
                     Text(
                         text = when {
-                            !hasItems -> "Разрешить"
-                            allSelected -> "Удалить все"
-                            else -> "Удалить ${PluralUtils.files(selectedIds.size)}"
+                            !hasItems -> tr("Разрешить", "Allow")
+                            allSelected -> tr("Удалить все", "Delete all")
+                            else -> tr(
+                                "Удалить ${PluralUtils.files(selectedIds.size)}",
+                                if (selectedIds.size == 1) "Delete 1 file" else "Delete ${selectedIds.size} files"
+                            )
                         },
                         fontSize = TypeScale.body,
                         fontWeight = FontWeight.Medium
@@ -6605,46 +6925,51 @@ object SmartFollowUpGenerator {
         val isComparison = trimmed.contains("сравнен", ignoreCase = true) ||
             trimmed.contains("преимуществ", ignoreCase = true) ||
             trimmed.contains("отличи", ignoreCase = true) ||
+            trimmed.contains("compar", ignoreCase = true) ||
+            trimmed.contains("pros and cons", ignoreCase = true) ||
+            trimmed.contains("difference", ignoreCase = true) ||
             trimmed.contains("vs", ignoreCase = true)
         val isGuide = trimmed.contains("шаг 1", ignoreCase = true) ||
             trimmed.contains("инструкци", ignoreCase = true) ||
+            trimmed.contains("step 1", ignoreCase = true) ||
+            trimmed.contains("instructions", ignoreCase = true) ||
             Regex("""^\d+\.\s+""", RegexOption.MULTILINE).containsMatchIn(trimmed)
 
         when {
             hasCode -> {
-                suggestions.add("Объяснить код пошагово")
-                suggestions.add("Оптимизировать код")
-                suggestions.add("Добавить обработку ошибок")
+                suggestions.add(tr("Объяснить код пошагово", "Explain step by step"))
+                suggestions.add(tr("Оптимизировать код", "Optimize this code"))
+                suggestions.add(tr("Добавить обработку ошибок", "Add error handling"))
             }
             hasTable -> {
-                suggestions.add("Сравнить подробнее")
-                suggestions.add("Какой вариант лучше?")
-                suggestions.add("Сохранить в файл")
+                suggestions.add(tr("Сравнить подробнее", "Compare in detail"))
+                suggestions.add(tr("Какой вариант лучше?", "Which option is best?"))
+                suggestions.add(tr("Сохранить в файл", "Save to file"))
             }
             hasError -> {
-                suggestions.add("Как это исправить?")
-                suggestions.add("Показать рабочий пример")
-                suggestions.add("В чём причина ошибки?")
+                suggestions.add(tr("Как это исправить?", "How do I fix this?"))
+                suggestions.add(tr("Показать рабочий пример", "Show a working example"))
+                suggestions.add(tr("В чём причина ошибки?", "What caused this error?"))
             }
             hasPaths -> {
-                suggestions.add("Показать подробности о файлах")
-                suggestions.add("Что ещё здесь можно сделать?")
-                suggestions.add("Сохранить результат")
+                suggestions.add(tr("Показать подробности о файлах", "Show file details"))
+                suggestions.add(tr("Что ещё здесь можно сделать?", "What else can we do here?"))
+                suggestions.add(tr("Сохранить результат", "Save results"))
             }
             isComparison -> {
-                suggestions.add("Какой вариант выбрать?")
-                suggestions.add("Сравнить по скорости и ресурсам")
-                suggestions.add("Показать пример использования")
+                suggestions.add(tr("Какой вариант выбрать?", "Which should I choose?"))
+                suggestions.add(tr("Сравнить по скорости и ресурсам", "Compare speed & resources"))
+                suggestions.add(tr("Показать пример использования", "Show usage example"))
             }
             isGuide -> {
-                suggestions.add("Что делать дальше?")
-                suggestions.add("Показать пример реализации")
-                suggestions.add("Какие могут быть сложности?")
+                suggestions.add(tr("Что делать дальше?", "What's next?"))
+                suggestions.add(tr("Показать пример реализации", "Show an example"))
+                suggestions.add(tr("Какие могут быть сложности?", "What are the gotchas?"))
             }
             endsWithQuestion -> {
-                suggestions.add("Да, продолжи")
-                suggestions.add("Расскажи подробнее")
-                suggestions.add("Предложи другой вариант")
+                suggestions.add(tr("Да, продолжи", "Yes, continue"))
+                suggestions.add(tr("Расскажи подробнее", "Tell me more"))
+                suggestions.add(tr("Предложи другой вариант", "Suggest another option"))
             }
         }
 
@@ -6753,13 +7078,19 @@ internal fun formatContextUsageSummary(usedChars: Int, budgetChars: Int): String
     val usedKb = safeUsed / 1024f
     val budgetKb = kotlin.math.round(safeBudget / 1024f).toInt().coerceAtLeast(1)
     val approxTokens = if (safeUsed > 0) (safeUsed / 4).coerceAtLeast(1) else 0
+    if (AppLocale.isEnglish) {
+        val usedKbEn = String.format(java.util.Locale.US, "%.1f", usedKb)
+        val budgetEn = formatGroupedInt(budgetKb, ',')
+        val tokensEn = formatGroupedInt(approxTokens, ',')
+        return "$usedKbEn KB of $budgetEn KB · ~$tokensEn tok"
+    }
     val usedKbStr = String.format(java.util.Locale.US, "%.1f", usedKb).replace('.', ',')
     val budgetStr = formatGroupedInt(budgetKb)
     val tokensStr = formatGroupedInt(approxTokens)
     return "$usedKbStr КБ из $budgetStr КБ · ~$tokensStr ток."
 }
 
-private fun formatGroupedInt(value: Int): String {
+private fun formatGroupedInt(value: Int, separator: Char = '\u00A0'): String {
     val digits = value.coerceAtLeast(0).toString()
     if (digits.length <= 3) return digits
     val sb = StringBuilder(digits.length + digits.length / 3)
@@ -6770,7 +7101,7 @@ private fun formatGroupedInt(value: Int): String {
         index = firstGroupLen
     }
     while (index < digits.length) {
-        if (sb.isNotEmpty()) sb.append('\u00A0')
+        if (sb.isNotEmpty()) sb.append(separator)
         sb.append(digits, index, index + 3)
         index += 3
     }
@@ -6799,7 +7130,8 @@ private fun ContextUsageSheet(
         usage.isWarning -> accent.copy(alpha = 0.16f)
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val summaryLine = remember(usage.usedChars, usage.budgetChars) {
+    val isEnglish = AppLocale.isEnglish
+    val summaryLine = remember(usage.usedChars, usage.budgetChars, isEnglish) {
         formatContextUsageSummary(usage.usedChars, usage.budgetChars)
     }
 
@@ -6822,7 +7154,7 @@ private fun ContextUsageSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Память диалога",
+                    text = tr("Память диалога", "Context window"),
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = TypeScale.headline,
                     fontWeight = FontWeight.SemiBold
@@ -6871,9 +7203,15 @@ private fun ContextUsageSheet(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = if (usage.isCritical) {
-                        "Старые сообщения скоро начнут обрезаться автоматически."
+                        tr(
+                            "Старые сообщения скоро начнут обрезаться автоматически.",
+                            "Older messages will soon be trimmed automatically."
+                        )
                     } else {
-                        "Занято больше 75% бюджета — можно сжать историю заранее."
+                        tr(
+                            "Занято больше 75% бюджета — можно сжать историю заранее.",
+                            "Over 75% full — you can compact history early."
+                        )
                     },
                     color = accent,
                     fontSize = TypeScale.caption,
@@ -6892,7 +7230,7 @@ private fun ContextUsageSheet(
                     .height(48.dp)
             ) {
                 Text(
-                    text = "Сжать историю",
+                    text = tr("Сжать историю", "Compact history"),
                     fontSize = TypeScale.body,
                     fontWeight = FontWeight.Medium
                 )
@@ -6909,7 +7247,7 @@ private fun ContextUsageSheet(
                     .height(48.dp)
             ) {
                 Text(
-                    text = "Новый чат со сводкой",
+                    text = tr("Новый чат со сводкой", "New chat with summary"),
                     fontSize = TypeScale.body,
                     fontWeight = FontWeight.Medium
                 )
@@ -6932,13 +7270,20 @@ private fun UserMessageActionsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptic = LocalHapticFeedback.current
-    val previewText = remember(message.content, message.imageUris.size, message.attachments.size) {
+    val isEnglish = AppLocale.isEnglish
+    val previewText = remember(message.content, message.imageUris.size, message.attachments.size, isEnglish) {
         val clean = message.content.trim().replace(Regex("\\s+"), " ")
         when {
             clean.isNotEmpty() -> clean
-            message.imageUris.isNotEmpty() -> PluralUtils.pluralize(message.imageUris.size, "фото", "фото", "фото")
-            message.attachments.isNotEmpty() -> PluralUtils.files(message.attachments.size)
-            else -> "Сообщение"
+            message.imageUris.isNotEmpty() -> tr(
+                PluralUtils.pluralize(message.imageUris.size, "фото", "фото", "фото"),
+                if (message.imageUris.size == 1) "1 photo" else "${message.imageUris.size} photos"
+            )
+            message.attachments.isNotEmpty() -> tr(
+                PluralUtils.files(message.attachments.size),
+                if (message.attachments.size == 1) "1 file" else "${message.attachments.size} files"
+            )
+            else -> tr("Сообщение", "Message")
         }
     }
 
@@ -6976,7 +7321,7 @@ private fun UserMessageActionsSheet(
                 if (canFork) {
                     MessageSheetActionRow(
                         icon = RunnerIcons.Layers,
-                        label = "Ветка отсюда",
+                        label = tr("Ветка отсюда", "Branch from here"),
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onFork()
@@ -6986,7 +7331,7 @@ private fun UserMessageActionsSheet(
                 if (message.content.isNotBlank()) {
                     MessageSheetActionRow(
                         icon = RunnerIcons.ContentCopy,
-                        label = "Копировать",
+                        label = tr("Копировать", "Copy"),
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onCopy()
@@ -6994,7 +7339,7 @@ private fun UserMessageActionsSheet(
                     )
                     MessageSheetActionRow(
                         icon = RunnerIcons.Edit,
-                        label = "Изменить",
+                        label = tr("Изменить", "Edit"),
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onEdit()
@@ -7003,7 +7348,7 @@ private fun UserMessageActionsSheet(
                 }
                 MessageSheetActionRow(
                     icon = RunnerIcons.Refresh,
-                    label = "Повторить",
+                    label = tr("Повторить", "Retry"),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onRetry()
@@ -7082,7 +7427,7 @@ private fun RetryProviderSheet(
                 .padding(bottom = 20.dp)
         ) {
             Text(
-                text = "Повторить на другом провайдере",
+                text = tr("Повторить на другом провайдере", "Retry on another provider"),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = TypeScale.headline,
                 fontWeight = FontWeight.SemiBold
@@ -7187,9 +7532,15 @@ private fun QueuedMessagesBar(
             ) {
                 Text(
                     text = if (isRunning) {
-                        "В очереди (${items.size}) · запустится после текущего хода"
+                        tr(
+                            "В очереди (${items.size}) · запустится после текущего хода",
+                            "Queued (${items.size}) · runs next"
+                        )
                     } else {
-                        "В очереди (${items.size}) · приостановлено"
+                        tr(
+                            "В очереди (${items.size}) · приостановлено",
+                            "Queued (${items.size}) · paused"
+                        )
                     },
                     color = MaterialTheme.colorScheme.primary,
                     fontSize = TypeScale.micro,
@@ -7204,7 +7555,7 @@ private fun QueuedMessagesBar(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier.height(26.dp)
                     ) {
-                        Text("Запустить", fontSize = TypeScale.micro)
+                        Text(tr("Запустить", "Run now"), fontSize = TypeScale.micro)
                     }
                 }
             }
@@ -7224,14 +7575,18 @@ private fun QueuedMessagesBar(
                             .orEmpty()
                         if (firstLine.isNotEmpty()) append(firstLine)
                         val extra = buildList {
-                            if (queued.images.isNotEmpty()) add("фото: ${queued.images.size}")
-                            if (queued.files.isNotEmpty()) add("файлы: ${queued.files.size}")
+                            if (queued.images.isNotEmpty()) {
+                                add(tr("фото: ${queued.images.size}", "photos: ${queued.images.size}"))
+                            }
+                            if (queued.files.isNotEmpty()) {
+                                add(tr("файлы: ${queued.files.size}", "files: ${queued.files.size}"))
+                            }
                         }
                         if (extra.isNotEmpty()) {
                             if (isNotEmpty()) append(" · ")
                             append(extra.joinToString(", "))
                         }
-                    }.ifBlank { "Сообщение в очереди" }
+                    }.ifBlank { tr("Сообщение в очереди", "Queued message") }
 
                     Text(
                         text = preview,
@@ -7251,7 +7606,7 @@ private fun QueuedMessagesBar(
                     ) {
                         Icon(
                             imageVector = RunnerIcons.Close,
-                            contentDescription = "Убрать из очереди",
+                            contentDescription = tr("Убрать из очереди", "Remove from queue"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(14.dp)
                         )

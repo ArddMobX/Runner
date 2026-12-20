@@ -1,5 +1,7 @@
 package com.runner.app.ui.commands
 
+import com.runner.app.util.tr
+
 /**
  * Проверка и разворачивание своих команд.
  *
@@ -21,17 +23,25 @@ object CustomCommandValidation {
     fun validateName(raw: String): String? {
         val name = normalizeName(raw)
         return when {
-            name.isEmpty() -> "Введите имя команды"
-            !NAME_PATTERN.matches(name) ->
-                "Имя: латиница, цифры, _ и -, до $MAX_NAME_LENGTH символов, начинается с буквы"
-            SlashCommands.find(name) != null -> "Имя /$name уже занято встроенной командой"
+            name.isEmpty() -> tr("Введите имя команды", "Enter a command name")
+            !NAME_PATTERN.matches(name) -> tr(
+                "Имя: латиница, цифры, _ и -, до $MAX_NAME_LENGTH символов, начинается с буквы",
+                "Use letters, digits, _ or -, up to $MAX_NAME_LENGTH chars, starting with a letter"
+            )
+            SlashCommands.find(name) != null -> tr(
+                "Имя /$name уже занято встроенной командой",
+                "/$name is reserved by a built-in command"
+            )
             else -> null
         }
     }
 
     fun validatePrompt(raw: String): String? = when {
-        raw.isBlank() -> "Промпт не может быть пустым"
-        raw.length > MAX_PROMPT_LENGTH -> "Промпт длиннее $MAX_PROMPT_LENGTH символов"
+        raw.isBlank() -> tr("Промпт не может быть пустым", "Prompt cannot be empty")
+        raw.length > MAX_PROMPT_LENGTH -> tr(
+            "Промпт длиннее $MAX_PROMPT_LENGTH символов",
+            "Prompt exceeds $MAX_PROMPT_LENGTH characters"
+        )
         else -> null
     }
 

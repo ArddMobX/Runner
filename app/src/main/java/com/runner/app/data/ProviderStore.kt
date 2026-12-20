@@ -1,6 +1,7 @@
 package com.runner.app.data
 
 import android.content.Context
+import com.runner.app.util.tr
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -223,7 +224,7 @@ class ProviderStore(context: Context) {
                     0,
                     Provider(
                         id = customId,
-                        name = "Свой провайдер",
+                        name = tr("Свой провайдер", "Custom provider"),
                         baseUrl = baseUrl,
                         apiKey = apiKey,
                         models = if (model.isNotBlank()) listOf(ModelInfo(id = model)) else emptyList(),

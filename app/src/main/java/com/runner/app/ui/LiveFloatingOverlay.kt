@@ -82,7 +82,9 @@ import com.runner.app.ui.theme.StatusError
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.ui.theme.StatusWarning
 import com.runner.app.ui.theme.RunnerTheme
+import com.runner.app.util.AppLocale
 import com.runner.app.util.CrashReportManager
+import com.runner.app.util.tr
 import com.runner.app.ui.components.RunnerIcons
 
 /**
@@ -140,11 +142,13 @@ object LiveFloatingOverlay {
                 WindowManager.LayoutParams.TYPE_PHONE
             }
 
-            val secureScreenMode = try {
-                SettingsStore(context).load().secureScreenMode
+            val loadedSettings = try {
+                SettingsStore(context).load()
             } catch (_: Exception) {
-                false
+                null
             }
+            loadedSettings?.let { AppLocale.apply(it.appLanguage) }
+            val secureScreenMode = loadedSettings?.secureScreenMode ?: false
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -179,7 +183,7 @@ object LiveFloatingOverlay {
                             onPause = { LiveAgentManager.pause() },
                             onResume = { LiveAgentManager.resumeExecution() },
                             onStop = {
-                                LiveAgentManager.stop("Остановлено пользователем")
+                                LiveAgentManager.stop(tr("Остановлено пользователем", "Stopped by user"))
                             },
                             onConfirmAction = {
                                 LiveAgentManager.confirmPendingAction(true)
@@ -437,22 +441,22 @@ object LiveFloatingOverlay {
             state.status == LiveAgentManager.StepStatus.SUCCESS -> StatusVisuals(
                 color = successColor,
                 icon = RunnerIcons.Check,
-                title = "Готово"
+                title = tr("Готово", "Done")
             )
             state.status == LiveAgentManager.StepStatus.STOPPED -> StatusVisuals(
                 color = warningColor,
                 icon = RunnerIcons.PauseCircle,
-                title = "Остановлено"
+                title = tr("Остановлено", "Stopped")
             )
             state.status == LiveAgentManager.StepStatus.ERROR -> StatusVisuals(
                 color = errorColor,
                 icon = RunnerIcons.Error,
-                title = "Ошибка"
+                title = tr("Ошибка", "Error")
             )
             state.isPaused -> StatusVisuals(
                 color = warningColor,
                 icon = RunnerIcons.PauseCircle,
-                title = "Пауза"
+                title = tr("Пауза", "Paused")
             )
             else -> StatusVisuals(
                 color = colors.primary,
@@ -556,7 +560,7 @@ object LiveFloatingOverlay {
                                 ) {
                                     Icon(
                                         imageVector = RunnerIcons.Close,
-                                        contentDescription = if (isFinished) "Закрыть" else "Свернуть",
+                                        contentDescription = if (isFinished) tr("Закрыть", "Close") else tr("Свернуть", "Minimize"),
                                         tint = colors.onSurfaceVariant,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -567,7 +571,7 @@ object LiveFloatingOverlay {
 
                             if (state.expectedPackage.isNotBlank()) {
                                 Text(
-                                    text = "Приложение: $expectedLabel",
+                                    text = tr("Приложение: $expectedLabel", "App: $expectedLabel"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.onSurfaceVariant,
                                     maxLines = 1,
@@ -578,7 +582,7 @@ object LiveFloatingOverlay {
 
                             if (!isFinished) {
                                 Text(
-                                    text = if (state.isPaused) "Пауза" else "Сейчас",
+                                    text = if (state.isPaused) tr("Пауза", "Paused") else tr("Сейчас", "Now"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.onSurfaceVariant
                                 )
@@ -588,7 +592,7 @@ object LiveFloatingOverlay {
                             // Описание текущего действия / отчёт
                             Text(
                                 text = state.stepDescription.ifEmpty {
-                                    if (isFinished) "Задача завершена" else "Выполнение задачи…"
+                                    if (isFinished) tr("Задача завершена", "Task completed") else tr("Выполнение задачи…", "Running task…")
                                 },
                                 style = if (isFinished) {
                                     MaterialTheme.typography.bodyMedium
@@ -605,9 +609,12 @@ object LiveFloatingOverlay {
                                 Text(
                                     // «из N» показываем только когда N реально известно.
                                     text = if (state.totalSteps > 0) {
-                                        "Шаг ${state.stepIndex} из ${state.totalSteps}"
+                                        tr(
+                                            "Шаг ${state.stepIndex} из ${state.totalSteps}",
+                                            "Step ${state.stepIndex} of ${state.totalSteps}"
+                                        )
                                     } else {
-                                        "Шаг ${state.stepIndex}"
+                                        tr("Шаг ${state.stepIndex}", "Step ${state.stepIndex}")
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.onSurfaceVariant
@@ -660,7 +667,7 @@ object LiveFloatingOverlay {
                                             shape = RunnerShapes.small,
                                             modifier = Modifier.weight(1f).height(34.dp)
                                         ) {
-                                            Text("Отмена", style = MaterialTheme.typography.labelMedium)
+                                            Text(tr("Отмена", "Cancel"), style = MaterialTheme.typography.labelMedium)
                                         }
                                         Button(
                                             onClick = onConfirmAction,
@@ -672,7 +679,7 @@ object LiveFloatingOverlay {
                                             modifier = Modifier.weight(1f).height(34.dp)
                                         ) {
                                             Text(
-                                                text = "Подтвердить",
+                                                text = tr("Подтвердить", "Confirm"),
                                                 style = MaterialTheme.typography.labelMedium
                                             )
                                         }
@@ -688,7 +695,10 @@ object LiveFloatingOverlay {
                                         onClick = {
                                             CrashReportManager.copyReport(
                                                 context,
-                                                "Сбой в Live-режиме: ${state.stepDescription}"
+                                                tr(
+                                                    "Сбой в Live-режиме: ${state.stepDescription}",
+                                                    "Live Mode error: ${state.stepDescription}"
+                                                )
                                             )
                                         },
                                         colors = ButtonDefaults.outlinedButtonColors(
@@ -710,7 +720,7 @@ object LiveFloatingOverlay {
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "Скопировать отчёт о сбое",
+                                            text = tr("Скопировать отчёт о сбое", "Copy crash report"),
                                             style = MaterialTheme.typography.labelMedium
                                         )
                                     }
@@ -729,7 +739,7 @@ object LiveFloatingOverlay {
                                             .weight(1f)
                                             .height(38.dp)
                                     ) {
-                                        Text("Закрыть", style = MaterialTheme.typography.labelLarge)
+                                        Text(tr("Закрыть", "Close"), style = MaterialTheme.typography.labelLarge)
                                     }
                                     Button(
                                         onClick = {
@@ -754,7 +764,7 @@ object LiveFloatingOverlay {
                                             .height(38.dp)
                                     ) {
                                         Text(
-                                            text = "В Runner",
+                                            text = tr("В Runner", "Open Runner"),
                                             style = MaterialTheme.typography.labelLarge
                                         )
                                     }
@@ -779,7 +789,7 @@ object LiveFloatingOverlay {
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = if (state.isPaused) "Продолжить" else "Пауза",
+                                            text = if (state.isPaused) tr("Продолжить", "Resume") else tr("Пауза", "Pause"),
                                             style = MaterialTheme.typography.labelLarge.copy(fontSize = TypeScale.label),
                                             maxLines = 1,
                                             softWrap = false
@@ -799,12 +809,12 @@ object LiveFloatingOverlay {
                                     ) {
                                         Icon(
                                             imageVector = RunnerIcons.StopFilled,
-                                            contentDescription = "Стоп",
+                                            contentDescription = tr("Стоп", "Stop"),
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = "Стоп",
+                                            text = tr("Стоп", "Stop"),
                                             style = MaterialTheme.typography.labelLarge.copy(fontSize = TypeScale.label),
                                             maxLines = 1,
                                             softWrap = false
@@ -814,11 +824,13 @@ object LiveFloatingOverlay {
                                 if (!state.isPaused) {
                                     TextButton(
                                         onClick = {
-                                            LiveAgentManager.stop("Управление передано пользователю")
+                                            LiveAgentManager.stop(
+                                                tr("Управление передано пользователю", "Control handed back to user")
+                                            )
                                         }
                                     ) {
                                         Text(
-                                            text = "Забрать управление",
+                                            text = tr("Забрать управление", "Take over"),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = colors.onSurfaceVariant
                                         )

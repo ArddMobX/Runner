@@ -27,12 +27,20 @@ object PrefatoryText {
     )
 
     private val EN_PATTERN = Regex(
-        """(?i)^(now|first|next|then|let me|i'll|i will|i'm going to|i am going to)\s*""" +
-                """(check|checking|look|looking|open|opening|launch|launching|""" +
-                """start|starting|try|trying|find|finding|search|searching|""" +
-                """click|clicking|tap|tapping|wait|waiting|create|creating|""" +
-                """update|updating|install|installing|enable|enabling|""" +
-                """disable|disabling|continue|continuing|proceed|proceeding)\b"""
+        """(?i)^(?:(?:now|first|next|then|let me|i'll|i will|i'm going to|i am going to|i'm|i am)\s+""" +
+                """(?:check|checking|look|looking|take a look|open|opening|launch|launching|""" +
+                """start|starting|begin|beginning|try|trying|find|finding|search|searching|""" +
+                """read|reading|scan|scanning|inspect|inspecting|run|running|execute|executing|""" +
+                """click|clicking|tap|tapping|scroll|scrolling|wait|waiting|create|creating|""" +
+                """write|writing|edit|editing|update|updating|delete|deleting|move|moving|""" +
+                """copy|copying|install|installing|download|downloading|enable|enabling|""" +
+                """disable|disabling|switch|switching|continue|continuing|proceed|proceeding|""" +
+                """go|going|navigate|navigating|head|heading)|""" +
+                """(?:checking|looking|opening|launching|starting|trying|finding|searching|""" +
+                """reading|scanning|inspecting|running|executing|clicking|tapping|scrolling|""" +
+                """waiting|creating|writing|editing|updating|deleting|moving|copying|""" +
+                """installing|downloading|enabling|disabling|switching|continuing|proceeding|""" +
+                """navigating))\b"""
     )
 
     /**
@@ -60,7 +68,27 @@ object PrefatoryText {
         "удалён",
         "удален",
         "ошибка",
-        "не удалось"
+        "не удалось",
+        "i see",
+        "visible",
+        "shows",
+        "showing",
+        "found",
+        "done",
+        "finished",
+        "completed",
+        "created",
+        "updated",
+        "deleted",
+        "removed",
+        "moved",
+        "copied",
+        "contains",
+        "error",
+        "failed",
+        "unable to",
+        "couldn't",
+        "could not"
     )
 
     fun isPrefatory(raw: String): Boolean {
@@ -86,7 +114,9 @@ object PrefatoryText {
             .substringAfterLast(". ")
             .trim()
             .trimEnd('.', '…', '!')
-        if (lastSentence.length in 1..60 && RU_PATTERN.containsMatchIn(lastSentence)) {
+        if (lastSentence.length in 1..60 &&
+            (RU_PATTERN.containsMatchIn(lastSentence) || EN_PATTERN.containsMatchIn(lastSentence))
+        ) {
             return true
         }
 

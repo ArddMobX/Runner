@@ -2,6 +2,7 @@ package com.runner.app.data
 
 import com.runner.app.tools.ToolDispatcher
 import com.runner.app.util.CrashReportManager
+import com.runner.app.util.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -365,7 +366,10 @@ class OpenAIClient {
     ): AIResponseResult = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext AIResponseResult.Error(
-                "API ключ не задан. Открой настройки и укажи ключ провайдера."
+                tr(
+                    "API ключ не задан. Открой настройки и укажи ключ провайдера.",
+                    "API key is not set. Open Settings and add your provider's API key."
+                )
             )
         }
 
@@ -503,7 +507,10 @@ class OpenAIClient {
                     .build()
             } catch (e: IllegalArgumentException) {
                 return@withContext AIResponseResult.Error(
-                    "Некорректный URL, API-ключ или заголовки запроса: ${e.localizedMessage ?: endpoint}"
+                    tr(
+                        "Некорректный URL, API-ключ или заголовки запроса: ${e.localizedMessage ?: endpoint}",
+                        "Invalid URL, API key, or request headers: ${e.localizedMessage ?: endpoint}"
+                    )
                 )
             }
 
@@ -601,7 +608,7 @@ class OpenAIClient {
                     attempt++
                     val pause = backoffMillis(attempt)
                     val retryText = if (result.message.contains("429")) {
-                        "Лимит запросов, ожидаю снятия ограничения"
+                        tr("Лимит запросов, ожидаю снятия ограничения", "Rate limit hit, waiting to retry")
                     } else {
                         result.message
                     }
@@ -618,20 +625,35 @@ class OpenAIClient {
                 if (attempt < MAX_RETRIES) {
                     attempt++
                     val pause = backoffMillis(attempt)
-                    listener?.onRetry("Сеть недоступна, повтор через ${pause / 1000} с", pause)
+                    listener?.onRetry(
+                        tr(
+                            "Сеть недоступна, повтор через ${pause / 1000} с",
+                            "Network unavailable, retrying in ${pause / 1000}s"
+                        ),
+                        pause
+                    )
                     if (waitForRetry(pause, shouldStop)) return@withContext AIResponseResult.Cancelled
                     continue
                 }
                 return@withContext AIResponseResult.Error(
-                    "Сетевая ошибка: ${e.localizedMessage ?: "не удалось подключиться к серверу"}"
+                    tr(
+                        "Сетевая ошибка: ${e.localizedMessage ?: "не удалось подключиться к серверу"}",
+                        "Network error: ${e.localizedMessage ?: "could not connect to server"}"
+                    )
                 )
             } catch (e: JSONException) {
                 return@withContext AIResponseResult.Error(
-                    "Ответ сервера не распознан (битый JSON). Повторите запрос."
+                    tr(
+                        "Ответ сервера не распознан (битый JSON). Повторите запрос.",
+                        "Unreadable server response (invalid JSON). Please try again."
+                    )
                 )
             } catch (e: Exception) {
                 return@withContext AIResponseResult.Error(
-                    "Ошибка обработки ответа: ${e.localizedMessage ?: "неизвестный сбой"}"
+                    tr(
+                        "Ошибка обработки ответа: ${e.localizedMessage ?: "неизвестный сбой"}",
+                        "Failed to process response: ${e.localizedMessage ?: "unknown error"}"
+                    )
                 )
             } finally {
                 cancelHandle?.dispose()
@@ -639,7 +661,9 @@ class OpenAIClient {
             }
         }
 
-        AIResponseResult.Error("Превышено количество попыток запроса к API.")
+        AIResponseResult.Error(
+            tr("Превышено количество попыток запроса к API.", "Exceeded maximum API retry attempts.")
+        )
     }
 
     /**
@@ -676,7 +700,10 @@ class OpenAIClient {
                     "Поток завис: ${stallTimeoutMs / 1000} с без полезных данных"
                 )
                 return AIResponseResult.Error(
-                    "Модель не отвечает уже ${stallTimeoutMs / 1000} с.",
+                    tr(
+                        "Модель не отвечает уже ${stallTimeoutMs / 1000} с.",
+                        "Model timeout: no response for ${stallTimeoutMs / 1000}s."
+                    ),
                     retryable = !emitted.get()
                 )
             }
@@ -689,7 +716,10 @@ class OpenAIClient {
                     "Поток завис: ${stallTimeoutMs / 1000} с без полезных данных"
                 )
                 return AIResponseResult.Error(
-                    "Модель не отвечает уже ${stallTimeoutMs / 1000} с.",
+                    tr(
+                        "Модель не отвечает уже ${stallTimeoutMs / 1000} с.",
+                        "Model timeout: no response for ${stallTimeoutMs / 1000}s."
+                    ),
                     retryable = !emitted.get()
                 )
             }
@@ -725,7 +755,7 @@ class OpenAIClient {
             }
 
             val responseBody = response.body
-                ?: return AIResponseResult.Error("Пустой ответ от сервера.")
+                ?: return AIResponseResult.Error(tr("Пустой ответ от сервера.", "Empty response from server."))
 
             // Если прокси/провайдер проигнорировал stream=true и вернул обычный JSON (HTTP 200),
             // разбираем его напрямую, вместо того чтобы молча получить «пустой ответ».
@@ -757,7 +787,11 @@ class OpenAIClient {
                 }
                 if (!streamErrorText.isNullOrBlank()) {
                     val code = streamErrorObj?.optInt("code", 0) ?: 0
-                    val prefix = if (code > 0) "Ошибка провайдера ($code)" else "Ошибка провайдера"
+                    val prefix = if (code > 0) {
+                        tr("Ошибка провайдера ($code)", "Provider error ($code)")
+                    } else {
+                        tr("Ошибка провайдера", "Provider error")
+                    }
                     return AIResponseResult.Error("$prefix: $streamErrorText")
                 }
 
@@ -950,12 +984,19 @@ class OpenAIClient {
             return if (text.isBlank()) {
                 if (metrics?.finishReason == "length") {
                     AIResponseResult.Error(
-                        "Модель израсходовала лимит вывода на размышления и не оставила текста. " +
-                                "Увеличь лимит вывода или выключи «Думать».",
+                        tr(
+                            "Модель израсходовала лимит вывода на размышления и не оставила текста. " +
+                                    "Увеличь лимит вывода или выключи «Думать».",
+                            "The model used its entire output limit on reasoning and returned no answer. " +
+                                    "Increase the output limit or turn off Thinking."
+                        ),
                         retryable = false
                     )
                 } else {
-                    AIResponseResult.Error("Модель вернула пустой ответ.", retryable = !emitted.get())
+                    AIResponseResult.Error(
+                        tr("Модель вернула пустой ответ.", "The model returned an empty response."),
+                        retryable = !emitted.get()
+                    )
                 }
             } else {
                 AIResponseResult.TextResult(text)
@@ -1008,13 +1049,17 @@ class OpenAIClient {
         }
         if (!errText.isNullOrBlank()) {
             val code = errObj?.optInt("code", 0) ?: 0
-            val prefix = if (code > 0) "Ошибка провайдера ($code)" else "Ошибка провайдера"
+            val prefix = if (code > 0) {
+                tr("Ошибка провайдера ($code)", "Provider error ($code)")
+            } else {
+                tr("Ошибка провайдера", "Provider error")
+            }
             return AIResponseResult.Error("$prefix: $errText")
         }
 
         val choices = json.optJSONArray("choices")
         if (choices == null || choices.length() == 0) {
-            return AIResponseResult.Error("Получен пустой ответ от модели.")
+            return AIResponseResult.Error(tr("Получен пустой ответ от модели.", "Received an empty response from the model."))
         }
 
         json.optJSONObject("usage")?.let { usage ->
@@ -1107,12 +1152,19 @@ class OpenAIClient {
         if (text.isBlank()) {
             return if (metrics?.finishReason == "length") {
                 AIResponseResult.Error(
-                    "Модель израсходовала лимит вывода на размышления и не оставила текста. " +
-                            "Увеличь лимит вывода или выключи «Думать».",
+                    tr(
+                        "Модель израсходовала лимит вывода на размышления и не оставила текста. " +
+                                "Увеличь лимит вывода или выключи «Думать».",
+                        "The model used its entire output limit on reasoning and returned no answer. " +
+                                "Increase the output limit or turn off Thinking."
+                    ),
                     retryable = false
                 )
             } else {
-                AIResponseResult.Error("Модель вернула пустой ответ.", retryable = true)
+                AIResponseResult.Error(
+                    tr("Модель вернула пустой ответ.", "The model returned an empty response."),
+                    retryable = true
+                )
             }
         }
         if (listener != null) {
@@ -1205,7 +1257,7 @@ class OpenAIClient {
         }
 
         if (calls.isEmpty()) {
-            return AIResponseResult.Error("Модель запросила инструмент без имени.")
+            return AIResponseResult.Error(tr("Модель запросила инструмент без имени.", "The model requested a tool with no name."))
         }
 
         val assistantMessage = JSONObject().apply {
@@ -1448,7 +1500,7 @@ class OpenAIClient {
                 isReachable = false,
                 statusCode = null,
                 latencyMs = 0L,
-                message = "${providerPrefix}Адрес не указан",
+                message = "${providerPrefix}${tr("Адрес не указан", "URL is empty")}",
                 targetEndpoint = ""
             )
         }
@@ -1490,7 +1542,10 @@ class OpenAIClient {
                 isReachable = false,
                 statusCode = null,
                 latencyMs = 0L,
-                message = "${providerPrefix}Некорректный адрес URL или заголовки: ${e.localizedMessage ?: cleanUrl}",
+                message = "${providerPrefix}${tr(
+                    "Некорректный адрес URL или заголовки: ${e.localizedMessage ?: cleanUrl}",
+                    "Invalid URL or headers: ${e.localizedMessage ?: cleanUrl}"
+                )}",
                 targetEndpoint = testEndpoint
             )
         }
@@ -1511,7 +1566,7 @@ class OpenAIClient {
                         isReachable = true,
                         statusCode = code,
                         latencyMs = latencyMs,
-                        message = "${providerPrefix}Подключено · $code OK · $latencyMs мс",
+                        message = "${providerPrefix}${tr("Подключено · $code OK · $latencyMs мс", "Connected · $code OK · $latencyMs ms")}",
                         targetEndpoint = testEndpoint
                     )
                     code == 401 -> ConnectionTestResult(
@@ -1519,7 +1574,10 @@ class OpenAIClient {
                         isReachable = true,
                         statusCode = code,
                         latencyMs = latencyMs,
-                        message = "${providerPrefix}Сервер ответил ($latencyMs мс) · 401 Unauthorized (проверьте ключ)",
+                        message = "${providerPrefix}${tr(
+                            "Сервер ответил ($latencyMs мс) · 401 Unauthorized (проверьте ключ)",
+                            "Server responded ($latencyMs ms) · 401 Unauthorized (check API key)"
+                        )}",
                         targetEndpoint = testEndpoint
                     )
                     code == 402 -> ConnectionTestResult(
@@ -1527,7 +1585,10 @@ class OpenAIClient {
                         isReachable = true,
                         statusCode = code,
                         latencyMs = latencyMs,
-                        message = "${providerPrefix}Сервер ответил ($latencyMs мс) · 402 Недостаточно средств на балансе",
+                        message = "${providerPrefix}${tr(
+                            "Сервер ответил ($latencyMs мс) · 402 Недостаточно средств на балансе",
+                            "Server responded ($latencyMs ms) · 402 Insufficient balance"
+                        )}",
                         targetEndpoint = testEndpoint
                     )
                     code == 403 -> ConnectionTestResult(
@@ -1535,7 +1596,10 @@ class OpenAIClient {
                         isReachable = true,
                         statusCode = code,
                         latencyMs = latencyMs,
-                        message = "${providerPrefix}Сервер ответил ($latencyMs мс) · 403 Forbidden (доступ ограничен)",
+                        message = "${providerPrefix}${tr(
+                            "Сервер ответил ($latencyMs мс) · 403 Forbidden (доступ ограничен)",
+                            "Server responded ($latencyMs ms) · 403 Forbidden (access restricted)"
+                        )}",
                         targetEndpoint = testEndpoint
                     )
                     code == 404 -> ConnectionTestResult(
@@ -1543,8 +1607,12 @@ class OpenAIClient {
                         isReachable = true,
                         statusCode = code,
                         latencyMs = latencyMs,
-                        message = "${providerPrefix}Сервер отвечает, но эндпоинт не найден (404). " +
-                                "Проверьте Base URL: возможно, он указан без /v1 или с лишним путём.",
+                        message = "${providerPrefix}${tr(
+                            "Сервер отвечает, но эндпоинт не найден (404). " +
+                                    "Проверьте Base URL: возможно, он указан без /v1 или с лишним путём.",
+                            "Server responded, but endpoint was not found (404). " +
+                                    "Check Base URL: it may be missing /v1 or have an extra path."
+                        )}",
                         targetEndpoint = testEndpoint
                     )
                     code == 405 -> ConnectionTestResult(
@@ -1552,8 +1620,12 @@ class OpenAIClient {
                         isReachable = true,
                         statusCode = code,
                         latencyMs = latencyMs,
-                        message = "${providerPrefix}Сервер доступен, но метод не поддерживается (405). " +
-                                "Проверьте адрес: он должен указывать на OpenAI-совместимый эндпоинт.",
+                        message = "${providerPrefix}${tr(
+                            "Сервер доступен, но метод не поддерживается (405). " +
+                                    "Проверьте адрес: он должен указывать на OpenAI-совместимый эндпоинт.",
+                            "Server is reachable, but method is not allowed (405). " +
+                                    "Verify the URL points to an OpenAI-compatible endpoint."
+                        )}",
                         targetEndpoint = testEndpoint
                     )
                     code == 429 -> ConnectionTestResult(
@@ -1561,7 +1633,10 @@ class OpenAIClient {
                         isReachable = true,
                         statusCode = code,
                         latencyMs = latencyMs,
-                        message = "${providerPrefix}Сервер ответил ($latencyMs мс) · 429 Превышен лимит запросов",
+                        message = "${providerPrefix}${tr(
+                            "Сервер ответил ($latencyMs мс) · 429 Превышен лимит запросов",
+                            "Server responded ($latencyMs ms) · 429 Rate limit exceeded"
+                        )}",
                         targetEndpoint = testEndpoint
                     )
                     code == 451 -> ConnectionTestResult(
@@ -1569,7 +1644,10 @@ class OpenAIClient {
                         isReachable = true,
                         statusCode = code,
                         latencyMs = latencyMs,
-                        message = "${providerPrefix}Сервер ответил ($latencyMs мс) · 451 Доступ ограничен по региону",
+                        message = "${providerPrefix}${tr(
+                            "Сервер ответил ($latencyMs мс) · 451 Доступ ограничен по региону",
+                            "Server responded ($latencyMs ms) · 451 Region restricted"
+                        )}",
                         targetEndpoint = testEndpoint
                     )
                     else -> ConnectionTestResult(
@@ -1577,7 +1655,10 @@ class OpenAIClient {
                         isReachable = true,
                         statusCode = code,
                         latencyMs = latencyMs,
-                        message = "${providerPrefix}Сервер ответил ошибкой · HTTP $code · $latencyMs мс",
+                        message = "${providerPrefix}${tr(
+                            "Сервер ответил ошибкой · HTTP $code · $latencyMs мс",
+                            "Server returned an error · HTTP $code · $latencyMs ms"
+                        )}",
                         targetEndpoint = testEndpoint
                     )
                 }
@@ -1592,7 +1673,10 @@ class OpenAIClient {
                 isReachable = false,
                 statusCode = null,
                 latencyMs = latencyMs,
-                message = "${providerPrefix}Таймаут ($timeoutSeconds с), сервер не ответил",
+                message = "${providerPrefix}${tr(
+                    "Таймаут ($timeoutSeconds с), сервер не ответил",
+                    "Timeout (${timeoutSeconds}s), no response from server"
+                )}",
                 targetEndpoint = testEndpoint
             )
         } catch (e: java.net.UnknownHostException) {
@@ -1601,7 +1685,10 @@ class OpenAIClient {
                 isReachable = false,
                 statusCode = null,
                 latencyMs = 0L,
-                message = "Ошибка DNS: хост не найден (${e.message ?: "недоступен"})",
+                message = tr(
+                    "Ошибка DNS: хост не найден (${e.message ?: "недоступен"})",
+                    "DNS error: host not found (${e.message ?: "unreachable"})"
+                ),
                 targetEndpoint = testEndpoint
             )
         } catch (e: java.net.ConnectException) {
@@ -1610,7 +1697,7 @@ class OpenAIClient {
                 isReachable = false,
                 statusCode = null,
                 latencyMs = 0L,
-                message = "Соединение отклонено сервером",
+                message = tr("Соединение отклонено сервером", "Connection refused by server"),
                 targetEndpoint = testEndpoint
             )
         } catch (e: javax.net.ssl.SSLException) {
@@ -1619,7 +1706,10 @@ class OpenAIClient {
                 isReachable = false,
                 statusCode = null,
                 latencyMs = 0L,
-                message = "Ошибка SSL/TLS: ${e.localizedMessage ?: "не доверенный сертификат"}",
+                message = tr(
+                    "Ошибка SSL/TLS: ${e.localizedMessage ?: "не доверенный сертификат"}",
+                    "SSL/TLS error: ${e.localizedMessage ?: "untrusted certificate"}"
+                ),
                 targetEndpoint = testEndpoint
             )
         } catch (e: IOException) {
@@ -1629,7 +1719,10 @@ class OpenAIClient {
                 isReachable = false,
                 statusCode = null,
                 latencyMs = latencyMs,
-                message = "Сетевая ошибка: ${e.localizedMessage ?: "сбой соединения"}",
+                message = tr(
+                    "Сетевая ошибка: ${e.localizedMessage ?: "сбой соединения"}",
+                    "Network error: ${e.localizedMessage ?: "connection failed"}"
+                ),
                 targetEndpoint = testEndpoint
             )
         } catch (e: Exception) {
@@ -1638,7 +1731,10 @@ class OpenAIClient {
                 isReachable = false,
                 statusCode = null,
                 latencyMs = 0L,
-                message = "Ошибка: ${e.localizedMessage ?: "неизвестный сбой"}",
+                message = tr(
+                    "Ошибка: ${e.localizedMessage ?: "неизвестный сбой"}",
+                    "Error: ${e.localizedMessage ?: "unknown error"}"
+                ),
                 targetEndpoint = testEndpoint
             )
         } finally {
@@ -2086,48 +2182,99 @@ class OpenAIClient {
 
             return when {
                 unknownField != null -> AIResponseResult.Error(
-                    "Провайдер не принял параметр «$unknownField». " +
-                            "Запрос повторяется без него.",
+                    tr(
+                        "Провайдер не принял параметр «$unknownField». " +
+                                "Запрос повторяется без него.",
+                        "Provider rejected parameter \"$unknownField\". " +
+                                "Retrying without it."
+                    ),
                     optionalField = unknownField,
                     retryable = true
                 )
                 // Gemini возвращает HTTP 400 при ошибке thought_signature — проверяем ДО общей ветки 400!
                 isThoughtSignatureError -> AIResponseResult.Error(
-                    "Ошибка API ($code): ${details ?: "требуется thought_signature"}",
+                    tr(
+                        "Ошибка API ($code): ${details ?: "требуется thought_signature"}",
+                        "API error ($code): ${details ?: "thought_signature required"}"
+                    ),
                     retryable = true
                 )
                 code == 400 && details != null ->
-                    AIResponseResult.Error("Ошибка запроса (400): $details")
+                    AIResponseResult.Error(tr("Ошибка запроса (400): $details", "Bad request (400): $details"))
                 code == 400 ->
-                    AIResponseResult.Error("Ошибка запроса (400): сервер не принял параметры вызова. Проверьте модель и параметры в настройках.")
+                    AIResponseResult.Error(
+                        tr(
+                            "Ошибка запроса (400): сервер не принял параметры вызова. Проверьте модель и параметры в настройках.",
+                            "Bad request (400): server rejected the request parameters. Check your model and settings."
+                        )
+                    )
                 code == 401 -> AIResponseResult.Error(
-                    "Ошибка авторизации (401) на $host. Ключ не подошёл этому провайдеру: " +
-                            "проверьте, что он от этого сервиса, а не от другого, и что Base URL совпадает."
+                    tr(
+                        "Ошибка авторизации (401) на $host. Ключ не подошёл этому провайдеру: " +
+                                "проверьте, что он от этого сервиса, а не от другого, и что Base URL совпадает.",
+                        "Authentication error (401) on $host. Invalid API key for this provider: " +
+                                "verify the key belongs to this service and matches the Base URL."
+                    )
                 )
                 code == 402 -> AIResponseResult.Error(
-                    if (details != null) "Недостаточно средств (402): $details"
-                    else "Недостаточно средств на балансе провайдера (402)."
+                    if (details != null) {
+                        tr("Недостаточно средств (402): $details", "Insufficient balance (402): $details")
+                    } else {
+                        tr(
+                            "Недостаточно средств на балансе провайдера (402).",
+                            "Insufficient provider account balance (402)."
+                        )
+                    }
                 )
                 code == 403 -> AIResponseResult.Error(
-                    if (details != null) "Доступ запрещён (403): $details"
-                    else "Доступ запрещён (403). Проверьте ключ и доступ модели."
+                    if (details != null) {
+                        tr("Доступ запрещён (403): $details", "Access denied (403): $details")
+                    } else {
+                        tr(
+                            "Доступ запрещён (403). Проверьте ключ и доступ модели.",
+                            "Access denied (403). Check your API key and model access."
+                        )
+                    }
                 )
                 code == 404 -> AIResponseResult.Error(
-                    if (details != null) "Эндпоинт или модель не найдены (404): $details"
-                    else "Эндпоинт или модель не найдены (404). Проверьте Base URL и модель."
+                    if (details != null) {
+                        tr("Эндпоинт или модель не найдены (404): $details", "Endpoint or model not found (404): $details")
+                    } else {
+                        tr(
+                            "Эндпоинт или модель не найдены (404). Проверьте Base URL и модель.",
+                            "Endpoint or model not found (404). Check your Base URL and model name."
+                        )
+                    }
                 )
                 code == 429 -> AIResponseResult.Error(
-                    if (details != null) "Лимит запросов (429): $details"
-                    else "Лимит запросов исчерпан (429). Повторите запрос через несколько секунд.",
+                    if (details != null) {
+                        tr("Лимит запросов (429): $details", "Rate limit exceeded (429): $details")
+                    } else {
+                        tr(
+                            "Лимит запросов исчерпан (429). Повторите запрос через несколько секунд.",
+                            "Rate limit exceeded (429). Try again in a few seconds."
+                        )
+                    },
                     retryable = true
                 )
                 code == 408 || code in 500..599 -> AIResponseResult.Error(
-                    if (details != null) "Ошибка сервера ($code): $details"
-                    else "Ошибка сервера ($code): временный сбой провайдера, повторите запрос",
+                    if (details != null) {
+                        tr("Ошибка сервера ($code): $details", "Server error ($code): $details")
+                    } else {
+                        tr(
+                            "Ошибка сервера ($code): временный сбой провайдера, повторите запрос",
+                            "Server error ($code): provider temporarily overloaded, please retry"
+                        )
+                    },
                     retryable = true
                 )
-                details != null -> AIResponseResult.Error("Ошибка API ($code): $details")
-                else -> AIResponseResult.Error("Ошибка сервера ($code): ответ не распознан, повторите запрос")
+                details != null -> AIResponseResult.Error(tr("Ошибка API ($code): $details", "API error ($code): $details"))
+                else -> AIResponseResult.Error(
+                    tr(
+                        "Ошибка сервера ($code): ответ не распознан, повторите запрос",
+                        "Server error ($code): unrecognized response, please retry"
+                    )
+                )
             }
         }
     }

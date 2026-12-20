@@ -92,8 +92,11 @@ object CrashReportManager {
 
         val report = buildReport(
             context = appContext,
-            title = "Аварийное завершение приложения (Crash)",
-            customContext = "Поток: ${thread.name}\nИсключение: ${throwable.javaClass.name}: ${throwable.message}",
+            title = tr("Аварийное завершение приложения (Crash)", "Application Crash"),
+            customContext = tr(
+                "Поток: ${thread.name}\nИсключение: ${throwable.javaClass.name}: ${throwable.message}",
+                "Thread: ${thread.name}\nException: ${throwable.javaClass.name}: ${throwable.message}"
+            ),
             stackTrace = stackTrace
         )
 
@@ -124,7 +127,7 @@ object CrashReportManager {
 
     fun buildReport(
         context: Context,
-        title: String = "Отчёт о сбое и неполадках",
+        title: String = tr("Отчёт о сбое и неполадках", "Crash & Diagnostics Report"),
         customContext: String? = null,
         stackTrace: String? = null
     ): String {
@@ -163,55 +166,66 @@ object CrashReportManager {
             null
         }
         val providerInfo = if (activeProvider != null) {
-            "${activeProvider.name} (${activeProvider.kind}) · Модель: ${activeProvider.activeModel}"
+            tr(
+                "${activeProvider.name} (${activeProvider.kind}) · Модель: ${activeProvider.activeModel}",
+                "${activeProvider.name} (${activeProvider.kind}) · Model: ${activeProvider.activeModel}"
+            )
         } else {
-            "Провайдер не выбран"
+            tr("Провайдер не выбран", "No provider selected")
         }
 
         val liveState = LiveAgentManager.stateFlow.value
-        val safeStepDescription = sanitize(liveState.stepDescription).ifEmpty { "нет" }
+        val safeStepDescription = sanitize(liveState.stepDescription).ifEmpty { tr("нет", "none") }
         val liveStatus = if (liveState.isExecuting) {
-            "Выполняется (шаг ${liveState.stepIndex}/${liveState.totalSteps})"
+            tr(
+                "Выполняется (шаг ${liveState.stepIndex}/${liveState.totalSteps})",
+                "Running (step ${liveState.stepIndex}/${liveState.totalSteps})"
+            )
         } else {
-            "Статус: ${liveState.status}, описание: $safeStepDescription"
+            tr(
+                "Статус: ${liveState.status}, описание: $safeStepDescription",
+                "Status: ${liveState.status}, description: $safeStepDescription"
+            )
         }
 
         val runtime = Runtime.getRuntime()
         val usedMemMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
         val maxMemMb = runtime.maxMemory() / (1024 * 1024)
+        val onLabel = tr("ВКЛ", "ON")
+        val offLabel = tr("ВЫКЛ", "OFF")
 
         val sb = StringBuilder()
         sb.append(title).append(" - Runner v").append(versionName).append(" (").append(versionCode).append(")\n\n")
-        sb.append("Дата и время: ").append(LocalDateTime.now().format(fullDateFormat)).append("\n")
-        sb.append("Устройство: ").append(Build.MANUFACTURER.replaceFirstChar { it.uppercase() }).append(" ").append(Build.MODEL)
+        sb.append(tr("Дата и время: ", "Date & time: ")).append(LocalDateTime.now().format(fullDateFormat)).append("\n")
+        sb.append(tr("Устройство: ", "Device: ")).append(Build.MANUFACTURER.replaceFirstChar { it.uppercase() }).append(" ").append(Build.MODEL)
             .append(" (").append(Build.DEVICE).append(", Android ").append(Build.VERSION.RELEASE)
             .append(", API ").append(Build.VERSION.SDK_INT).append(")\n")
-        sb.append("Память: ").append(usedMemMb).append(" МБ / ").append(maxMemMb).append(" МБ\n")
-        sb.append("Провайдер: ").append(providerInfo).append("\n")
-        sb.append("Live-режим: ").append(liveStatus).append("\n")
+        sb.append(tr("Память: ", "Memory: ")).append(usedMemMb).append(tr(" МБ / ", " MB / ")).append(maxMemMb).append(tr(" МБ\n", " MB\n"))
+        sb.append(tr("Провайдер: ", "Provider: ")).append(providerInfo).append("\n")
+        sb.append(tr("Live-режим: ", "Live mode: ")).append(liveStatus).append("\n")
         if (lastActivePackage.isNotBlank()) {
-            sb.append("Активное приложение на экране: ").append(lastActivePackage).append("\n")
+            sb.append(tr("Активное приложение на экране: ", "Active foreground app: ")).append(lastActivePackage).append("\n")
         }
-        sb.append("Разрешения: ")
-            .append("Accessibility: ").append(if (hasAccessibility) "ВКЛ" else "ВЫКЛ").append(", ")
-            .append("Overlay: ").append(if (hasOverlay) "ВКЛ" else "ВЫКЛ").append(", ")
-            .append("Storage: ").append(if (hasStorage) "ВКЛ" else "ВЫКЛ").append(", ")
-            .append("Audio: ").append(if (hasAudio) "ВКЛ" else "ВЫКЛ").append("\n")
+        sb.append(tr("Разрешения: ", "Permissions: "))
+            .append("Accessibility: ").append(if (hasAccessibility) onLabel else offLabel).append(", ")
+            .append("Overlay: ").append(if (hasOverlay) onLabel else offLabel).append(", ")
+            .append("Storage: ").append(if (hasStorage) onLabel else offLabel).append(", ")
+            .append("Audio: ").append(if (hasAudio) onLabel else offLabel).append("\n")
 
         val effectiveContext = customContext ?: lastErrorDetail
         if (effectiveContext.isNotBlank()) {
-            sb.append("\nКонтекст проблемы:\n")
+            sb.append(tr("\nКонтекст проблемы:\n", "\nIssue context:\n"))
             sb.append(sanitize(effectiveContext).trim()).append("\n")
         }
 
         if (!stackTrace.isNullOrBlank()) {
-            sb.append("\nСтек ошибки:\n")
+            sb.append(tr("\nСтек ошибки:\n", "\nStack trace:\n"))
             sb.append(sanitize(stackTrace).trim()).append("\n")
         }
 
         val recentLogs = logEvents.toList()
         if (recentLogs.isNotEmpty()) {
-            sb.append("\nПоследние события (LogBuffer):\n")
+            sb.append(tr("\nПоследние события (LogBuffer):\n", "\nRecent events (LogBuffer):\n"))
             for (log in recentLogs.takeLast(30)) {
                 sb.append(SecretRedactor.redact(log)).append("\n")
             }
@@ -230,9 +244,13 @@ object CrashReportManager {
 
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         if (clipboard != null) {
-            val clip = ClipData.newPlainText("Отчёт о сбое Runner", report)
+            val clip = ClipData.newPlainText(tr("Отчёт о сбое Runner", "Runner Crash Report"), report)
             clipboard.setPrimaryClip(clip)
-            Toast.makeText(context, "Отчёт о сбое скопирован в буфер", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                tr("Отчёт о сбое скопирован в буфер", "Crash report copied to clipboard"),
+                Toast.LENGTH_SHORT
+            ).show()
             try {
                 HapticManager(context).testVibration(2)
             } catch (_: Exception) {}

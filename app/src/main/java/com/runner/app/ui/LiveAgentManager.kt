@@ -2,6 +2,7 @@ package com.runner.app.ui
 
 import android.content.Context
 import com.runner.app.util.CrashReportManager
+import com.runner.app.util.tr
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -98,7 +99,7 @@ object LiveAgentManager {
             isExecuting = true,
             status = StepStatus.RUNNING,
             isFinished = false,
-            stepDescription = "Подготовка к выполнению…",
+            stepDescription = tr("Подготовка к выполнению…", "Preparing…"),
             stepIndex = 1,
             totalSteps = totalSteps,
             sessionId = sessionId,
@@ -116,7 +117,7 @@ object LiveAgentManager {
             isExecuting = true,
             status = StepStatus.RUNNING,
             isFinished = false,
-            stepDescription = "Подготовка к выполнению…",
+            stepDescription = tr("Подготовка к выполнению…", "Preparing…"),
             stepIndex = 1,
             totalSteps = totalSteps,
             sessionId = sessionId,
@@ -228,7 +229,7 @@ object LiveAgentManager {
         }
     }
 
-    fun stop(reason: String = "Остановлено пользователем", isError: Boolean = false) {
+    fun stop(reason: String = tr("Остановлено пользователем", "Stopped by user"), isError: Boolean = false) {
         // Снимаем висящее подтверждение ДО проверки isExecuting: ответ на
         // диалог могла ждать задача, для которой Live-режим не стартовал.
         confirmPendingAction(false)
@@ -239,7 +240,11 @@ object LiveAgentManager {
                 lower.contains("блокировк") ||
                 lower.contains("security") ||
                 lower.contains("сбой") ||
-                lower.contains("недоступен")
+                lower.contains("недоступен") ||
+                lower.contains("error") ||
+                lower.contains("blocked") ||
+                lower.contains("failed") ||
+                lower.contains("unavailable")
 
         if (isErr) {
             CrashReportManager.setLastError("Live-режим остановлен с ошибкой: $reason")
@@ -291,7 +296,7 @@ object LiveAgentManager {
      * и перезаписывать его зелёным «Готово» нельзя: пользователь не увидит
      * причину сбоя, а кнопка отчёта о сбое исчезнет.
      */
-    fun finishIfRunning(summary: String = "Завершено") {
+    fun finishIfRunning(summary: String = tr("Завершено", "Done")) {
         if (!_stateFlow.value.isExecuting) return
         finish(summary)
     }

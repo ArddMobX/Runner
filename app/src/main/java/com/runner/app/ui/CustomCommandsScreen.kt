@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.runner.app.data.db.CustomCommandEntity
 import com.runner.app.ui.commands.CustomCommandValidation
 import com.runner.app.ui.components.RunnerIcons
+import com.runner.app.util.tr
 import kotlinx.coroutines.launch
 
 /**
@@ -78,13 +79,19 @@ fun CustomCommandsScreen(viewModel: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "Шаблоны промптов, которые запускаются через / в поле ввода.",
+            text = tr(
+                "Шаблоны промптов, которые запускаются через / в поле ввода.",
+                "Prompt templates triggered with / in the message field."
+            ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = TypeScale.label,
             lineHeight = 18.sp
         )
         Text(
-            text = "В промпте можно использовать {{args}}: сюда подставится текст после имени команды.",
+            text = tr(
+                "В промпте можно использовать {{args}}: сюда подставится текст после имени команды.",
+                "Use {{args}} in the prompt to insert text typed after the command name."
+            ),
             color = MaterialTheme.colorScheme.outline,
             fontSize = TypeScale.caption,
             lineHeight = 16.sp
@@ -105,7 +112,7 @@ fun CustomCommandsScreen(viewModel: MainViewModel) {
                 modifier = Modifier.size(17.dp)
             )
             Spacer(modifier = Modifier.width(7.dp))
-            Text("Добавить команду")
+            Text(tr("Добавить команду", "Add command"))
         }
 
         if (commands.isEmpty()) {
@@ -130,14 +137,17 @@ fun CustomCommandsScreen(viewModel: MainViewModel) {
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Пока нет своих команд",
+                        text = tr("Пока нет своих команд", "No custom commands yet"),
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = TypeScale.label,
                         fontWeight = FontWeight.Medium
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "Например, /review для проверки кода или /test для запуска тестов.",
+                        text = tr(
+                            "Например, /review для проверки кода или /test для запуска тестов.",
+                            "For example, /review for code review or /test to run tests."
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption,
                         lineHeight = 16.sp
@@ -179,7 +189,7 @@ fun CustomCommandsScreen(viewModel: MainViewModel) {
             onSaved = {
                 showEditor = false
                 editing = null
-                Toast.makeText(context, "Команда сохранена", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, tr("Команда сохранена", "Command saved"), Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -187,9 +197,14 @@ fun CustomCommandsScreen(viewModel: MainViewModel) {
     deleteTarget?.let { command ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Удалить /${command.name}?") },
+            title = { Text(tr("Удалить /${command.name}?", "Delete /${command.name}?")) },
             text = {
-                Text("Команда пропадёт из палитры. История чатов не изменится.")
+                Text(
+                    tr(
+                        "Команда пропадёт из палитры. История чатов не изменится.",
+                        "The command will be removed from the palette. Chat history won't be affected."
+                    )
+                )
             },
             confirmButton = {
                 TextButton(
@@ -198,12 +213,12 @@ fun CustomCommandsScreen(viewModel: MainViewModel) {
                         deleteTarget = null
                     }
                 ) {
-                    Text("Удалить", color = MaterialTheme.colorScheme.error)
+                    Text(tr("Удалить", "Delete"), color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) {
-                    Text("Отмена")
+                    Text(tr("Отмена", "Cancel"))
                 }
             }
         )
@@ -259,7 +274,7 @@ private fun CustomCommandCard(
             IconButton(onClick = onEdit) {
                 Icon(
                     imageVector = RunnerIcons.Edit,
-                    contentDescription = "Изменить",
+                    contentDescription = tr("Изменить", "Edit"),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
@@ -267,7 +282,7 @@ private fun CustomCommandCard(
             IconButton(onClick = onDelete) {
                 Icon(
                     imageVector = RunnerIcons.Delete,
-                    contentDescription = "Удалить",
+                    contentDescription = tr("Удалить", "Delete"),
                     tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
                     modifier = Modifier.size(18.dp)
                 )
@@ -322,14 +337,17 @@ private fun CustomCommandEditorSheet(
                 .padding(bottom = 20.dp)
         ) {
             Text(
-                text = if (command == null) "Новая команда" else "Команда /${command.name}",
+                text = if (command == null) tr("Новая команда", "New command") else tr("Команда /${command.name}", "Command /${command.name}"),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = TypeScale.title,
                 fontWeight = FontWeight.Medium
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Имя без слэша. В промпте {{args}} заменится текстом после команды.",
+                text = tr(
+                    "Имя без слэша. В промпте {{args}} заменится текстом после команды.",
+                    "Name without a slash. {{args}} is replaced with the text after the command."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption,
                 lineHeight = 16.sp
@@ -342,9 +360,16 @@ private fun CustomCommandEditorSheet(
                     name = it.take(CustomCommandValidation.MAX_NAME_LENGTH)
                     error = null
                 },
-                label = { Text("Имя") },
+                label = { Text(tr("Имя", "Name")) },
                 placeholder = { Text("review") },
-                supportingText = { Text("Латиница, цифры, _ и -. До ${CustomCommandValidation.MAX_NAME_LENGTH} символов.") },
+                supportingText = {
+                    Text(
+                        tr(
+                            "Латиница, цифры, _ и -. До ${CustomCommandValidation.MAX_NAME_LENGTH} символов.",
+                            "Letters, digits, _ and -. Up to ${CustomCommandValidation.MAX_NAME_LENGTH} characters."
+                        )
+                    )
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
@@ -361,9 +386,9 @@ private fun CustomCommandEditorSheet(
                     description = it.take(CustomCommandValidation.MAX_DESCRIPTION_LENGTH)
                     error = null
                 },
-                label = { Text("Описание") },
-                placeholder = { Text("Проверить код на ошибки") },
-                supportingText = { Text("Показывается в палитре и справке.") },
+                label = { Text(tr("Описание", "Description")) },
+                placeholder = { Text(tr("Проверить код на ошибки", "Review code for issues")) },
+                supportingText = { Text(tr("Показывается в палитре и справке.", "Shown in the command palette and help.")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -376,9 +401,9 @@ private fun CustomCommandEditorSheet(
                     argsHint = it.take(CustomCommandValidation.MAX_ARGS_HINT_LENGTH)
                     error = null
                 },
-                label = { Text("Подсказка аргументов") },
-                placeholder = { Text("файл или папка") },
-                supportingText = { Text("Необязательно. Показывается после имени команды.") },
+                label = { Text(tr("Подсказка аргументов", "Arguments hint")) },
+                placeholder = { Text(tr("файл или папка", "file or folder")) },
+                supportingText = { Text(tr("Необязательно. Показывается после имени команды.", "Optional. Shown after the command name.")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -391,12 +416,16 @@ private fun CustomCommandEditorSheet(
                     prompt = it.take(CustomCommandValidation.MAX_PROMPT_LENGTH)
                     error = null
                 },
-                label = { Text("Промпт") },
-                placeholder = { Text("Проверь код в {{args}} и найди ошибки…") },
+                label = { Text(tr("Промпт", "Prompt")) },
+                placeholder = { Text(tr("Проверь код в {{args}} и найди ошибки…", "Review code in {{args}} and find issues…")) },
                 supportingText = {
                     Text(
-                        "{{args}} заменится текстом после команды. " +
-                                "Если плейсхолдера нет, аргументы добавятся в конец."
+                        tr(
+                            "{{args}} заменится текстом после команды. " +
+                                    "Если плейсхолдера нет, аргументы добавятся в конец.",
+                            "{{args}} is replaced with text after the command. " +
+                                    "If omitted, arguments are appended at the end."
+                        )
                     )
                 },
                 minLines = 5,
@@ -425,7 +454,7 @@ private fun CustomCommandEditorSheet(
                     onClick = onDismiss,
                     enabled = !saving
                 ) {
-                    Text("Отмена")
+                    Text(tr("Отмена", "Cancel"))
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 Button(
@@ -444,7 +473,7 @@ private fun CustomCommandEditorSheet(
                     },
                     enabled = !saving && name.isNotBlank() && prompt.isNotBlank()
                 ) {
-                    Text(if (saving) "Сохраняю…" else "Сохранить")
+                    Text(if (saving) tr("Сохраняю…", "Saving…") else tr("Сохранить", "Save"))
                 }
             }
         }

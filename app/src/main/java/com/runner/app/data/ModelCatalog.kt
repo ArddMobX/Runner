@@ -1,5 +1,6 @@
 package com.runner.app.data
 
+import com.runner.app.util.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -260,7 +261,7 @@ object ModelCatalog {
             if (reverseProxyUrl.isNotBlank()) reverseProxyUrl else baseUrl
         )
         if (target.isBlank()) {
-            return@withContext Result.failure(IOException("Base URL не задан"))
+            return@withContext Result.failure(IOException(tr("Base URL не задан", "Base URL is not set")))
         }
 
         val endpoint = resolveModelsEndpoint(target)
@@ -286,7 +287,12 @@ object ModelCatalog {
             requestBuilder.build()
         } catch (e: IllegalArgumentException) {
             return@withContext Result.failure(
-                IOException("Некорректный адрес URL, ключ или заголовки: ${e.localizedMessage ?: endpoint}")
+                IOException(
+                    tr(
+                        "Некорректный адрес URL, ключ или заголовки: ${e.localizedMessage ?: endpoint}",
+                        "Invalid URL, API key, or headers: ${e.localizedMessage ?: endpoint}"
+                    )
+                )
             )
         }
 
@@ -406,7 +412,11 @@ object ModelCatalog {
                 }
 
                 if (models.isEmpty()) {
-                    Result.failure(IOException("Провайдер вернул пустой список моделей"))
+                    Result.failure(
+                        IOException(
+                            tr("Провайдер вернул пустой список моделей", "Provider returned an empty model list")
+                        )
+                    )
                 } else {
                     Result.success(models.values.sortedBy { it.label.lowercase() })
                 }
@@ -415,9 +425,23 @@ object ModelCatalog {
             call.cancel()
             throw e
         } catch (e: IOException) {
-            Result.failure(IOException("Сеть недоступна: ${e.localizedMessage ?: "не удалось подключиться"}"))
+            Result.failure(
+                IOException(
+                    tr(
+                        "Сеть недоступна: ${e.localizedMessage ?: "не удалось подключиться"}",
+                        "Network unavailable: ${e.localizedMessage ?: "connection failed"}"
+                    )
+                )
+            )
         } catch (e: Exception) {
-            Result.failure(IOException("Не удалось разобрать ответ: ${e.localizedMessage ?: "некорректный формат"}"))
+            Result.failure(
+                IOException(
+                    tr(
+                        "Не удалось разобрать ответ: ${e.localizedMessage ?: "некорректный формат"}",
+                        "Failed to parse response: ${e.localizedMessage ?: "invalid format"}"
+                    )
+                )
+            )
         } finally {
             cancelHandle?.dispose()
         }
@@ -433,10 +457,10 @@ object ModelCatalog {
         } ?: body.take(200)
 
         return when (code) {
-            401, 403 -> "Ключ не подошёл ($code)"
-            404 -> "Эндпоинт не найден (404): $endpoint"
-            429 -> "Слишком много запросов (429)"
-            else -> "Ошибка $code: $details"
+            401, 403 -> tr("Ключ не подошёл ($code)", "Invalid API key ($code)")
+            404 -> tr("Эндпоинт не найден (404): $endpoint", "Endpoint not found (404): $endpoint")
+            429 -> tr("Слишком много запросов (429)", "Too many requests (429)")
+            else -> tr("Ошибка $code: $details", "Error $code: $details")
         }
     }
 }

@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.sp
 import com.runner.app.ui.commands.SlashCommand
 import com.runner.app.ui.commands.SlashCommandGroup
 import com.runner.app.ui.commands.SlashCommands
+import com.runner.app.util.AppLocale
+import com.runner.app.util.tr
 
 /**
  * Полная справка по командам. Открывается через /help или /?.
@@ -71,14 +73,17 @@ fun SlashCommandHelpSheet(
                 .padding(horizontal = 16.dp)
         ) {
             Text(
-                text = "Команды",
+                text = tr("Команды", "Commands"),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = TypeScale.title,
                 fontWeight = FontWeight.Medium
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Начни сообщение со слэша. Во время задачи доступны только /stop и /help.",
+                text = tr(
+                    "Начни сообщение со слэша. Во время задачи доступны только /stop и /help.",
+                    "Start a message with a slash. While a task is running, only /stop and /help are available."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption
             )
@@ -96,7 +101,7 @@ fun SlashCommandHelpSheet(
                     if (groupCommands.isNotEmpty()) {
                         item(key = "group_${group.name}") {
                             Text(
-                                text = group.label.uppercase(),
+                                text = formatSlashCommandGroupLabel(group).uppercase(AppLocale.activeLocale()),
                                 color = MaterialTheme.colorScheme.outline,
                                 fontSize = TypeScale.micro,
                                 fontWeight = FontWeight.SemiBold,
@@ -111,7 +116,10 @@ fun SlashCommandHelpSheet(
                 }
                 item(key = "custom_hint") {
                     Text(
-                        text = "Свои команды добавляются в Настройки, раздел «Свои команды».",
+                        text = tr(
+                            "Свои команды добавляются в Настройки, раздел «Свои команды».",
+                            "Add custom commands in Settings → Custom commands."
+                        ),
                         color = MaterialTheme.colorScheme.outline,
                         fontSize = TypeScale.caption,
                         lineHeight = 15.sp,
@@ -125,6 +133,7 @@ fun SlashCommandHelpSheet(
 
 @Composable
 private fun CommandHelpRow(command: SlashCommand) {
+    val argsHint = formatSlashCommandArgsHint(command)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -139,9 +148,9 @@ private fun CommandHelpRow(command: SlashCommand) {
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace
                 )
-                if (!command.argsHint.isNullOrBlank()) {
+                if (!argsHint.isNullOrBlank()) {
                     Text(
-                        text = " ${command.argsHint}",
+                        text = " $argsHint",
                         color = MaterialTheme.colorScheme.outline,
                         fontSize = TypeScale.caption,
                         fontFamily = FontFamily.Monospace
@@ -149,7 +158,7 @@ private fun CommandHelpRow(command: SlashCommand) {
                 }
             }
             Text(
-                text = command.description,
+                text = formatSlashCommandDescription(command),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption
             )

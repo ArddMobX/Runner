@@ -234,6 +234,8 @@ fun ToolOutputView(
         val cleaned = output
             .replace(Regex("""(?m)^[ \t]*```НЕДОВЕРЕННЫЕ-ДАННЫЕ.*$"""), "")
             .replace(Regex("""(?m)^[ \t]*```КОНЕЦ-НЕДОВЕРЕННЫХ-ДАННЫХ[ \t]*$"""), "")
+            .replace(Regex("""(?m)^[ \t]*```UNTRUSTED-DATA.*$"""), "")
+            .replace(Regex("""(?m)^[ \t]*```END-UNTRUSTED-DATA[ \t]*$"""), "")
             .trim()
         parseOutput(cleaned)
     }

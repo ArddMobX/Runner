@@ -1,5 +1,6 @@
 package com.runner.app.ui.components
 
+import com.runner.app.util.tr
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -20,7 +21,7 @@ data class ClipboardSnippet(
             .firstOrNull { it.isNotEmpty() }
             ?.take(42)
             .orEmpty()
-            .ifBlank { "Текст из буфера" }
+            .ifBlank { tr("Текст из буфера", "Clipboard text") }
 }
 
 /** Найденный активный триггер `@...` под курсором в поле ввода. */
@@ -43,6 +44,8 @@ object MentionParser {
 
     const val CLIPBOARD_BLOCK_START = "[Буфер обмена]"
     const val CLIPBOARD_BLOCK_END = "[/Буфер обмена]"
+    private const val CLIPBOARD_BLOCK_START_EN = "[Clipboard]"
+    private const val CLIPBOARD_BLOCK_END_EN = "[/Clipboard]"
     private const val MAX_CLIPBOARD_SNIPPET_CHARS = 24_000
     private const val MAX_SCAN_DEPTH = 2
     private const val MAX_VISITED_ENTRIES = 400
@@ -116,33 +119,44 @@ object MentionParser {
     ): String {
         val trimmed = rawPrompt.trim()
         if (snippets.isEmpty()) return trimmed
+        val startTag = tr(CLIPBOARD_BLOCK_START, CLIPBOARD_BLOCK_START_EN)
+        val endTag = tr(CLIPBOARD_BLOCK_END, CLIPBOARD_BLOCK_END_EN)
         val blocks = snippets.joinToString("\n\n") { snippet ->
             val body = snippet.text.take(MAX_CLIPBOARD_SNIPPET_CHARS)
-            "$CLIPBOARD_BLOCK_START\n$body\n$CLIPBOARD_BLOCK_END"
+            "$startTag\n$body\n$endTag"
         }
         return if (trimmed.isEmpty()) {
-            "Посмотри содержимое буфера обмена:\n\n$blocks"
+            tr(
+                "Посмотри содержимое буфера обмена:\n\n$blocks",
+                "Review the clipboard contents:\n\n$blocks"
+            )
         } else {
             "$trimmed\n\n$blocks"
         }
     }
 
-    /** Извлекает содержимое блоков `[Буфер обмена] ... [/Буфер обмена]`, чтобы пометить их как недоверенные. */
+    /** Извлекает содержимое блоков `[Буфер обмена] ... [/Буфер обмена]` (и `[Clipboard]`), чтобы пометить их как недоверенные. */
     fun extractClipboardBlocks(text: String): List<String> {
-        if (!text.contains(CLIPBOARD_BLOCK_START)) return emptyList()
-        val results = mutableListOf<String>()
-        var searchFrom = 0
-        while (searchFrom < text.length) {
-            val start = text.indexOf(CLIPBOARD_BLOCK_START, searchFrom)
-            if (start < 0) break
-            val bodyStart = start + CLIPBOARD_BLOCK_START.length
-            val end = text.indexOf(CLIPBOARD_BLOCK_END, bodyStart)
-            if (end < 0) break
-            val body = text.substring(bodyStart, end).trim()
-            if (body.isNotEmpty()) results += body
-            searchFrom = end + CLIPBOARD_BLOCK_END.length
+        val pairs = listOf(
+            CLIPBOARD_BLOCK_START to CLIPBOARD_BLOCK_END,
+            CLIPBOARD_BLOCK_START_EN to CLIPBOARD_BLOCK_END_EN
+        )
+        if (pairs.none { (startTag, _) -> text.contains(startTag) }) return emptyList()
+        val results = mutableListOf<Pair<Int, String>>()
+        for ((startTag, endTag) in pairs) {
+            var searchFrom = 0
+            while (searchFrom < text.length) {
+                val start = text.indexOf(startTag, searchFrom)
+                if (start < 0) break
+                val bodyStart = start + startTag.length
+                val end = text.indexOf(endTag, bodyStart)
+                if (end < 0) break
+                val body = text.substring(bodyStart, end).trim()
+                if (body.isNotEmpty()) results += start to body
+                searchFrom = end + endTag.length
+            }
         }
-        return results
+        return results.sortedBy { it.first }.map { it.second }
     }
 
     /**

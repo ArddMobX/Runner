@@ -44,6 +44,7 @@ import com.runner.app.ui.theme.MotionSettings
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RobotoMono
 import com.runner.app.ui.theme.SecondaryMint
+import com.runner.app.util.tr
 import kotlinx.coroutines.delay
 
 /**
@@ -144,7 +145,7 @@ fun AgentStatusIndicator(
         RunnerGeneratingMark(size = markSize, color = accent)
         Spacer(modifier = Modifier.width(10.dp))
         Crossfade(
-            targetState = if (status.isNullOrBlank()) "Думает…" else status,
+            targetState = if (status.isNullOrBlank()) tr("Думает…", "Thinking…") else status,
             animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast),
             label = "status_text_crossfade",
             modifier = Modifier.weight(1f)
@@ -162,14 +163,16 @@ fun AgentStatusIndicator(
             )
         }
         if (elapsedSeconds != null) {
+            val formattedElapsed = formatElapsed(elapsedSeconds)
+            val elapsedDescription = tr("Прошло $formattedElapsed", "Elapsed $formattedElapsed")
             Text(
-                text = formatElapsed(elapsedSeconds),
+                text = formattedElapsed,
                 color = MaterialTheme.colorScheme.outline,
                 fontSize = TypeScale.caption,
                 fontFamily = RobotoMono,
                 maxLines = 1,
                 modifier = Modifier.semantics {
-                    contentDescription = "Прошло ${formatElapsed(elapsedSeconds)}"
+                    contentDescription = elapsedDescription
                 }
             )
         }

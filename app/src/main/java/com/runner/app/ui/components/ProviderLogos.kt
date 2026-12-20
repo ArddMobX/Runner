@@ -1105,15 +1105,24 @@ object ProviderLogos {
                     segments.firstOrNull().orEmpty()
                 }
             }
-            cleanModel.isNotBlank() && !cleanModel.equals("модель не выбрана", ignoreCase = true) -> cleanModel
-            providerName.isNotBlank() && !providerName.equals("провайдер", ignoreCase = true) -> providerName
+            cleanModel.isNotBlank() && !isPlaceholderModel(cleanModel) -> cleanModel
+            providerName.isNotBlank() && !isPlaceholderProvider(providerName) -> providerName
             else -> meaningfulHostLabel(extractHost(baseUrl))
         }
         return extractMonogram(candidate)
-            ?: extractMonogram(providerName.takeUnless { it.equals("провайдер", ignoreCase = true) }.orEmpty())
+            ?: extractMonogram(providerName.takeUnless { isPlaceholderProvider(it) }.orEmpty())
             ?: extractMonogram(meaningfulHostLabel(extractHost(baseUrl)))
             ?: "AI"
     }
+
+    private fun isPlaceholderModel(value: String): Boolean =
+        value.equals("модель не выбрана", ignoreCase = true) ||
+            value.equals("no model selected", ignoreCase = true) ||
+            value.equals("select model", ignoreCase = true)
+
+    private fun isPlaceholderProvider(value: String): Boolean =
+        value.equals("провайдер", ignoreCase = true) ||
+            value.equals("provider", ignoreCase = true)
 
     private fun meaningfulHostLabel(host: String): String {
         if (host.isBlank()) return ""

@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runner.app.tools.ToolDispatcher.ToolSummary
 import com.runner.app.ui.commands.CommandToolsInfo
+import com.runner.app.util.tr
 
 /**
  * Список /tools: только то, что реально доступно агенту в текущем режиме.
@@ -70,14 +71,14 @@ fun CommandToolsSheet(
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "Инструменты",
+                    text = tr("Инструменты", "Tools"),
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = TypeScale.title,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = "${info.tools.size} из ${info.total}",
+                    text = tr("${info.tools.size} из ${info.total}", "${info.tools.size} of ${info.total}"),
                     color = MaterialTheme.colorScheme.outline,
                     fontSize = TypeScale.caption,
                     fontFamily = FontFamily.Monospace
@@ -86,9 +87,15 @@ fun CommandToolsSheet(
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = if (info.hiddenCount > 0) {
-                    "Активны сейчас. Остальные агент подключит сам, если понадобятся."
+                    tr(
+                        "Активны сейчас. Остальные агент подключит сам, если понадобятся.",
+                        "Active now. The agent will enable others on demand."
+                    )
                 } else {
-                    "Активны сейчас. Это весь набор для текущего режима."
+                    tr(
+                        "Активны сейчас. Это весь набор для текущего режима.",
+                        "Active now. Full toolset for the current mode."
+                    )
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption
@@ -107,7 +114,10 @@ fun CommandToolsSheet(
                 if (info.hiddenCount > 0) {
                     item(key = "hidden_tools_note") {
                         Text(
-                            text = "Ещё ${info.hiddenCount} доступны агенту по запросу.",
+                            text = tr(
+                                "Ещё ${info.hiddenCount} доступны агенту по запросу.",
+                                "${info.hiddenCount} more available on demand."
+                            ),
                             color = MaterialTheme.colorScheme.outline,
                             fontSize = TypeScale.caption,
                             modifier = Modifier.padding(top = 8.dp)

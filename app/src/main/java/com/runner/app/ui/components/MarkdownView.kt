@@ -11,6 +11,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -36,6 +37,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -58,7 +63,11 @@ import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.TypeScale
 import com.runner.app.ui.theme.StatusSuccess
+import com.runner.app.ui.theme.StatusWarning
+import com.runner.app.ui.theme.bounceClick
 import com.runner.app.ui.components.RunnerIcons
+import com.runner.app.util.AppLocale
+import com.runner.app.util.tr
 import java.io.ByteArrayInputStream
 
 /**
@@ -137,6 +146,82 @@ enum class TableAlignment {
 }
 
 const val CURSOR_INLINE_ID = "streaming_cursor"
+internal const val INLINE_CODE_TAG = "INLINE_CODE"
+internal const val CODE_COLLAPSE_LINE_THRESHOLD = 26
+
+internal enum class CalloutKind(val title: String, private val enTitle: String) {
+    NOTE("Заметка", "Note"),
+    TIP("Совет", "Tip"),
+    IMPORTANT("Важно", "Important"),
+    WARNING("Внимание", "Warning"),
+    CAUTION("Осторожно", "Caution");
+
+    val displayTitle: String
+        get() = tr(title, enTitle)
+}
+
+internal data class ParsedCallout(
+    val kind: CalloutKind,
+    val body: String
+)
+
+private val CALLOUT_HEADER_REGEX = Regex(
+    """^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$""",
+    RegexOption.IGNORE_CASE
+)
+
+/**
+ * Распознаёт GitHub/Obsidian-коллаут в цитате (`> [!NOTE]`, `[!TIP]`, `[!WARNING]` и т.д.).
+ * Возвращает `null` для обычной цитаты.
+ */
+internal fun parseBlockquoteCallout(text: String): ParsedCallout? {
+    val lines = text.lines()
+    if (lines.isEmpty()) return null
+    val match = CALLOUT_HEADER_REGEX.matchEntire(lines.first()) ?: return null
+    val kind = when (match.groupValues[1].uppercase(java.util.Locale.ROOT)) {
+        "NOTE" -> CalloutKind.NOTE
+        "TIP" -> CalloutKind.TIP
+        "IMPORTANT" -> CalloutKind.IMPORTANT
+        "WARNING" -> CalloutKind.WARNING
+        "CAUTION" -> CalloutKind.CAUTION
+        else -> return null
+    }
+    val body = lines.drop(1).joinToString("\n").trim()
+    return ParsedCallout(kind = kind, body = body)
+}
+
+/**
+ * Обрезает длинный листинг кода до [maxLines] строк для свёрнутого показа.
+ * Возвращает пару `(превью, числоСкрытыхСтрок)`.
+ */
+internal fun sliceCodeForCollapse(
+    code: String,
+    maxLines: Int = CODE_COLLAPSE_LINE_THRESHOLD
+): Pair<String, Int> {
+    if (maxLines <= 0 || code.isEmpty()) return code to 0
+    val lines = code.split('\n')
+    if (lines.size <= maxLines) return code to 0
+    val preview = lines.take(maxLines).joinToString("\n")
+    return preview to (lines.size - maxLines)
+}
+
+/** Экспортирует таблицу в читаемый текст (удобно вставлять в Telegram и заметки). */
+internal fun exportTableToPlainText(headers: List<String>, rows: List<List<String>>): String {
+    if (headers.isEmpty() && rows.isEmpty()) return ""
+    val cleanCell: (String) -> String = { raw ->
+        raw.replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), " / ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+    val sb = StringBuilder()
+    if (headers.isNotEmpty()) {
+        sb.appendLine(headers.joinToString(" | ", transform = cleanCell))
+    }
+    rows.forEach { row ->
+        sb.appendLine(row.joinToString(" | ", transform = cleanCell))
+    }
+    return sb.toString().trimEnd()
+}
 
 /**
  * Деликатный пульсирующий курсор генерации (streaming cursor).
@@ -273,37 +358,38 @@ private fun HeaderElement(
     isStreaming: Boolean = false,
     exitAlpha: () -> Float = { 1f }
 ) {
-    // Шкала сжата: заголовки не должны перекрикивать основной текст (15sp).
+    // Чёткая иерархия заголовков с аккуратным воздухом сверху для сканируемости длинных ответов.
     val (style, topPadding) = when (element.level) {
         1 -> MaterialTheme.typography.titleLarge.copy(
             fontWeight = FontWeight.SemiBold,
-            fontSize = TypeScale.title,
-            lineHeight = 23.sp
-        ) to 8.dp
+            fontSize = 19.sp,
+            lineHeight = 25.sp
+        ) to 12.dp
 
         2 -> MaterialTheme.typography.titleMedium.copy(
             fontWeight = FontWeight.SemiBold,
-            fontSize = TypeScale.title,
-            lineHeight = 22.sp
-        ) to 6.dp
+            fontSize = 17.sp,
+            lineHeight = 23.sp
+        ) to 10.dp
 
         else -> MaterialTheme.typography.titleMedium.copy(
             fontWeight = FontWeight.SemiBold,
-            fontSize = TypeScale.bodyLarge,
+            fontSize = 15.5.sp,
             lineHeight = 21.sp
-        ) to 5.dp
+        ) to 7.dp
     }
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
     val codeFg = MaterialTheme.colorScheme.onSurface
-    val annotated = remember(element.content, primaryColor, secondaryColor, codeBg, codeFg, isStreaming) {
+    val isEnglish = AppLocale.isEnglish
+    val annotated = remember(element.content, primaryColor, secondaryColor, codeFg, isStreaming, isEnglish) {
         renderInlineMarkdown(
             element.content,
             primaryColor = primaryColor,
             secondaryColor = secondaryColor,
             showCursor = isStreaming,
-            codeBackgroundColor = codeBg,
+            codeBackgroundColor = Color.Transparent,
             codeTextColor = codeFg
         )
     }
@@ -311,14 +397,15 @@ private fun HeaderElement(
         text = annotated,
         style = style,
         color = MaterialTheme.colorScheme.onSurface,
+        inlineCodeBackground = codeBg,
         inlineContent = if (isStreaming) cursorInlineContent(primaryColor, cursorHeight = 16.dp, exitAlpha = exitAlpha) else emptyMap(),
         modifier = Modifier.padding(top = topPadding)
     )
 }
 
 /**
- * Text с кликабельными аннотациями URL. Не перехватывает обычные нажатия:
- * выделение текста и скролл работают как раньше, открывается только ссылка.
+ * Text с кликабельными аннотациями URL и скруглённой подложкой для инлайн-кода (`INLINE_CODE_TAG`).
+ * Не перехватывает обычные нажатия: выделение текста, копирование и скролл работают нативно.
  */
 @Composable
 private fun LinkAwareText(
@@ -326,33 +413,89 @@ private fun LinkAwareText(
     style: TextStyle,
     color: Color,
     modifier: Modifier = Modifier,
+    inlineCodeBackground: Color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
     inlineContent: Map<String, InlineTextContent> = emptyMap()
 ) {
     val context = LocalContext.current
     // Держим результат раскладки в обычном массиве, а не в state: запись
     // в state из onTextLayout запускала бы лишний цикл рекомпозиции.
     val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
+    val codeRanges = remember(text) {
+        text.getStringAnnotations(INLINE_CODE_TAG, 0, text.length)
+    }
     Text(
         text = text,
         style = style,
         color = color,
         inlineContent = inlineContent,
         onTextLayout = { layoutHolder[0] = it },
-        modifier = modifier.pointerInput(text) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                val release = waitForUpOrCancellation() ?: return@awaitEachGesture
-                val offset = layoutHolder[0]
-                    ?.getOffsetForPosition(release.position)
-                    ?: return@awaitEachGesture
-                val url = text.getStringAnnotations("URL", offset, offset)
-                    .firstOrNull()
-                    ?.item
-                    ?: return@awaitEachGesture
-                release.consume()
-                openLink(context, url)
+        modifier = modifier
+            .drawBehind {
+                if (codeRanges.isEmpty() || inlineCodeBackground.alpha <= 0f) return@drawBehind
+                val layout = layoutHolder[0] ?: return@drawBehind
+                if (layout.layoutInput.text.length != text.length) return@drawBehind
+
+                val padX = 2.5.dp.toPx()
+                val insetY = 1.dp.toPx()
+                val radiusPx = 5.dp.toPx()
+                val corner = CornerRadius(radiusPx, radiusPx)
+                val maxCharIdx = text.length - 1
+                if (maxCharIdx < 0) return@drawBehind
+
+                for (range in codeRanges) {
+                    val start = range.start.coerceIn(0, maxCharIdx)
+                    val endExclusive = range.end.coerceIn(start, text.length)
+                    if (endExclusive <= start) continue
+
+                    val firstLine = layout.getLineForOffset(start)
+                    val lastLine = layout.getLineForOffset((endExclusive - 1).coerceAtLeast(start))
+                    for (line in firstLine..lastLine) {
+                        val segStart = maxOf(start, layout.getLineStart(line))
+                        val lineVisibleEnd = layout.getLineEnd(line, visibleEnd = true)
+                        val segEnd = minOf(endExclusive, lineVisibleEnd)
+                        if (segEnd <= segStart) continue
+
+                        var minLeft = Float.POSITIVE_INFINITY
+                        var maxRight = Float.NEGATIVE_INFINITY
+                        for (charIdx in segStart until segEnd) {
+                            val box = layout.getBoundingBox(charIdx)
+                            if (box.right > box.left) {
+                                if (box.left < minLeft) minLeft = box.left
+                                if (box.right > maxRight) maxRight = box.right
+                            }
+                        }
+                        if (!minLeft.isFinite() || !maxRight.isFinite()) continue
+
+                        val top = layout.getLineTop(line) + insetY
+                        val bottom = layout.getLineBottom(line) - insetY
+                        val width = (maxRight - minLeft + padX * 2f).coerceAtLeast(0f)
+                        val height = (bottom - top).coerceAtLeast(0f)
+                        if (width > 0f && height > 0f) {
+                            drawRoundRect(
+                                color = inlineCodeBackground,
+                                topLeft = Offset((minLeft - padX).coerceAtLeast(0f), top),
+                                size = Size(width, height),
+                                cornerRadius = corner
+                            )
+                        }
+                    }
+                }
             }
-        }
+            .pointerInput(text) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    val release = waitForUpOrCancellation() ?: return@awaitEachGesture
+                    val offset = layoutHolder[0]
+                        ?.getOffsetForPosition(release.position)
+                        ?: return@awaitEachGesture
+                    val url = text.getStringAnnotations("URL", offset, offset)
+                        .firstOrNull()
+                        ?.item
+                        ?: return@awaitEachGesture
+                    release.consume()
+                    openLink(context, url)
+                }
+            }
     )
 }
 
@@ -365,6 +508,8 @@ private fun CodeBlockElement(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var copied by remember { mutableStateOf(false) }
+    var softWrap by remember { mutableStateOf(false) }
+    var expanded by remember(element.code) { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -373,6 +518,13 @@ private fun CodeBlockElement(
         }
     }
 
+    val isFileList = remember(element.code) { looksLikeFileList(element.code) }
+    val (collapsedPreview, hiddenLineCount) = remember(element.code) {
+        sliceCodeForCollapse(element.code)
+    }
+    val canCollapse = !isStreaming && !isFileList && hiddenLineCount > 0
+    val visibleCode = if (canCollapse && !expanded) collapsedPreview else element.code
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
@@ -380,6 +532,7 @@ private fun CodeBlockElement(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
+            .animateContentSize(animationSpec = MotionTokens.spatialFast())
     ) {
         Column {
             // Header bar
@@ -400,7 +553,7 @@ private fun CodeBlockElement(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = element.language.ifBlank { "код" }.lowercase(),
+                        text = element.language.ifBlank { tr("код", "code") }.lowercase(),
                         fontSize = TypeScale.caption,
                         fontFamily = RobotoMono,
                         fontWeight = FontWeight.SemiBold,
@@ -409,43 +562,70 @@ private fun CodeBlockElement(
                 }
 
                 Row(
-                    modifier = Modifier
-                        .clip(RunnerShapes.pill)
-                        .background(
-                            if (copied) StatusSuccess.copy(alpha = 0.15f)
-                            else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
-                        )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("Code", element.code))
-                            copied = true
-                            Toast.makeText(context, "Код скопирован", Toast.LENGTH_SHORT).show()
-                        }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = if (copied) RunnerIcons.Check else RunnerIcons.ContentCopy,
-                        contentDescription = null,
-                        tint = if (copied) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (copied) "Скопировано" else "Копировать",
-                        fontSize = TypeScale.caption,
-                        fontWeight = FontWeight.Medium,
-                        color = if (copied) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (!isFileList) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RunnerShapes.pill)
+                                .background(
+                                    if (softWrap) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+                                )
+                                .bounceClick(scaleDown = 0.94f) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    softWrap = !softWrap
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = tr("Перенос", "Wrap"),
+                                fontSize = TypeScale.caption,
+                                fontWeight = FontWeight.Medium,
+                                color = if (softWrap) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RunnerShapes.pill)
+                            .background(
+                                if (copied) StatusSuccess.copy(alpha = 0.15f)
+                                else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
+                            )
+                            .bounceClick(scaleDown = 0.94f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Code", element.code))
+                                copied = true
+                                Toast.makeText(context, tr("Код скопирован", "Code copied"), Toast.LENGTH_SHORT).show()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (copied) RunnerIcons.Check else RunnerIcons.ContentCopy,
+                            contentDescription = null,
+                            tint = if (copied) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (copied) tr("Скопировано", "Copied") else tr("Копировать", "Copy"),
+                            fontSize = TypeScale.caption,
+                            fontWeight = FontWeight.Medium,
+                            color = if (copied) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
             // Список файлов рендерим строками, а не блоком кода с горизонтальной
             // прокруткой: в прокрутке длинный путь обрезается по правому краю,
             // и в списке остаются одинаковые строки без имён файлов.
-            val isFileList = remember(element.code) { looksLikeFileList(element.code) }
-
             if (isFileList) {
                 Column(
                     modifier = Modifier
@@ -459,37 +639,74 @@ private fun CodeBlockElement(
                     }
                 }
             } else {
-                Box(
-                    modifier = Modifier
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val isDarkSurface = MaterialTheme.colorScheme.surfaceContainerHigh.luminance() < 0.5f
+                val codeAnnotated = remember(visibleCode, element.language, isDarkSurface, isStreaming) {
+                    val highlighted = highlightCodeSyntax(
+                        code = visibleCode,
+                        language = element.language,
+                        isDarkTheme = isDarkSurface
+                    )
+                    if (isStreaming) {
+                        buildAnnotatedString {
+                            append(highlighted)
+                            appendInlineContent(CURSOR_INLINE_ID, "▋")
+                        }
+                    } else {
+                        highlighted
+                    }
+                }
+                val codeContainerModifier = if (softWrap) {
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                } else {
+                    Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    val primaryColor = MaterialTheme.colorScheme.primary
-                    val isDarkSurface = MaterialTheme.colorScheme.surfaceContainerHigh.luminance() < 0.5f
-                    val codeAnnotated = remember(element.code, element.language, isDarkSurface, isStreaming) {
-                        val highlighted = highlightCodeSyntax(
-                            code = element.code,
-                            language = element.language,
-                            isDarkTheme = isDarkSurface
-                        )
-                        if (isStreaming) {
-                            buildAnnotatedString {
-                                append(highlighted)
-                                appendInlineContent(CURSOR_INLINE_ID, "▋")
-                            }
-                        } else {
-                            highlighted
-                        }
-                    }
+                }
+                Box(modifier = codeContainerModifier) {
                     Text(
                         text = codeAnnotated,
                         fontFamily = RobotoMono,
                         fontSize = TypeScale.label,
                         lineHeight = 18.sp,
+                        softWrap = softWrap,
                         color = MaterialTheme.colorScheme.onSurface,
                         inlineContent = if (isStreaming) cursorInlineContent(primaryColor, cursorWidth = 5.5.dp, cursorHeight = 13.dp, exitAlpha = exitAlpha) else emptyMap()
                     )
+                }
+
+                if (canCollapse) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                        thickness = 0.5.dp
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                expanded = !expanded
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (expanded) {
+                                tr("Свернуть", "Collapse")
+                            } else {
+                                tr(
+                                    "Показать ещё $hiddenLineCount строк",
+                                    if (hiddenLineCount == 1) "Show 1 more line" else "Show $hiddenLineCount more lines"
+                                )
+                            },
+                            fontSize = TypeScale.caption,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }
@@ -543,7 +760,7 @@ private fun MathBlockElement(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Формула",
+                        text = tr("Формула", "Formula"),
                         fontSize = TypeScale.caption,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
@@ -562,7 +779,7 @@ private fun MathBlockElement(
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("Formula", element.latex))
                             copied = true
-                            Toast.makeText(context, "Формула скопирована", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, tr("Формула скопирована", "Formula copied"), Toast.LENGTH_SHORT).show()
                         }
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -575,7 +792,7 @@ private fun MathBlockElement(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = if (copied) "Скопировано" else "Копировать",
+                        text = if (copied) tr("Скопировано", "Copied") else tr("Копировать", "Copy"),
                         fontSize = TypeScale.caption,
                         fontWeight = FontWeight.Medium,
                         color = if (copied) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
@@ -827,7 +1044,7 @@ private fun BulletElement(
                 if (checked) {
                     Icon(
                         imageVector = RunnerIcons.Check,
-                        contentDescription = "Выполнено",
+                        contentDescription = tr("Выполнено", "Completed"),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(11.dp)
                     )
@@ -923,101 +1140,107 @@ private fun BlockquoteElement(
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
     val codeFg = MaterialTheme.colorScheme.onSurface
-    val annotated = remember(element.text, primaryColor, secondaryColor, codeBg, codeFg, isStreaming) {
+    val callout = remember(element.text) { parseBlockquoteCallout(element.text) }
+    val renderText = callout?.body ?: element.text
+
+    val isEnglish = AppLocale.isEnglish
+    val annotated = remember(renderText, primaryColor, secondaryColor, codeFg, isStreaming, isEnglish) {
         renderInlineMarkdown(
-            element.text,
+            renderText,
             primaryColor = primaryColor,
             secondaryColor = secondaryColor,
             showCursor = isStreaming,
-            codeBackgroundColor = codeBg,
+            codeBackgroundColor = Color.Transparent,
             codeTextColor = codeFg
         )
     }
+
+    val accentColor = when (callout?.kind) {
+        CalloutKind.NOTE, CalloutKind.IMPORTANT -> primaryColor
+        CalloutKind.TIP -> StatusSuccess
+        CalloutKind.WARNING -> StatusWarning
+        CalloutKind.CAUTION -> MaterialTheme.colorScheme.error
+        null -> primaryColor.copy(alpha = 0.65f)
+    }
+    val containerBg = if (callout != null) {
+        accentColor.copy(alpha = 0.09f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.36f)
+    }
+    val calloutIcon = when (callout?.kind) {
+        CalloutKind.NOTE, CalloutKind.IMPORTANT -> RunnerIcons.Info
+        CalloutKind.TIP -> RunnerIcons.Lightbulb
+        CalloutKind.WARNING, CalloutKind.CAUTION -> RunnerIcons.Warning
+        null -> null
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
             .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.36f))
+            .background(containerBg)
     ) {
         Box(
             modifier = Modifier
                 .width(3.dp)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(2.dp))
-                .background(primaryColor.copy(alpha = 0.65f))
+                .background(accentColor)
         )
-        Box(
+        Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 12.dp, end = 10.dp, top = 7.dp, bottom = 7.dp)
+                .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            LinkAwareText(
-                text = annotated,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontStyle = FontStyle.Italic,
-                    lineHeight = 21.sp
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                inlineContent = if (isStreaming) cursorInlineContent(primaryColor, exitAlpha = exitAlpha) else emptyMap()
-            )
+            if (callout != null && calloutIcon != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = calloutIcon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = callout.kind.displayTitle,
+                        color = accentColor,
+                        fontSize = TypeScale.caption,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            if (renderText.isNotEmpty() || isStreaming) {
+                LinkAwareText(
+                    text = annotated,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontStyle = if (callout != null) FontStyle.Normal else FontStyle.Italic,
+                        lineHeight = 21.sp
+                    ),
+                    color = if (callout != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    inlineCodeBackground = codeBg,
+                    inlineContent = if (isStreaming) cursorInlineContent(primaryColor, exitAlpha = exitAlpha) else emptyMap()
+                )
+            }
         }
     }
 }
-
-private sealed interface InlineSegment {
-    data class Plain(val value: String) : InlineSegment
-    data class Code(val value: String) : InlineSegment
-}
-
-private val INLINE_CODE = Regex("`([^`]+)`")
-
-private fun splitInline(text: String): List<InlineSegment> {
-    val segments = mutableListOf<InlineSegment>()
-    var cursor = 0
-    INLINE_CODE.findAll(text).forEach { match ->
-        if (match.range.first > cursor) {
-            segments.add(InlineSegment.Plain(text.substring(cursor, match.range.first)))
-        }
-        segments.add(InlineSegment.Code(match.groupValues[1]))
-        cursor = match.range.last + 1
-    }
-    if (cursor < text.length) {
-        segments.add(InlineSegment.Plain(text.substring(cursor)))
-    }
-    return segments
-}
-
-private val PLAIN_MARKDOWN_OR_LINK = Regex(
-    """(\*\*|__|~~|\*[^*\s]|(?:^|[^A-Za-zА-Яа-яЁё0-9])_[^_\s]|!?\[[^\]]*\]\(|https?://|\\text\{|\$)""",
-    RegexOption.IGNORE_CASE
-)
 
 /**
- * Чипсы уместны только в коротких однострочных перечислениях вида
- * «`Download` `DCIM` `Pictures`». В обычном абзаце с переносами строк
- * либо если в текстовой части есть Markdown-разметка или ссылки,
- * разбивать поток на чипсы нельзя — там остаётся цельный [LinkAwareText].
+ * Раньше короткие строки с кодом резались на `FlowRow` с отдельными чипами, что рвало скобки
+ * и давало два разных стиля инлайн-кода в одном ответе. Теперь весь инлайн-код идёт единым
+ * потоком с аккуратной скруглённой подложкой в [LinkAwareText].
  */
-private fun shouldUseChips(text: String, segments: List<InlineSegment>): Boolean {
-    if (text.contains('\n') || text.contains("``")) return false
-    if (segments.none { it is InlineSegment.Code }) return false
-    if (segments.size > 9) return false
-    return segments.filterIsInstance<InlineSegment.Plain>()
-        .all { plain ->
-            val trimmed = plain.value.trim()
-            trimmed.length <= 28 && !PLAIN_MARKDOWN_OR_LINK.containsMatchIn(trimmed)
-        }
-}
-
-internal fun shouldUseInlineChips(text: String): Boolean = shouldUseChips(text, splitInline(text))
+internal fun shouldUseInlineChips(@Suppress("UNUSED_PARAMETER") text: String): Boolean = false
 
 /**
- * Текст с инлайн-кодом. Если код есть и строка короткая — код рендерится
- * скруглёнными чипсами, иначе всё идёт единым потоком с акцентной подсветкой.
+ * Единый потоковый рендер текста и инлайн-кода:
+ * базовая линия, скобки, перенос строк и выделение текста сохраняются идеально.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MarkdownText(
     text: String,
@@ -1031,76 +1254,25 @@ private fun MarkdownText(
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
     val codeFg = MaterialTheme.colorScheme.onSurface
-    val segments = remember(text) { splitInline(text) }
-
-    if (!shouldUseChips(text, segments)) {
-        val annotated = remember(text, primaryColor, secondaryColor, codeBg, codeFg, isStreaming) {
-            renderInlineMarkdown(
-                text = text,
-                primaryColor = primaryColor,
-                secondaryColor = secondaryColor,
-                showCursor = isStreaming,
-                codeBackgroundColor = codeBg,
-                codeTextColor = codeFg
-            )
-        }
-        LinkAwareText(
-            text = annotated,
-            style = style,
-            color = color,
-            inlineContent = if (isStreaming) cursorInlineContent(primaryColor, exitAlpha = exitAlpha) else emptyMap(),
-            modifier = modifier
-        )
-        return
-    }
-
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        segments.forEach { segment ->
-            when (segment) {
-                is InlineSegment.Plain -> {
-                    val chunk = segment.value.trim()
-                    if (chunk.isNotEmpty()) {
-                        Text(text = chunk, style = style, color = color)
-                    }
-                }
-
-                is InlineSegment.Code -> InlineChip(text = segment.value)
-            }
-        }
-        if (isStreaming) {
-            StreamingCursor(
-                color = primaryColor,
-                exitAlpha = exitAlpha,
-                modifier = Modifier.align(Alignment.CenterVertically)
-            )
-        }
-    }
-}
-
-/** Скруглённый чип для слова в бэктиках. */
-@Composable
-private fun InlineChip(text: String) {
-    val shape = RunnerShapes.tiny
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            // Нейтральная тональная подложка без лишней рамки: высокий контраст
-            // на любой палитре, включая тёплые темы.
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.82f))
-            .padding(horizontal = 8.dp, vertical = 3.dp)
-    ) {
-        Text(
+    val isEnglish = AppLocale.isEnglish
+    val annotated = remember(text, primaryColor, secondaryColor, codeFg, isStreaming, isEnglish) {
+        renderInlineMarkdown(
             text = text,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = TypeScale.label,
-            fontFamily = RobotoMono,
-            maxLines = 1
+            primaryColor = primaryColor,
+            secondaryColor = secondaryColor,
+            showCursor = isStreaming,
+            codeBackgroundColor = Color.Transparent,
+            codeTextColor = codeFg
         )
     }
+    LinkAwareText(
+        text = annotated,
+        style = style,
+        color = color,
+        inlineCodeBackground = codeBg,
+        inlineContent = if (isStreaming) cursorInlineContent(primaryColor, exitAlpha = exitAlpha) else emptyMap(),
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -1184,7 +1356,7 @@ private fun LinkCardElement(element: MarkdownElement.LinkCard) {
             Spacer(modifier = Modifier.width(8.dp))
             Icon(
                 imageVector = RunnerIcons.OpenInNew,
-                contentDescription = "Открыть в браузере",
+                contentDescription = tr("Открыть в браузере", "Open in browser"),
                 tint = primary.copy(alpha = 0.75f),
                 modifier = Modifier.size(16.dp)
             )
@@ -1200,7 +1372,7 @@ private fun openLink(context: Context, url: String) {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     } catch (_: Exception) {
-        Toast.makeText(context, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, tr("Не удалось открыть ссылку", "Couldn't open link"), Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -1305,7 +1477,7 @@ private fun TableElement(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "Таблица",
+                        text = tr("Таблица", "Table"),
                         fontSize = TypeScale.caption,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
@@ -1332,10 +1504,52 @@ private fun TableElement(
                             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                         ) {
                             Text(
-                                text = "Сброс",
+                                text = tr("Сброс", "Reset"),
                                 fontSize = TypeScale.caption,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    var copiedKind by remember { mutableStateOf<String?>(null) }
+                    LaunchedEffect(copiedKind) {
+                        if (copiedKind != null) {
+                            kotlinx.coroutines.delay(1800)
+                            copiedKind = null
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val plain = exportTableToPlainText(element.headers, sortedRows)
+                            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            manager.setPrimaryClip(ClipData.newPlainText(tr("Таблица", "Table"), plain))
+                            copiedKind = "text"
+                            Toast.makeText(context, tr("Таблица скопирована", "Table copied"), Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RunnerShapes.small,
+                        color = if (copiedKind == "text") StatusSuccess.copy(alpha = 0.15f)
+                        else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (copiedKind == "text") RunnerIcons.Check else RunnerIcons.ContentCopy,
+                                contentDescription = tr("Скопировать таблицу", "Copy table"),
+                                tint = if (copiedKind == "text") StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (copiedKind == "text") tr("Готово", "Copied") else tr("Копировать", "Copy"),
+                                fontSize = TypeScale.caption,
+                                fontWeight = FontWeight.Medium,
+                                color = if (copiedKind == "text") StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -1345,11 +1559,13 @@ private fun TableElement(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val csv = exportTableToCsv(element.headers, sortedRows)
                             val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            manager.setPrimaryClip(ClipData.newPlainText("Таблица CSV", csv))
-                            Toast.makeText(context, "Таблица скопирована как CSV", Toast.LENGTH_SHORT).show()
+                            manager.setPrimaryClip(ClipData.newPlainText(tr("Таблица CSV", "CSV table"), csv))
+                            copiedKind = "csv"
+                            Toast.makeText(context, tr("Таблица скопирована как CSV", "Table copied as CSV"), Toast.LENGTH_SHORT).show()
                         },
                         shape = RunnerShapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+                        color = if (copiedKind == "csv") StatusSuccess.copy(alpha = 0.15f)
+                        else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                     ) {
                         Row(
@@ -1358,16 +1574,16 @@ private fun TableElement(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.5.dp)
                         ) {
                             Icon(
-                                imageVector = RunnerIcons.ContentCopy,
-                                contentDescription = "Скопировать как CSV",
-                                tint = primaryColor,
+                                imageVector = if (copiedKind == "csv") RunnerIcons.Check else RunnerIcons.ContentCopy,
+                                contentDescription = tr("Скопировать как CSV", "Copy as CSV"),
+                                tint = if (copiedKind == "csv") StatusSuccess else primaryColor,
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
                                 text = "CSV",
                                 fontSize = TypeScale.caption,
                                 fontWeight = FontWeight.SemiBold,
-                                color = primaryColor
+                                color = if (copiedKind == "csv") StatusSuccess else primaryColor
                             )
                         }
                     }
@@ -1446,12 +1662,13 @@ private fun TableElement(
                                 ) {
                                     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
                                     val codeFg = MaterialTheme.colorScheme.onSurface
-                                    val headerAnnotated = remember(header, primaryColor, secondaryColor, codeBg, codeFg) {
+                                    val isEnglish = AppLocale.isEnglish
+                                    val headerAnnotated = remember(header, primaryColor, secondaryColor, codeFg, isEnglish) {
                                         renderInlineMarkdown(
                                             text = header,
                                             primaryColor = primaryColor,
                                             secondaryColor = secondaryColor,
-                                            codeBackgroundColor = codeBg,
+                                            codeBackgroundColor = Color.Transparent,
                                             codeTextColor = codeFg
                                         )
                                     }
@@ -1459,16 +1676,19 @@ private fun TableElement(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Text(
+                                        LinkAwareText(
                                             text = headerAnnotated,
-                                            fontSize = TypeScale.label,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (isSorted) primaryColor else MaterialTheme.colorScheme.onSurface
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontSize = TypeScale.label,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = if (isSorted) primaryColor else MaterialTheme.colorScheme.onSurface,
+                                            inlineCodeBackground = codeBg
                                         )
                                         if (isSorted) {
                                             Icon(
                                                 imageVector = if (sortAscending) RunnerIcons.ArrowUpward else RunnerIcons.ArrowDownward,
-                                                contentDescription = if (sortAscending) "По возрастанию" else "По убыванию",
+                                                contentDescription = if (sortAscending) tr("По возрастанию", "Ascending") else tr("По убыванию", "Descending"),
                                                 tint = primaryColor,
                                                 modifier = Modifier.size(12.dp)
                                             )
@@ -1514,13 +1734,14 @@ private fun TableElement(
 
                                     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
                                     val codeFg = MaterialTheme.colorScheme.onSurface
-                                    val annotated = remember(cellText, primaryColor, secondaryColor, codeBg, codeFg, showStreamingCursor) {
+                                    val isEnglish = AppLocale.isEnglish
+                                    val annotated = remember(cellText, primaryColor, secondaryColor, codeFg, showStreamingCursor, isEnglish) {
                                         renderInlineMarkdown(
                                             text = cellText,
                                             primaryColor = primaryColor,
                                             secondaryColor = secondaryColor,
                                             showCursor = showStreamingCursor,
-                                            codeBackgroundColor = codeBg,
+                                            codeBackgroundColor = Color.Transparent,
                                             codeTextColor = codeFg
                                         )
                                     }
@@ -1542,6 +1763,7 @@ private fun TableElement(
                                                 lineHeight = 17.sp
                                             ),
                                             color = MaterialTheme.colorScheme.onSurface,
+                                            inlineCodeBackground = codeBg,
                                             inlineContent = if (showStreamingCursor) {
                                                 cursorInlineContent(primaryColor, cursorHeight = 14.dp, exitAlpha = exitAlpha)
                                             } else {
@@ -1576,6 +1798,9 @@ private fun TableElement(
 }
 
 private fun formatTableRowCount(count: Int): String {
+    if (AppLocale.isEnglish) {
+        return if (count == 1) "row" else "rows"
+    }
     val mod10 = count % 10
     val mod100 = count % 100
     return when {
@@ -1602,7 +1827,7 @@ private val THOUSANDS_COMMA_NUMBER = Regex("""^[+-]?\d{1,3}(,\d{3})+$""")
 internal fun parseCellSortKey(raw: String): Pair<Double?, String> {
     val stripped = raw.replace(Regex("""[*_`$]"""), "").trim()
     val sizeMatch = Regex(
-        """^([+-]?\d+(?:[.,]\d+)?)\s*(B|KB|MB|GB|TB|КБ|МБ|ГБ|ТБ|байт)$""",
+        """^([+-]?\d+(?:[.,]\d+)?)\s*(B|KB|MB|GB|TB|КБ|МБ|ГБ|ТБ|байт|bytes?)$""",
         RegexOption.IGNORE_CASE
     ).find(stripped)
     if (sizeMatch != null) {
@@ -2173,7 +2398,7 @@ internal class StreamingMarkdownCache {
                 }
 
                 mathDelimiter != null -> {
-                    if (trimmed.contains(mathDelimiter!!)) mathDelimiter = null
+                    if (trimmed.contains(mathDelimiter)) mathDelimiter = null
                 }
 
                 else -> {
@@ -2435,6 +2660,25 @@ private fun findClosingDelimiter(
     return -1
 }
 
+/**
+ * Распознаёт тег `<br>`, `<br/>`, `<br />` (без учёта регистра) начиная с [startIdx].
+ * Возвращает индекс символа сразу после `>`, либо `-1` если это не `<br>`.
+ */
+private fun matchHtmlBrTag(text: String, startIdx: Int): Int {
+    val len = text.length
+    if (startIdx + 3 >= len || text[startIdx] != '<') return -1
+    val c1 = text[startIdx + 1]
+    val c2 = text[startIdx + 2]
+    if ((c1 != 'b' && c1 != 'B') || (c2 != 'r' && c2 != 'R')) return -1
+    var pos = startIdx + 3
+    while (pos < len && text[pos] == ' ') pos++
+    if (pos < len && text[pos] == '/') {
+        pos++
+        while (pos < len && text[pos] == ' ') pos++
+    }
+    return if (pos < len && text[pos] == '>') pos + 1 else -1
+}
+
 private fun AnnotatedString.Builder.appendInlineMarkdown(
     text: String,
     primaryColor: Color,
@@ -2457,7 +2701,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         }
 
         // 2. Инлайн-код (`code`, ``foo `bar` ``) — без искусственных пробелов по краям,
-        //    чтобы не рвать пунктуацию и не портить копирование.
+        //    с фиксированным весом/наклоном и аннотацией INLINE_CODE_TAG для скруглённой подложки.
         if (ch == '`') {
             var ticks = 0
             while (i + ticks < len && text[i + ticks] == '`') ticks++
@@ -2467,16 +2711,22 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 if (code.length >= 2 && code.startsWith(' ') && code.endsWith(' ') && code.any { it != ' ' }) {
                     code = code.substring(1, code.length - 1)
                 }
+                val codeStart = length
                 pushStyle(
                     SpanStyle(
                         fontFamily = RobotoMono,
-                        background = codeBackgroundColor,
+                        background = if (codeBackgroundColor == Color.Transparent) Color.Unspecified else codeBackgroundColor,
                         color = codeTextColor,
-                        fontSize = TypeScale.label
+                        fontSize = TypeScale.label,
+                        fontWeight = FontWeight.Normal,
+                        fontStyle = FontStyle.Normal
                     )
                 )
                 append(code)
                 pop()
+                if (length > codeStart) {
+                    addStringAnnotation(INLINE_CODE_TAG, "1", codeStart, length)
+                }
                 i = closeIdx + ticks
                 continue
             }
@@ -2485,11 +2735,23 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             continue
         }
 
+        // 2b. HTML-перенос строки (<br>, <br/>, <br />), часто встречающийся в таблицах и списках LLM.
+        if (ch == '<' && i + 3 < len) {
+            val brEnd = matchHtmlBrTag(text, i)
+            if (brEnd > i) {
+                append('\n')
+                i = brEnd
+                // Пропускаем одиночный пробел сразу после <br>, чтобы новая строка начиналась ровно.
+                if (i < len && text[i] == ' ') i++
+                continue
+            }
+        }
+
         // 3. Встроенное изображение ![alt](url): без висящего «!» и без лишних сетевых загрузок.
         if (ch == '!' && i + 1 < len && text[i + 1] == '[') {
             val parsed = parseBracketLink(text, i + 1)
             if (parsed != null) {
-                val label = parsed.label.trim().ifBlank { linkHost(parsed.url).ifBlank { "Изображение" } }
+                val label = parsed.label.trim().ifBlank { linkHost(parsed.url).ifBlank { tr("Изображение", "Image") } }
                 if (isWebUrl(parsed.url)) {
                     val start = length
                     pushStyle(

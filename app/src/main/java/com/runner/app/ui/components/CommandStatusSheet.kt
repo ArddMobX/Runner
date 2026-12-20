@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runner.app.ui.commands.CommandStatusInfo
 import com.runner.app.ui.commands.formatCommandCount
+import com.runner.app.util.AppLocale
+import com.runner.app.util.tr
 
 /**
  * Снимок /status: чат, провайдер, модель, режимы, контекст и инструменты.
@@ -67,14 +69,17 @@ fun CommandStatusSheet(
                 .padding(horizontal = 16.dp)
         ) {
             Text(
-                text = "Статус",
+                text = tr("Статус", "Status"),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = TypeScale.title,
                 fontWeight = FontWeight.Medium
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Снимок текущего чата. В контекст модели не уходит.",
+                text = tr(
+                    "Снимок текущего чата. В контекст модели не уходит.",
+                    "Snapshot of the current chat. Not sent to the model."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption
             )
@@ -86,37 +91,44 @@ fun CommandStatusSheet(
                     .heightIn(max = 520.dp),
                 contentPadding = PaddingValues(bottom = 20.dp)
             ) {
-                item { StatusSection("Сессия") }
-                item { StatusRow("Чат", info.sessionTitle) }
-                item { StatusRow("Провайдер", info.providerName) }
-                item { StatusRow("Модель", info.modelName, mono = true) }
+                item { StatusSection(tr("Сессия", "Session")) }
+                item { StatusRow(tr("Чат", "Chat"), info.sessionTitle) }
+                item { StatusRow(tr("Провайдер", "Provider"), info.providerName) }
+                item { StatusRow(tr("Модель", "Model"), info.modelName, mono = true) }
 
-                item { StatusSection("Режим") }
-                item { StatusRow("Сейчас", info.modes) }
-                item { StatusRow("Папка", info.workingDir, mono = true) }
+                item { StatusSection(tr("Режим", "Mode")) }
+                item { StatusRow(tr("Сейчас", "Active"), info.modes) }
+                item { StatusRow(tr("Папка", "Folder"), info.workingDir, mono = true) }
 
-                item { StatusSection("Контекст") }
+                item { StatusSection(tr("Контекст", "Context")) }
                 item {
+                    val usedFormatted = formatCommandCount(info.contextChars)
+                    val budgetFormatted = formatCommandCount(info.contextBudgetChars)
                     StatusRow(
-                        "Занято",
-                        "${formatCommandCount(info.contextChars)} / " +
-                                "${formatCommandCount(info.contextBudgetChars)} символов"
+                        tr("Занято", "Used"),
+                        tr(
+                            "$usedFormatted / $budgetFormatted символов",
+                            "$usedFormatted / $budgetFormatted chars"
+                        )
                     )
                 }
                 item {
                     StatusRow(
-                        "Инструменты",
+                        tr("Инструменты", "Tools"),
                         if (info.activeTools == info.totalTools) {
-                            "${info.totalTools} доступны"
+                            tr("${info.totalTools} доступны", "${info.totalTools} available")
                         } else {
-                            "${info.activeTools} активны из ${info.totalTools}"
+                            tr(
+                                "${info.activeTools} активны из ${info.totalTools}",
+                                "${info.activeTools} of ${info.totalTools} active"
+                            )
                         }
                     )
                 }
                 val tokens = buildTokenLine(info.promptTokens, info.completionTokens)
                 if (tokens != null) {
-                    item { StatusSection("Последний ход") }
-                    item { StatusRow("Токены", tokens) }
+                    item { StatusSection(tr("Последний ход", "Last turn")) }
+                    item { StatusRow(tr("Токены", "Tokens"), tokens) }
                 }
             }
         }
@@ -125,8 +137,14 @@ fun CommandStatusSheet(
 
 private fun buildTokenLine(prompt: Int?, completion: Int?): String? {
     val parts = buildList {
-        prompt?.takeIf { it > 0 }?.let { add("${formatCommandCount(it)} вход") }
-        completion?.takeIf { it > 0 }?.let { add("${formatCommandCount(it)} выход") }
+        prompt?.takeIf { it > 0 }?.let {
+            val formatted = formatCommandCount(it)
+            add(tr("$formatted вход", "$formatted in"))
+        }
+        completion?.takeIf { it > 0 }?.let {
+            val formatted = formatCommandCount(it)
+            add(tr("$formatted выход", "$formatted out"))
+        }
     }
     return if (parts.isEmpty()) null else parts.joinToString(" / ")
 }
@@ -134,7 +152,7 @@ private fun buildTokenLine(prompt: Int?, completion: Int?): String? {
 @Composable
 private fun StatusSection(title: String) {
     Text(
-        text = title.uppercase(),
+        text = title.uppercase(AppLocale.activeLocale()),
         color = MaterialTheme.colorScheme.outline,
         fontSize = TypeScale.micro,
         fontWeight = FontWeight.SemiBold,

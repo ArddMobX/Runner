@@ -7,6 +7,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.runner.app.ui.OverlayActivity
+import com.runner.app.util.tr
 
 /**
  * Плитка быстрых настроек Android (Quick Settings Tile).
@@ -18,9 +19,9 @@ class RunnerTileService : TileService() {
         super.onStartListening()
         qsTile?.apply {
             state = Tile.STATE_ACTIVE
-            label = "Спросить Runner"
+            label = tr("Спросить Runner", "Ask Runner")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                subtitle = "Ассистент"
+                subtitle = tr("Ассистент", "Assistant")
             }
             updateTile()
         }

@@ -79,6 +79,7 @@ import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.ui.theme.TypeScale
 import com.runner.app.ui.components.RunnerIcons
+import com.runner.app.util.tr
 
 const val ALL_PROVIDERS_ID = "__ALL__"
 const val FAVORITES_PROVIDER_ID = "__FAVORITES__"
@@ -217,7 +218,7 @@ fun ModelPickerSheet(
                     modifier = Modifier.weight(1f)
                 ) { isManual ->
                     Text(
-                        text = if (isManual) "Свой ID модели" else "Модель",
+                        text = if (isManual) tr("Свой ID модели", "Custom model ID") else tr("Модель", "Model"),
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = TypeScale.title,
                         fontWeight = FontWeight.Medium
@@ -225,7 +226,7 @@ fun ModelPickerSheet(
                 }
                 if (manualMode) {
                     TextButton(onClick = { manualMode = false }) {
-                        Text("К списку", color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
+                        Text(tr("К списку", "Back to list"), color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
                     }
                 } else if (isAllSelected || currentProvider != null) {
                     IconButton(
@@ -253,7 +254,7 @@ fun ModelPickerSheet(
                             } else {
                                 Icon(
                                     imageVector = RunnerIcons.Refresh,
-                                    contentDescription = "Обновить список",
+                                    contentDescription = tr("Обновить список", "Refresh list"),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -334,7 +335,7 @@ fun ModelPickerSheet(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (favoriteCount > 0) "Избранное ($favoriteCount)" else "Избранное",
+                            text = if (favoriteCount > 0) tr("Избранное ($favoriteCount)", "Favorites ($favoriteCount)") else tr("Избранное", "Favorites"),
                             color = if (favoritesSelected) Color(0xFFFFB800) else MaterialTheme.colorScheme.onSurface,
                             fontSize = TypeScale.caption,
                             fontWeight = if (favoritesSelected) FontWeight.SemiBold else FontWeight.Medium
@@ -379,7 +380,7 @@ fun ModelPickerSheet(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Все",
+                            text = tr("Все", "All"),
                             color = allContentColor,
                             fontSize = TypeScale.caption,
                             fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium
@@ -468,7 +469,7 @@ fun ModelPickerSheet(
                     ),
                 placeholder = {
                     Text(
-                        text = if (isAllSelected) "Поиск по всем моделям и провайдерам" else "Поиск модели",
+                        text = if (isAllSelected) tr("Поиск по всем моделям и провайдерам", "Search all models and providers") else tr("Поиск модели", "Search models"),
                         color = MaterialTheme.colorScheme.outline,
                         fontSize = TypeScale.label
                     )
@@ -504,7 +505,7 @@ fun ModelPickerSheet(
                     modifier = Modifier.size(15.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
-                Text(text = "Ввести ID вручную", color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
+                Text(text = tr("Ввести ID вручную", "Enter ID manually"), color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
             }
 
             if (onSelectReasoningEffort != null && activeEffort.isSupported) {
@@ -518,14 +519,17 @@ fun ModelPickerSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), thickness = 0.5.dp)
 
             when {
-                providers.isEmpty() -> SheetMessage("Нет ни одного провайдера")
+                providers.isEmpty() -> SheetMessage(tr("Нет ни одного провайдера", "No providers configured"))
 
                 isFavoritesSelected && displayModels.isEmpty() -> SheetMessage(
-                    if (query.isBlank()) "В избранном пока нет моделей.\nНажмите на звёздочку ★ рядом с любой моделью, чтобы добавить её сюда."
-                    else "Ничего не найдено в избранном"
+                    if (query.isBlank()) tr(
+                        "В избранном пока нет моделей.\nНажмите на звёздочку ★ рядом с любой моделью, чтобы добавить её сюда.",
+                        "No favorite models yet.\nTap the ★ star next to any model to pin it here."
+                    )
+                    else tr("Ничего не найдено в избранном", "No matching favorites")
                 )
 
-                !isAllSelected && !isFavoritesSelected && currentProvider == null -> SheetMessage("Провайдер не найден")
+                !isAllSelected && !isFavoritesSelected && currentProvider == null -> SheetMessage(tr("Провайдер не найден", "Provider not found"))
 
                 !isAllSelected && !isFavoritesSelected && currentProvider?.apiKey?.isBlank() == true -> Column(
                     modifier = Modifier
@@ -533,18 +537,21 @@ fun ModelPickerSheet(
                         .padding(20.dp)
                 ) {
                     Text(
-                        text = "У провайдера ${currentProvider.name} не задан ключ, список моделей недоступен.",
+                        text = tr(
+                            "У провайдера ${currentProvider.name} не задан ключ, список моделей недоступен.",
+                            "No API key set for ${currentProvider.name}; model list is unavailable."
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.label
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     TextButton(onClick = onOpenProviderSettings) {
-                        Text("Открыть провайдеры", color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
+                        Text(tr("Открыть провайдеры", "Open providers"), color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.label)
                     }
                 }
 
                 displayModels.isEmpty() -> SheetMessage(
-                    if (query.isBlank()) "Список пуст. Нажмите кнопку обновления сверху." else "Ничего не найдено"
+                    if (query.isBlank()) tr("Список пуст. Нажмите кнопку обновления сверху.", "List is empty. Tap refresh above.") else tr("Ничего не найдено", "Nothing found")
                 )
 
                 else -> LazyColumn(modifier = Modifier.fillMaxWidth()) {
@@ -567,7 +574,7 @@ fun ModelPickerSheet(
                             onToggleFavorite = { onToggleFavorite(item.providerId, item.model.id) },
                             onCopy = {
                                 copyToClipboard(context, item.model.id)
-                                Toast.makeText(context, "ID скопирован в буфер", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, tr("ID скопирован в буфер", "Model ID copied"), Toast.LENGTH_SHORT).show()
                             }
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), thickness = 0.5.dp)
@@ -729,7 +736,7 @@ private fun ModelRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = RunnerIcons.Check,
-                    contentDescription = "Выбрана",
+                    contentDescription = tr("Выбрана", "Selected"),
                     tint = StatusSuccess,
                     modifier = Modifier.size(16.dp)
                 )
@@ -748,7 +755,7 @@ private fun ModelRow(
             ) { fav ->
                 Icon(
                     imageVector = if (fav) RunnerIcons.StarFilled else RunnerIcons.Star,
-                    contentDescription = if (fav) "Удалить из избранного" else "В избранное",
+                    contentDescription = if (fav) tr("Удалить из избранного", "Remove from favorites") else tr("В избранное", "Add to favorites"),
                     tint = if (fav) Color(0xFFFFB800) else MaterialTheme.colorScheme.outline,
                     modifier = Modifier.size(17.dp)
                 )
@@ -761,7 +768,7 @@ private fun ModelRow(
         ) {
             Icon(
                 imageVector = RunnerIcons.ContentCopy,
-                contentDescription = "Скопировать ID",
+                contentDescription = tr("Скопировать ID", "Copy ID"),
                 tint = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.size(15.dp)
             )
@@ -778,7 +785,10 @@ private fun ManualIdEntry(
 ) {
     Column(modifier = Modifier.padding(horizontal = 20.dp)) {
         Text(
-            text = "Провайдер должен поддерживать tool calling, иначе агент не сможет вызывать инструменты.",
+            text = tr(
+                "Провайдер должен поддерживать tool calling, иначе агент не сможет вызывать инструменты.",
+                "The model must support tool calling, otherwise the agent won't be able to run tools."
+            ),
             color = MaterialTheme.colorScheme.outline,
             fontSize = TypeScale.caption,
             lineHeight = 16.sp
@@ -815,7 +825,7 @@ private fun ManualIdEntry(
                 disabledContentColor = MaterialTheme.colorScheme.outline
             )
         ) {
-            Text("Использовать этот ID", fontSize = TypeScale.label, fontWeight = FontWeight.Medium)
+            Text(tr("Использовать этот ID", "Use this ID"), fontSize = TypeScale.label, fontWeight = FontWeight.Medium)
         }
         Spacer(modifier = Modifier.height(20.dp))
     }

@@ -26,8 +26,11 @@ object TaskNotificationManager {
 
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val name = "Уведомления о задачах"
-            val descriptionText = "Уведомления о завершении работы агента и запросах подтверждения"
+            val name = tr("Уведомления о задачах", "Task notifications")
+            val descriptionText = tr(
+                "Уведомления о завершении работы агента и запросах подтверждения",
+                "Alerts for completed tasks and approval requests"
+            )
             val importance = NotificationManager.IMPORTANCE_HIGH
             val channel = NotificationChannel(CHANNEL_ID, name, importance).apply {
                 description = descriptionText
@@ -81,18 +84,18 @@ object TaskNotificationManager {
         val safeSessionTitle = sessionTitle?.let { SecretRedactor.redact(it) }
         val safePreview = previewText?.let { SecretRedactor.redact(it) }
         val title = if (privateMode) {
-            "Задача выполнена"
+            tr("Задача выполнена", "Task completed")
         } else if (!safeSessionTitle.isNullOrBlank()) {
-            "Задача выполнена: $safeSessionTitle"
+            tr("Задача выполнена: $safeSessionTitle", "Task completed: $safeSessionTitle")
         } else {
-            "Задача выполнена"
+            tr("Задача выполнена", "Task completed")
         }
         val body = if (privateMode) {
-            "Откройте Runner, чтобы посмотреть результат."
+            tr("Откройте Runner, чтобы посмотреть результат.", "Open Runner to view the result.")
         } else if (!safePreview.isNullOrBlank()) {
             safePreview.take(150)
         } else {
-            "Откройте Runner, чтобы посмотреть результат."
+            tr("Откройте Runner, чтобы посмотреть результат.", "Open Runner to view the result.")
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -144,23 +147,26 @@ object TaskNotificationManager {
         val safeSessionTitle = sessionTitle?.let { SecretRedactor.redact(it) }
         val safeError = errorText?.let { SecretRedactor.redact(it) }
         val title = if (privateMode) {
-            "Задача завершилась с ошибкой"
+            tr("Задача завершилась с ошибкой", "Task failed")
         } else if (!safeSessionTitle.isNullOrBlank()) {
-            "Ошибка: $safeSessionTitle"
+            tr("Ошибка: $safeSessionTitle", "Failed: $safeSessionTitle")
         } else {
-            "Задача завершилась с ошибкой"
+            tr("Задача завершилась с ошибкой", "Task failed")
         }
         val details = if (privateMode) {
-            "Откройте Runner и посмотрите историю."
+            tr("Откройте Runner и посмотрите историю.", "Open Runner to inspect the history.")
         } else {
             safeError?.take(300)?.takeIf { it.isNotBlank() }
-                ?: "Агент не смог завершить задачу. Откройте Runner и посмотрите историю."
+                ?: tr(
+                    "Агент не смог завершить задачу. Откройте Runner и посмотрите историю.",
+                    "The agent couldn't finish the task. Open Runner to inspect the history."
+                )
         }
         val body = if (privateMode) {
-            "Откройте Runner и посмотрите историю."
+            tr("Откройте Runner и посмотрите историю.", "Open Runner to inspect the history.")
         } else {
             safeError?.take(150)?.takeIf { it.isNotBlank() }
-                ?: "Агент не смог завершить задачу."
+                ?: tr("Агент не смог завершить задачу.", "The agent couldn't finish the task.")
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -202,12 +208,12 @@ object TaskNotificationManager {
         val safeActionTitle = SecretRedactor.redact(actionTitle)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_qs_runner)
-            .setContentTitle("Требуется подтверждение")
+            .setContentTitle(tr("Требуется подтверждение", "Confirmation required"))
             .setContentText(
                 if (privateMode) {
-                    "Агент ждёт подтверждения операции"
+                    tr("Агент ждёт подтверждения операции", "Agent is waiting for approval")
                 } else {
-                    safeActionTitle.ifBlank { "Агент ждёт подтверждения операции" }
+                    safeActionTitle.ifBlank { tr("Агент ждёт подтверждения операции", "Agent is waiting for approval") }
                 }
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)

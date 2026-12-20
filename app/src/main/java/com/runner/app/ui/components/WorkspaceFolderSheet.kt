@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runner.app.util.StoragePathUtils
+import com.runner.app.util.tr
 import java.io.File
 import com.runner.app.ui.components.RunnerIcons
 
@@ -70,7 +71,11 @@ fun WorkspaceFolderBar(
 ) {
     val haptic = LocalHapticFeedback.current
     val hasFolder = workingDir.isNotBlank()
-    val folderName = StoragePathUtils.getFolderDisplayName(workingDir)
+    val folderName = if (hasFolder) {
+        StoragePathUtils.getFolderDisplayName(workingDir)
+    } else {
+        tr("Вся память", "All storage")
+    }
 
     Row(
         modifier = modifier
@@ -103,7 +108,7 @@ fun WorkspaceFolderBar(
             ) {
                 Icon(
                     imageVector = if (hasFolder) RunnerIcons.Folder else RunnerIcons.FolderOpen,
-                    contentDescription = "Рабочая папка",
+                    contentDescription = tr("Рабочая папка", "Working folder"),
                     tint = if (hasFolder) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                     modifier = Modifier.size(14.dp)
                 )
@@ -119,7 +124,7 @@ fun WorkspaceFolderBar(
 
                 if (hasFolder && autoApprove) {
                     Text(
-                        text = "· Без подтверждений",
+                        text = tr("· Без подтверждений", "· Auto-approve"),
                         color = MaterialTheme.colorScheme.primary,
                         fontSize = TypeScale.caption,
                         fontWeight = FontWeight.Medium
@@ -165,7 +170,10 @@ fun WorkspaceFolderSheet(
             } else {
                 Toast.makeText(
                     context,
-                    "Не удалось определить путь к папке. Выберите папку в основной памяти или введите путь вручную.",
+                    tr(
+                        "Не удалось определить путь к папке. Выберите папку в основной памяти или введите путь вручную.",
+                        "Couldn't resolve folder path. Pick a folder in internal storage or enter the path manually."
+                    ),
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -207,7 +215,7 @@ fun WorkspaceFolderSheet(
                     modifier = Modifier.size(22.dp)
                 )
                 Text(
-                    text = "Рабочая папка проекта",
+                    text = tr("Рабочая папка проекта", "Working folder"),
                     fontSize = TypeScale.headline,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -216,7 +224,10 @@ fun WorkspaceFolderSheet(
 
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Агент считает эту папку рабочей. Относительные пути и файловые команды будут привязаны к ней.",
+                text = tr(
+                    "Агент считает эту папку рабочей. Относительные пути и файловые команды будут привязаны к ней.",
+                    "The agent treats this folder as its workspace. Relative paths and file commands will run here."
+                ),
                 fontSize = TypeScale.label,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 18.sp
@@ -263,7 +274,11 @@ fun WorkspaceFolderSheet(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = StoragePathUtils.getFolderDisplayName(workingDir),
+                            text = if (hasFolder) {
+                                StoragePathUtils.getFolderDisplayName(workingDir)
+                            } else {
+                                tr("Вся память", "All storage")
+                            },
                             fontSize = TypeScale.bodyLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -272,7 +287,7 @@ fun WorkspaceFolderSheet(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = if (hasFolder) workingDir else "Вся память (/storage/emulated/0)",
+                            text = if (hasFolder) workingDir else tr("Вся память (/storage/emulated/0)", "All storage (/storage/emulated/0)"),
                             fontSize = TypeScale.caption,
                             fontFamily = FontFamily.Monospace,
                             color = if (hasFolder) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -291,7 +306,7 @@ fun WorkspaceFolderSheet(
                         ) {
                             Icon(
                                 imageVector = RunnerIcons.Close,
-                                contentDescription = "Сбросить папку",
+                                contentDescription = tr("Сбросить папку", "Reset folder"),
                                 tint = MaterialTheme.colorScheme.outline,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -324,7 +339,7 @@ fun WorkspaceFolderSheet(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Выбрать папку",
+                        text = tr("Выбрать папку", "Choose folder"),
                         fontSize = TypeScale.label,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -347,7 +362,7 @@ fun WorkspaceFolderSheet(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Ввести путь",
+                        text = tr("Ввести путь", "Enter path"),
                         fontSize = TypeScale.label,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -371,14 +386,17 @@ fun WorkspaceFolderSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(
-                            text = "Без подтверждений в папке",
+                            text = tr("Без подтверждений в папке", "Auto-approve in this folder"),
                             fontSize = TypeScale.body,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = "Не спрашивать подтверждения на файловые операции внутри этой папки. Агент сможет сам создавать и менять проект. Shell-команды и пути за пределами папки всё равно требуют подтверждения.",
+                            text = tr(
+                                "Не спрашивать подтверждения на файловые операции внутри этой папки. Агент сможет сам создавать и менять проект. Shell-команды и пути за пределами папки всё равно требуют подтверждения.",
+                                "Skip confirmation prompts for file actions inside this folder so the agent can create and edit files freely. Shell commands and paths outside this folder still require confirmation."
+                            ),
                             fontSize = TypeScale.caption,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             lineHeight = 16.sp
@@ -407,11 +425,14 @@ fun WorkspaceFolderSheet(
         var inputPath by remember(workingDir) { mutableStateOf(workingDir) }
         AlertDialog(
             onDismissRequest = { showManualPathDialog = false },
-            title = { Text("Ввести путь к папке") },
+            title = { Text(tr("Ввести путь к папке", "Enter folder path")) },
             text = {
                 Column {
                     Text(
-                        text = "Укажите абсолютный путь на устройстве, например:\n/storage/emulated/0/Download/MyProject",
+                        text = tr(
+                            "Укажите абсолютный путь на устройстве, например:\n/storage/emulated/0/Download/MyProject",
+                            "Enter an absolute path on the device, for example:\n/storage/emulated/0/Download/MyProject"
+                        ),
                         fontSize = TypeScale.label,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -434,18 +455,22 @@ fun WorkspaceFolderSheet(
                             onWorkingDirChange(trimmed)
                             showManualPathDialog = false
                         } else {
-                            Toast.makeText(context, "Папка не найдена. Путь сохранён.", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                tr("Папка не найдена. Путь сохранён.", "Folder not found. Path saved anyway."),
+                                Toast.LENGTH_SHORT
+                            ).show()
                             onWorkingDirChange(trimmed)
                             showManualPathDialog = false
                         }
                     }
                 ) {
-                    Text("Сохранить")
+                    Text(tr("Сохранить", "Save"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showManualPathDialog = false }) {
-                    Text("Отмена")
+                    Text(tr("Отмена", "Cancel"))
                 }
             }
         )

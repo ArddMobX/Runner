@@ -1,6 +1,7 @@
 package com.runner.app.data
 
 import com.runner.app.util.UrlSanitizer
+import com.runner.app.util.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,15 +51,18 @@ object ProviderBalanceChecker {
         if (urls.isEmpty()) {
             return@withContext ProviderBalanceResult(
                 success = false,
-                title = "Проверка недоступна",
-                detail = "Этот провайдер не отдаёт баланс через API."
+                title = tr("Проверка недоступна", "Balance unavailable"),
+                detail = tr(
+                    "Этот провайдер не отдаёт баланс через API.",
+                    "This provider doesn't expose account balance via API."
+                )
             )
         }
         if (provider.apiKey.isBlank()) {
             return@withContext ProviderBalanceResult(
                 success = false,
-                title = "Нет ключа",
-                detail = "Сначала добавьте API-ключ провайдера."
+                title = tr("Нет ключа", "No API key"),
+                detail = tr("Сначала добавьте API-ключ провайдера.", "Add the provider's API key first.")
             )
         }
 
@@ -88,8 +92,11 @@ object ProviderBalanceChecker {
             } catch (e: IllegalArgumentException) {
                 return@withContext ProviderBalanceResult(
                     success = false,
-                    title = "Некорректный адрес",
-                    detail = "Проверьте URL прокси, API-ключ и кастомные заголовки: ${e.localizedMessage ?: url}"
+                    title = tr("Некорректный адрес", "Invalid URL"),
+                    detail = tr(
+                        "Проверьте URL прокси, API-ключ и кастомные заголовки: ${e.localizedMessage ?: url}",
+                        "Check proxy URL, API key, and custom headers: ${e.localizedMessage ?: url}"
+                    )
                 )
             }
 
@@ -108,23 +115,29 @@ object ProviderBalanceChecker {
                         return@use when (response.code) {
                             401 -> ProviderBalanceResult(
                                 success = false,
-                                title = "Ключ не подошёл",
-                                detail = "Проверьте, что ключ от этого провайдера."
+                                title = tr("Ключ не подошёл", "Invalid API key"),
+                                detail = tr(
+                                    "Проверьте, что ключ от этого провайдера.",
+                                    "Verify this key belongs to this provider."
+                                )
                             )
                             403 -> ProviderBalanceResult(
                                 success = false,
-                                title = "Доступ ограничен",
-                                detail = "Проверьте права ключа и регион."
+                                title = tr("Доступ ограничен", "Access restricted"),
+                                detail = tr("Проверьте права ключа и регион.", "Check key permissions and region.")
                             )
                             404 -> ProviderBalanceResult(
                                 success = false,
-                                title = "Проверка недоступна",
-                                detail = "Провайдер не нашёл эндпоинт баланса."
+                                title = tr("Проверка недоступна", "Balance unavailable"),
+                                detail = tr(
+                                    "Провайдер не нашёл эндпоинт баланса.",
+                                    "Balance endpoint not found for this provider."
+                                )
                             )
                             else -> ProviderBalanceResult(
                                 success = false,
-                                title = "Ошибка ${response.code}",
-                                detail = "Провайдер не отдал баланс."
+                                title = tr("Ошибка ${response.code}", "Error ${response.code}"),
+                                detail = tr("Провайдер не отдал баланс.", "Provider did not return balance info.")
                             )
                         }
                     }
@@ -134,8 +147,11 @@ object ProviderBalanceChecker {
                         "api.deepseek.com" -> parseDeepSeek(body)
                         else -> ProviderBalanceResult(
                             success = false,
-                            title = "Проверка недоступна",
-                            detail = "Этот провайдер не отдаёт баланс через API."
+                            title = tr("Проверка недоступна", "Balance unavailable"),
+                            detail = tr(
+                                "Этот провайдер не отдаёт баланс через API.",
+                                "This provider doesn't expose account balance via API."
+                            )
                         )
                     }
                 }
@@ -151,8 +167,11 @@ object ProviderBalanceChecker {
             } catch (e: Exception) {
                 return@withContext ProviderBalanceResult(
                     success = false,
-                    title = "Нет ответа",
-                    detail = "Не удалось проверить баланс: ${e.localizedMessage ?: "проверьте сеть"}"
+                    title = tr("Нет ответа", "No response"),
+                    detail = tr(
+                        "Не удалось проверить баланс: ${e.localizedMessage ?: "проверьте сеть"}",
+                        "Failed to check balance: ${e.localizedMessage ?: "check your connection"}"
+                    )
                 )
             } finally {
                 cancelHandle?.dispose()
@@ -161,8 +180,8 @@ object ProviderBalanceChecker {
 
         lastResult ?: ProviderBalanceResult(
             success = false,
-            title = "Нет данных",
-            detail = "Провайдер не отдал баланс."
+            title = tr("Нет данных", "No data"),
+            detail = tr("Провайдер не отдал баланс.", "Provider did not return balance info.")
         )
     }
 
@@ -195,7 +214,11 @@ object ProviderBalanceChecker {
     private fun parseOpenRouter(body: String): ProviderBalanceResult {
         return try {
             val data = JSONObject(body).optJSONObject("data")
-                ?: return ProviderBalanceResult(false, "Нет данных", "OpenRouter не вернул баланс.")
+                ?: return ProviderBalanceResult(
+                    false,
+                    tr("Нет данных", "No data"),
+                    tr("OpenRouter не вернул баланс.", "OpenRouter didn't return balance data.")
+                )
             val totalCredits = data.optDouble("total_credits", Double.NaN).takeUnless { it.isNaN() }
             val totalUsage = data.optDouble("total_usage", Double.NaN).takeUnless { it.isNaN() }
             if (totalCredits != null && totalUsage != null) {
@@ -203,7 +226,10 @@ object ProviderBalanceChecker {
                 return ProviderBalanceResult(
                     success = true,
                     title = "OpenRouter",
-                    detail = "Осталось ${money(remaining)} из ${money(totalCredits)}. Использовано ${money(totalUsage)}."
+                    detail = tr(
+                        "Осталось ${money(remaining)} из ${money(totalCredits)}. Использовано ${money(totalUsage)}.",
+                        "${money(remaining)} remaining of ${money(totalCredits)}. Used ${money(totalUsage)}."
+                    )
                 )
             }
 
@@ -212,17 +238,34 @@ object ProviderBalanceChecker {
             val remaining = data.optDouble("limit_remaining", Double.NaN).takeUnless { it.isNaN() }
             val detail = when {
                 limit != null && remaining != null ->
-                    "Осталось ${money(remaining)} из ${money(limit)}. Использовано ${money(usage ?: 0.0)}."
+                    tr(
+                        "Осталось ${money(remaining)} из ${money(limit)}. Использовано ${money(usage ?: 0.0)}.",
+                        "${money(remaining)} remaining of ${money(limit)}. Used ${money(usage ?: 0.0)}."
+                    )
                 limit != null && usage != null ->
-                    "Использовано ${money(usage)} из ${money(limit)}."
+                    tr(
+                        "Использовано ${money(usage)} из ${money(limit)}.",
+                        "Used ${money(usage)} of ${money(limit)}."
+                    )
                 usage != null ->
-                    "Ключ активен. Лимит не задан, использовано ${money(usage)}."
+                    tr(
+                        "Ключ активен. Лимит не задан, использовано ${money(usage)}.",
+                        "Key is active. No limit set; used ${money(usage)}."
+                    )
                 else ->
-                    return ProviderBalanceResult(false, "Нет данных", "OpenRouter не сообщил баланс.")
+                    return ProviderBalanceResult(
+                        false,
+                        tr("Нет данных", "No data"),
+                        tr("OpenRouter не сообщил баланс.", "OpenRouter didn't report a balance.")
+                    )
             }
             ProviderBalanceResult(true, "OpenRouter", detail)
         } catch (_: Exception) {
-            ProviderBalanceResult(false, "Нет данных", "OpenRouter вернул неожиданный ответ.")
+            ProviderBalanceResult(
+                false,
+                tr("Нет данных", "No data"),
+                tr("OpenRouter вернул неожиданный ответ.", "OpenRouter returned an unexpected response.")
+            )
         }
     }
 
@@ -242,20 +285,28 @@ object ProviderBalanceChecker {
                 }
             }
             if (!hasAvailable && parts.isEmpty()) {
-                return ProviderBalanceResult(false, "Нет данных", "DeepSeek не вернул данные о балансе.")
+                return ProviderBalanceResult(
+                    false,
+                    tr("Нет данных", "No data"),
+                    tr("DeepSeek не вернул данные о балансе.", "DeepSeek didn't return balance data.")
+                )
             }
             val available = root.optBoolean("is_available", parts.isNotEmpty())
             ProviderBalanceResult(
                 success = available,
-                title = if (available) "DeepSeek" else "Баланс недостаточен",
+                title = if (available) "DeepSeek" else tr("Баланс недостаточен", "Insufficient balance"),
                 detail = if (parts.isNotEmpty()) {
-                    "Доступно: ${parts.joinToString(", ")}"
+                    tr("Доступно: ${parts.joinToString(", ")}", "Available: ${parts.joinToString(", ")}")
                 } else {
-                    "DeepSeek не сообщил сумму баланса."
+                    tr("DeepSeek не сообщил сумму баланса.", "DeepSeek didn't report a balance amount.")
                 }
             )
         } catch (_: Exception) {
-            ProviderBalanceResult(false, "Нет данных", "DeepSeek вернул неожиданный ответ.")
+            ProviderBalanceResult(
+                false,
+                tr("Нет данных", "No data"),
+                tr("DeepSeek вернул неожиданный ответ.", "DeepSeek returned an unexpected response.")
+            )
         }
     }
 

@@ -1,5 +1,6 @@
 package com.runner.app.tools
 
+import com.runner.app.util.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -17,28 +18,40 @@ object RootChecker {
 
     private const val MAX_OUTPUT_CHARS = 4096
 
+    private sealed interface StatusState {
+        data object NotChecked : StatusState
+        data object SuNotFound : StatusState
+        data class SuError(val message: String?) : StatusState
+        data object TimedOut : StatusState
+        data object EmptyOutput : StatusState
+        data object RootWorks : StatusState
+        data class NonZeroUid(val sample: String) : StatusState
+    }
+
     @Volatile
-    var lastStatus: String = "не проверялся"
-        private set
+    private var currentState: StatusState = StatusState.NotChecked
+
+    val lastStatus: String
+        get() = formatState(currentState)
 
     fun isRootOutput(output: String): Boolean =
         Regex("""\buid=0\b""").containsMatchIn(output)
 
     suspend fun check(): String = withContext(Dispatchers.IO) {
-        val su = findSu() ?: return@withContext setStatus("su не найден")
+        val su = findSu() ?: return@withContext setState(StatusState.SuNotFound)
         val result = try {
             runProcessWithTimeout(listOf(su, "-c", "id"), timeoutSeconds = 5)
         } catch (e: Exception) {
-            return@withContext setStatus("ошибка su: ${e.localizedMessage}")
-        } ?: return@withContext setStatus("su не ответил за 5 сек")
+            return@withContext setState(StatusState.SuError(e.localizedMessage))
+        } ?: return@withContext setState(StatusState.TimedOut)
 
         val output = result.trim()
-        val status = when {
-            output.isBlank() -> "su не вернул вывод"
-            isRootOutput(output) -> "root работает (uid=0)"
-            else -> "su ответил, но uid не 0: ${output.take(80)}"
+        val state = when {
+            output.isBlank() -> StatusState.EmptyOutput
+            isRootOutput(output) -> StatusState.RootWorks
+            else -> StatusState.NonZeroUid(output.take(80))
         }
-        setStatus(status)
+        setState(state)
     }
 
     /**
@@ -100,8 +113,21 @@ object RootChecker {
         ).firstOrNull { File(it).canExecute() }
     }
 
-    private fun setStatus(value: String): String {
-        lastStatus = value
-        return value
+    private fun setState(state: StatusState): String {
+        currentState = state
+        return formatState(state)
+    }
+
+    private fun formatState(state: StatusState): String = when (state) {
+        StatusState.NotChecked -> tr("не проверялся", "not checked")
+        StatusState.SuNotFound -> tr("su не найден", "su not found")
+        is StatusState.SuError -> tr("ошибка su: ${state.message}", "su error: ${state.message}")
+        StatusState.TimedOut -> tr("su не ответил за 5 сек", "su did not respond within 5s")
+        StatusState.EmptyOutput -> tr("su не вернул вывод", "su returned no output")
+        StatusState.RootWorks -> tr("root работает (uid=0)", "root works (uid=0)")
+        is StatusState.NonZeroUid -> tr(
+            "su ответил, но uid не 0: ${state.sample}",
+            "su responded, but uid is not 0: ${state.sample}"
+        )
     }
 }

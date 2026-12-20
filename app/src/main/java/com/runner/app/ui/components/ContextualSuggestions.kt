@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.view.textclassifier.TextClassifier
 import com.runner.app.util.PluralUtils
+import com.runner.app.util.tr
 import java.io.File
 
 enum class LiveHintKind {
@@ -43,11 +44,15 @@ object ContextualSuggestions {
         return if (validHost && host.length >= 4) cleaned else null
     }
 
-    fun formatDownloadHintTitle(fileCount: Int): String =
-        "Разобрать Download (${PluralUtils.files(fileCount)})"
+    fun formatDownloadHintTitle(fileCount: Int): String = tr(
+        "Разобрать Download (${PluralUtils.files(fileCount)})",
+        "Organize Downloads ($fileCount ${if (fileCount == 1) "file" else "files"})"
+    )
 
-    fun buildClipboardUrlPrompt(url: String): String =
-        "Разбери и кратко перескажи страницу по ссылке: $url"
+    fun buildClipboardUrlPrompt(url: String): String = tr(
+        "Разбери и кратко перескажи страницу по ссылке: $url",
+        "Analyze and summarize the page at this link: $url"
+    )
 
     /**
      * Определяет, лежит ли в буфере обмена ссылка.
@@ -70,7 +75,7 @@ object ContextualSuggestions {
                 if (isUrl) {
                     LiveEmptyHint(
                         kind = LiveHintKind.CLIPBOARD_URL,
-                        title = "Разобрать ссылку из буфера",
+                        title = tr("Разобрать ссылку из буфера", "Summarize clipboard link"),
                         prompt = ""
                     )
                 } else {
@@ -83,7 +88,7 @@ object ContextualSuggestions {
                 val url = extractFirstHttpUrl(raw) ?: return null
                 LiveEmptyHint(
                     kind = LiveHintKind.CLIPBOARD_URL,
-                    title = "Разобрать ссылку из буфера",
+                    title = tr("Разобрать ссылку из буфера", "Summarize clipboard link"),
                     prompt = buildClipboardUrlPrompt(url)
                 )
             }
@@ -111,7 +116,10 @@ object ContextualSuggestions {
         return when {
             freshUrl != null -> buildClipboardUrlPrompt(freshUrl)
             fallbackPrompt.isNotBlank() -> fallbackPrompt
-            else -> "Прочитай буфер обмена и разбери его содержимое"
+            else -> tr(
+                "Прочитай буфер обмена и разбери его содержимое",
+                "Read my clipboard and summarize its contents"
+            )
         }
     }
 
@@ -135,7 +143,10 @@ object ContextualSuggestions {
         return LiveEmptyHint(
             kind = LiveHintKind.DOWNLOAD_FILES,
             title = formatDownloadHintTitle(count),
-            prompt = "Разбери папку Download (${PluralUtils.files(count)}): покажи сводку по типам и предложи, что рассортировать или удалить"
+            prompt = tr(
+                "Разбери папку Download (${PluralUtils.files(count)}): покажи сводку по типам и предложи, что рассортировать или удалить",
+                "Inspect my Downloads folder ($count ${if (count == 1) "file" else "files"}): summarize files by type and suggest what to organize or delete"
+            )
         )
     }
 

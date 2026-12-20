@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.runner.app.util.tr
 
 /**
  * Общая визуальная метка файла: цвет и короткая подпись зависят от
@@ -83,11 +84,11 @@ fun attachmentShortLabel(extension: String): String = when (extension.lowercase(
 
 /** Человеческое название типа для строки под именем файла. */
 fun attachmentTypeName(extension: String): String = when (extension.lowercase()) {
-    "pdf" -> "PDF-документ"
+    "pdf" -> tr("PDF-документ", "PDF document")
     "docx", "doc" -> "Word"
     "odt" -> "OpenDocument"
     "xlsx" -> "Excel"
-    "csv", "tsv" -> "Таблица"
+    "csv", "tsv" -> tr("Таблица", "Spreadsheet")
     "pptx" -> "PowerPoint"
     "json" -> "JSON"
     "md", "markdown" -> "Markdown"
@@ -97,6 +98,6 @@ fun attachmentTypeName(extension: String): String = when (extension.lowercase())
     "py" -> "Python"
     "js", "jsx" -> "JavaScript"
     "ts", "tsx" -> "TypeScript"
-    "" -> "Файл"
+    "" -> tr("Файл", "File")
     else -> extension.uppercase()
 }

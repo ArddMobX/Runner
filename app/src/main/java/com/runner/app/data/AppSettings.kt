@@ -1,6 +1,9 @@
 package com.runner.app.data
 
 import android.content.Context
+import com.runner.app.util.AppLanguage
+import com.runner.app.util.AppLocale
+import com.runner.app.util.tr
 import java.util.ArrayList
 import java.util.HashSet
 import org.json.JSONArray
@@ -14,7 +17,41 @@ data class InstructionProfile(
     val title: String,
     val instructions: String,
     val isBuiltIn: Boolean = false
-)
+) {
+    /** Отображаемое название профиля с учётом активного языка интерфейса. */
+    fun localizedTitle(): String = if (!isBuiltIn) {
+        title
+    } else {
+        when (id) {
+            AppSettings.DEFAULT_PROFILE_ID -> tr("Стандартный", "Default")
+            "brief" -> tr("Краткий", "Concise")
+            "detailed" -> tr("Подробный", "Detailed")
+            "cautious" -> tr("Осторожный", "Cautious")
+            else -> title
+        }
+    }
+
+    /** Текст инструкций профиля с учётом языка интерфейса (для встроенных профилей). */
+    fun localizedInstructions(): String = if (!isBuiltIn) {
+        instructions
+    } else {
+        when (id) {
+            "brief" -> tr(
+                instructions,
+                "Reply as concisely as possible, straight to the point without filler or preamble. Give the final result or exact code directly."
+            )
+            "detailed" -> tr(
+                instructions,
+                "Explain each step, reasoning, and logic clearly. Cover alternatives and relevant technical details."
+            )
+            "cautious" -> tr(
+                instructions,
+                "Be extra cautious. Always warn clearly before modifying files or running commands. Check risks and double-check paths."
+            )
+            else -> instructions
+        }
+    }
+}
 
 /**
  * Настройки агента и внешнего вида.
@@ -226,7 +263,13 @@ data class AppSettings(
      * Уровень размышлений (Reasoning Effort) для моделей с его поддержкой.
      * Пусто = автоматический выбор по умолчанию модели; иначе apiValue (none/minimal/low/medium/high/xhigh/max).
      */
-    val reasoningEffort: String = ""
+    val reasoningEffort: String = "",
+    /**
+     * Язык интерфейса приложения (System / Русский / English).
+     * По умолчанию RUSSIAN для совместимости со старыми установками и unit-тестами;
+     * при первом чистом запуске SettingsStore выбирает SYSTEM.
+     */
+    val appLanguage: AppLanguage = AppLanguage.RUSSIAN
 ) {
     /** Для обратной совместимости старых вызовов. */
     val timeoutSeconds: Int get() = responseTimeoutSeconds
@@ -311,6 +354,13 @@ data class AppSettings(
         val TIMEOUT_PRESETS = RESPONSE_TIMEOUT_PRESETS
 
         const val MANDATORY_PROMPT_SUFFIX = "Числа и единицы пиши обычным текстом: 51.6 GB, 89%. Не используй LaTeX, формулы и эмодзи. Не заканчивай ответ фразой 'При необходимости могу...'."
+
+        /** Дописывается в системный промпт, когда интерфейс приложения переключён на английский. */
+        const val ENGLISH_RESPONSE_NOTE =
+            "LANGUAGE: The app UI is set to English. Reply concisely in natural English, " +
+                "including short status phrases before tool calls (e.g. 'Checking files…', 'Opening app…'), " +
+                "unless the user explicitly writes to you in another language. " +
+                "Write numbers and units in plain text (51.6 GB, 89%). Do not use emoji or end with filler like 'Let me know if you need anything else'."
 
         /** Дописывается в промпт, когда включён режим «только чтение». */
         const val READ_ONLY_NOTE =
@@ -483,6 +533,9 @@ data class AppSettings(
             }
             if (dryRun && !base.contains(DRY_RUN_NOTE)) {
                 base = base.trimEnd() + "\n- " + DRY_RUN_NOTE
+            }
+            if (AppLocale.isEnglish && !base.contains(ENGLISH_RESPONSE_NOTE)) {
+                base = base.trimEnd() + "\n- " + ENGLISH_RESPONSE_NOTE
             }
             return if (base.contains(MANDATORY_PROMPT_SUFFIX)) {
                 base
@@ -682,7 +735,15 @@ class SettingsStore(context: Context) {
             liveFullAccess = prefs.getBoolean(KEY_LIVE_FULL_ACCESS, false),
             liveConfirmEveryStep = prefs.getBoolean(KEY_LIVE_CONFIRM_EVERY_STEP, false),
             liveSetOfMarkEnabled = prefs.getBoolean(KEY_LIVE_SET_OF_MARK_ENABLED, true),
-            reasoningEffort = prefs.getString(KEY_REASONING_EFFORT, "").orEmpty()
+            reasoningEffort = prefs.getString(KEY_REASONING_EFFORT, "").orEmpty(),
+            appLanguage = run {
+                val storedLang = prefs.getString(KEY_APP_LANGUAGE, null)
+                when {
+                    storedLang != null -> AppLanguage.fromCode(storedLang)
+                    !prefs.getBoolean(KEY_DISCLAIMER_ACCEPTED, false) -> AppLanguage.SYSTEM
+                    else -> AppLanguage.RUSSIAN
+                }
+            }
         )
     }
 
@@ -768,6 +829,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_LIVE_CONFIRM_EVERY_STEP, settings.liveConfirmEveryStep)
             .putBoolean(KEY_LIVE_SET_OF_MARK_ENABLED, settings.liveSetOfMarkEnabled)
             .putString(KEY_REASONING_EFFORT, settings.reasoningEffort)
+            .putString(KEY_APP_LANGUAGE, settings.appLanguage.code)
 
         if (encryptedHeaders != null) {
             editor.putString(KEY_CUSTOM_HEADERS_ENCRYPTED, encryptedHeaders)
@@ -883,6 +945,7 @@ class SettingsStore(context: Context) {
         const val KEY_LIVE_CONFIRM_EVERY_STEP = "live_confirm_every_step"
         const val KEY_LIVE_SET_OF_MARK_ENABLED = "live_set_of_mark_enabled"
         const val KEY_REASONING_EFFORT = "reasoning_effort"
+        const val KEY_APP_LANGUAGE = "app_language"
 
         private fun parseCustomSuggestions(json: String?): List<String> {
             if (json.isNullOrBlank()) return emptyList()

@@ -66,6 +66,7 @@ import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.TypeScale
 import com.runner.app.ui.theme.bounceClick
 import com.runner.app.util.ImageUtils
+import com.runner.app.util.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -200,7 +201,7 @@ fun ImageLightboxDialog(
             ) {
                 LightboxActionCircle(
                     icon = RunnerIcons.Close,
-                    contentDescription = "Закрыть просмотр",
+                    contentDescription = tr("Закрыть просмотр", "Close preview"),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onDismiss()
@@ -224,7 +225,7 @@ fun ImageLightboxDialog(
 
                 LightboxActionCircle(
                     icon = RunnerIcons.OpenInNew,
-                    contentDescription = "Поделиться фото",
+                    contentDescription = tr("Поделиться фото", "Share photo"),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val currentPath = imagePaths.getOrNull(pagerState.currentPage)
@@ -414,7 +415,7 @@ private fun ZoomableLightboxPage(
             is LightboxImageState.Ready -> {
                 Image(
                     bitmap = state.bitmap,
-                    contentDescription = "Просмотр фотографии",
+                    contentDescription = tr("Просмотр фотографии", "Photo preview"),
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
@@ -436,7 +437,7 @@ private fun ZoomableLightboxPage(
             LightboxImageState.Failed -> {
                 Icon(
                     imageVector = RunnerIcons.BrokenImage,
-                    contentDescription = "Изображение недоступно",
+                    contentDescription = tr("Изображение недоступно", "Image unavailable"),
                     tint = Color.White.copy(alpha = 0.7f),
                     modifier = Modifier.size(44.dp)
                 )
@@ -457,7 +458,7 @@ private fun shareLightboxImage(context: Context, pathOrUri: String) {
             }
             val file = File(cleanPath)
             if (!file.exists()) {
-                Toast.makeText(context, "Файл изображения не найден", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, tr("Файл изображения не найден", "Image file not found"), Toast.LENGTH_SHORT).show()
                 return
             }
             val authority = "${context.packageName}.fileprovider"
@@ -477,10 +478,10 @@ private fun shareLightboxImage(context: Context, pathOrUri: String) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(
-            Intent.createChooser(intent, "Поделиться фото")
+            Intent.createChooser(intent, tr("Поделиться фото", "Share photo"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     } catch (_: Exception) {
-        Toast.makeText(context, "Не удалось открыть фото", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, tr("Не удалось открыть фото", "Couldn't open photo"), Toast.LENGTH_SHORT).show()
     }
 }

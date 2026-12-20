@@ -42,7 +42,9 @@ import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.Spacing
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.ui.theme.TypeScale
+import com.runner.app.util.AppLocale
 import com.runner.app.util.PluralUtils
+import com.runner.app.util.tr
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -103,14 +105,18 @@ fun UsageSettings(viewModel: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(Spacing.lg)
     ) {
         Text(
-            text = "Данные считаются только на этом устройстве. Текст сообщений и ключи " +
-                    "в статистику не попадают.",
+            text = tr(
+                "Данные считаются только на этом устройстве. Текст сообщений и ключи " +
+                        "в статистику не попадают.",
+                "Usage is tracked locally on this device. Message content and API keys " +
+                        "are never included."
+            ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = TypeScale.caption,
             lineHeight = 17.sp
         )
 
-        UsageGroup("Сегодня") {
+        UsageGroup(tr("Сегодня", "Today")) {
             Text(
                 text = formatTokens(todayTotals.totalTokens),
                 color = MaterialTheme.colorScheme.onSurface,
@@ -118,19 +124,22 @@ fun UsageSettings(viewModel: MainViewModel) {
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "токенов · ${PluralUtils.pluralize(todayTotals.requests, "запрос", "запроса", "запросов")}",
+                text = "${tr("токенов", "tokens")} · ${formatRequests(todayTotals.requests)}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption
             )
             Spacer(modifier = Modifier.height(10.dp))
-            UsageRow("Вход", formatTokens(todayTotals.promptTokens))
-            UsageRow("Выход", formatTokens(todayTotals.completionTokens))
+            UsageRow(tr("Вход", "Input"), formatTokens(todayTotals.promptTokens))
+            UsageRow(tr("Выход", "Output"), formatTokens(todayTotals.completionTokens))
         }
 
-        UsageGroup("Этот чат") {
+        UsageGroup(tr("Этот чат", "This chat")) {
             if (currentSessionId == null || sessionTotals.requests == 0) {
                 Text(
-                    text = "В этом чате пока нет данных о расходе.",
+                    text = tr(
+                        "В этом чате пока нет данных о расходе.",
+                        "No usage data in this chat yet."
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.label
                 )
@@ -142,17 +151,17 @@ fun UsageSettings(viewModel: MainViewModel) {
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "токенов · ${PluralUtils.pluralize(sessionTotals.requests, "запрос", "запроса", "запросов")}",
+                    text = "${tr("токенов", "tokens")} · ${formatRequests(sessionTotals.requests)}",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption
                 )
             }
         }
 
-        UsageGroup("По провайдерам сегодня") {
+        UsageGroup(tr("По провайдерам сегодня", "By provider today")) {
             if (providerTotals.isEmpty()) {
                 Text(
-                    text = "Пока нет расходов за сегодня.",
+                    text = tr("Пока нет расходов за сегодня.", "No usage today yet."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.label
                 )
@@ -162,32 +171,42 @@ fun UsageSettings(viewModel: MainViewModel) {
                     UsageRow(
                         label = providerInfo.second.ifBlank { providerInfo.first },
                         value = "${formatTokensShort(totals.totalTokens)} · " +
-                                PluralUtils.pluralize(totals.requests, "запрос", "запроса", "запросов")
+                                formatRequests(totals.requests)
                     )
                 }
             }
         }
 
-        UsageGroup("Последние 7 дней") {
+        UsageGroup(tr("Последние 7 дней", "Last 7 days")) {
+            val dayFormatter = remember(AppLocale.isEnglish) {
+                DateTimeFormatter.ofPattern(
+                    tr("d MMM", "MMM d"),
+                    if (AppLocale.isEnglish) Locale.US else Locale.forLanguageTag("ru")
+                )
+            }
             lastDays.forEachIndexed { index, (day, totals) ->
                 if (index > 0) UsageDivider()
                 UsageRow(
-                    label = day.format(DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))),
+                    label = day.format(dayFormatter),
                     value = if (totals.requests == 0) {
-                        "нет данных"
+                        tr("нет данных", "no data")
                     } else {
                         "${formatTokensShort(totals.totalTokens)} · " +
-                                PluralUtils.pluralize(totals.requests, "запрос", "запроса", "запросов")
+                                formatRequests(totals.requests)
                     }
                 )
             }
         }
 
-        UsageGroup("Лимиты") {
+        UsageGroup(tr("Лимиты", "Rate limits")) {
             if (rateLimit == null) {
                 Text(
-                    text = "Провайдер не сообщает остаток лимита. Это нормально для Gemini " +
-                            "и части прокси. Расход токенов выше считается по факту ответов.",
+                    text = tr(
+                        "Провайдер не сообщает остаток лимита. Это нормально для Gemini " +
+                                "и части прокси. Расход токенов выше считается по факту ответов.",
+                        "This provider doesn't report remaining rate limits. This is normal " +
+                                "for Gemini and some proxies. Token usage above is tracked from responses."
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.label,
                     lineHeight = 18.sp
@@ -198,10 +217,14 @@ fun UsageSettings(viewModel: MainViewModel) {
         }
 
         if (supportsBalance) {
-            UsageGroup("Баланс провайдера") {
+            UsageGroup(tr("Баланс провайдера", "Provider balance")) {
                 Text(
-                    text = "OpenRouter и DeepSeek отдают точный баланс по ключу. " +
-                            "У остальных провайдеров такого эндпоинта нет.",
+                    text = tr(
+                        "OpenRouter и DeepSeek отдают точный баланс по ключу. " +
+                                "У остальных провайдеров такого эндпоинта нет.",
+                        "OpenRouter and DeepSeek report exact key balances. " +
+                                "Other providers don't expose a balance endpoint."
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.label,
                     lineHeight = 18.sp
@@ -229,9 +252,9 @@ fun UsageSettings(viewModel: MainViewModel) {
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Проверяю…", fontSize = TypeScale.label)
+                        Text(tr("Проверяю…", "Checking…"), fontSize = TypeScale.label)
                     } else {
-                        Text("Проверить баланс", fontSize = TypeScale.label)
+                        Text(tr("Проверить баланс", "Check balance"), fontSize = TypeScale.label)
                     }
                 }
                 balanceResult?.let { result ->
@@ -261,35 +284,48 @@ private fun RateLimitContent(rateLimit: RateLimitInfo) {
     Column {
         rateLimit.remainingRequests?.let { remaining ->
             UsageRow(
-                label = "Запросы",
+                label = tr("Запросы", "Requests"),
                 value = buildString {
                     append(remaining)
-                    rateLimit.limitRequests?.let { append(" из $it") }
-                    rateLimit.resetRequests?.let { append(" · сброс через $it") }
+                    rateLimit.limitRequests?.let { append(tr(" из $it", " of $it")) }
+                    rateLimit.resetRequests?.let { append(tr(" · сброс через $it", " · resets in $it")) }
                 }
             )
         }
         rateLimit.remainingTokens?.let { remaining ->
             if (rateLimit.remainingRequests != null) UsageDivider()
             UsageRow(
-                label = "Токены",
+                label = tr("Токены", "Tokens"),
                 value = buildString {
                     append(formatTokensShort(remaining.toLong()))
-                    rateLimit.limitTokens?.let { append(" из ${formatTokensShort(it.toLong())}") }
-                    rateLimit.resetTokens?.let { append(" · сброс через $it") }
+                    rateLimit.limitTokens?.let {
+                        append(
+                            tr(
+                                " из ${formatTokensShort(it.toLong())}",
+                                " of ${formatTokensShort(it.toLong())}"
+                            )
+                        )
+                    }
+                    rateLimit.resetTokens?.let { append(tr(" · сброс через $it", " · resets in $it")) }
                 }
             )
         }
         if (!rateLimit.hasAny) {
             Text(
-                text = "Провайдер не сообщил остаток лимита.",
+                text = tr(
+                    "Провайдер не сообщил остаток лимита.",
+                    "Provider didn't report remaining rate limits."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.label
             )
         } else {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Это остаток текущего окна, а не баланс аккаунта.",
+                text = tr(
+                    "Это остаток текущего окна, а не баланс аккаунта.",
+                    "Remaining for the current window, not your account balance."
+                ),
                 color = MaterialTheme.colorScheme.outline,
                 fontSize = TypeScale.caption
             )
@@ -363,8 +399,16 @@ private fun UsageDivider() {
 private fun UsageEvent.localDate(zone: ZoneId): LocalDate =
     Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
 
-private fun formatTokens(value: Long): String =
+private fun formatRequests(count: Int): String = tr(
+    PluralUtils.pluralize(count, "запрос", "запроса", "запросов"),
+    if (count == 1) "1 request" else "$count requests"
+)
+
+private fun formatTokens(value: Long): String = if (AppLocale.isEnglish) {
+    String.format(Locale.US, "%,d", value)
+} else {
     String.format(Locale.US, "%,d", value).replace(',', ' ')
+}
 
 private fun formatTokensShort(value: Long): String = when {
     value >= 1_000_000 -> "${value / 1_000_000}M"

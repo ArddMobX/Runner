@@ -52,6 +52,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONObject
 import com.runner.app.ui.components.RunnerIcons
+import com.runner.app.util.tr
 
 /**
  * Источник превью: либо разметка прямо из сообщения, либо файл на диске,
@@ -281,7 +282,11 @@ fun WebPreviewDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (source.filePath != null) "файл на устройстве" else "из сообщения",
+                            text = if (source.filePath != null) {
+                                tr("файл на устройстве", "local file")
+                            } else {
+                                tr("из сообщения", "from message")
+                            },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.caption
                         )
@@ -292,7 +297,7 @@ fun WebPreviewDialog(
                     ) {
                         Icon(
                             imageVector = RunnerIcons.Refresh,
-                            contentDescription = "Перезагрузить",
+                            contentDescription = tr("Перезагрузить", "Reload"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(17.dp)
                         )
@@ -303,7 +308,7 @@ fun WebPreviewDialog(
                     ) {
                         Icon(
                             imageVector = RunnerIcons.Close,
-                            contentDescription = "Закрыть",
+                            contentDescription = tr("Закрыть", "Close"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(17.dp)
                         )

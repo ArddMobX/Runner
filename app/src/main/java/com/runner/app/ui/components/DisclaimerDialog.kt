@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.runner.app.ui.components.RunnerIcons
+import com.runner.app.util.tr
 
 /** Тёплый бежевый для главной кнопки: единственное место, где он уместен. */
 private val BeigeButton = Color(0xFFD9C7A7)
@@ -111,7 +112,7 @@ fun DisclaimerDialog(onAccept: () -> Unit) {
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = "Перед началом",
+                            text = tr("Перед началом", "Before you start"),
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = TypeScale.headline,
                             fontWeight = FontWeight.SemiBold
@@ -121,18 +122,30 @@ fun DisclaimerDialog(onAccept: () -> Unit) {
                     Spacer(modifier = Modifier.height(16.dp))
 
                     DisclaimerPoint(
-                        "Агент работает с файлами на вашем устройстве: читает их, " +
-                                "перемещает, удаляет и выполняет команды в системе."
+                        tr(
+                            "Агент работает с файлами на вашем устройстве: читает их, " +
+                                    "перемещает, удаляет и выполняет команды в системе.",
+                            "The agent works with files on your device: reading, " +
+                                    "moving, deleting, and running system commands."
+                        )
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     DisclaimerPoint(
-                        "Решения принимает модель, и она может ошибиться. " +
-                                "Иногда агент делает не то, что вы просили."
+                        tr(
+                            "Решения принимает модель, и она может ошибиться. " +
+                                    "Иногда агент делает не то, что вы просили.",
+                            "Decisions are made by an AI model and it can make mistakes. " +
+                                    "Sometimes the agent may not do what you intended."
+                        )
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     DisclaimerPoint(
-                        "Сохраните копию важных данных. Проверяйте то, что просите " +
-                                "удалить или переместить."
+                        tr(
+                            "Сохраните копию важных данных. Проверяйте то, что просите " +
+                                    "удалить или переместить.",
+                            "Back up important data and double-check anything you ask to " +
+                                    "move or delete."
+                        )
                     )
 
                     Spacer(modifier = Modifier.height(18.dp))
@@ -149,7 +162,7 @@ fun DisclaimerDialog(onAccept: () -> Unit) {
                         )
                     ) {
                         Text(
-                            text = "Понятно",
+                            text = tr("Понятно", "Got it"),
                             fontSize = TypeScale.bodyLarge,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -158,7 +171,10 @@ fun DisclaimerDialog(onAccept: () -> Unit) {
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        text = "Нажимая кнопку, вы подтверждаете, что понимаете эти риски.",
+                        text = tr(
+                            "Нажимая кнопку, вы подтверждаете, что понимаете эти риски.",
+                            "By continuing, you acknowledge these risks."
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption,
                         lineHeight = 16.sp,

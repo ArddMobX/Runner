@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.accessibleTouchSize
 import com.runner.app.ui.theme.bounceClick
+import com.runner.app.util.tr
 
 /**
  * Кнопка переключения Live-режима (автопилот по экрану) в верхнем правом углу.
@@ -71,7 +72,11 @@ fun LiveModeTopButton(
     ) {
         Icon(
             imageVector = RunnerIcons.TouchApp,
-            contentDescription = if (isActive) "Live-режим активен (автопилот)" else "Включить Live-режим",
+            contentDescription = if (isActive) {
+                tr("Live-режим активен (автопилот)", "Live mode active (autopilot)")
+            } else {
+                tr("Включить Live-режим", "Enable Live mode")
+            },
             tint = iconColor,
             modifier = Modifier.size(19.dp)
         )

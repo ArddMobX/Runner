@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runner.app.data.InstructionProfile
 import com.runner.app.data.db.SessionEntity
+import com.runner.app.ui.theme.GoogleSans
 import com.runner.app.ui.theme.GoogleSansDisplay
 import com.runner.app.ui.theme.MotionSettings
 import com.runner.app.ui.theme.MotionTokens
@@ -74,18 +75,26 @@ import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.TypeScale
 import com.runner.app.ui.theme.bounceClick
 import com.runner.app.ui.theme.bounceOnPress
+import com.runner.app.util.AppLocale
+import com.runner.app.util.tr
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 /** Секции истории. Заголовки неброские — они разделяют, а не кричат. */
 private enum class SessionGroup(val title: String) {
     TODAY("Сегодня"),
     YESTERDAY("Вчера"),
     LAST_WEEK("Предыдущие 7 дней"),
-    OLDER("Ранее")
+    OLDER("Ранее");
+
+    fun localizedTitle(): String = when (this) {
+        TODAY -> tr("Сегодня", "Today")
+        YESTERDAY -> tr("Вчера", "Yesterday")
+        LAST_WEEK -> tr("Предыдущие 7 дней", "Previous 7 days")
+        OLDER -> tr("Ранее", "Older")
+    }
 }
 
 private fun groupOf(timestamp: Long, zone: ZoneId): SessionGroup {
@@ -99,8 +108,6 @@ private fun groupOf(timestamp: Long, zone: ZoneId): SessionGroup {
     }
 }
 
-private val ruLocale = Locale.forLanguageTag("ru-RU")
-
 /**
  * Компактная метка времени для строки истории: сегодня — «14:32»,
  * вчера — «Вчера», в пределах недели — день («пн»), в этом году — «5 мая»,
@@ -110,14 +117,15 @@ private fun formatSessionTime(timestamp: Long, zone: ZoneId): String {
     val zoned = Instant.ofEpochMilli(timestamp).atZone(zone)
     val date = zoned.toLocalDate()
     val today = LocalDate.now(zone)
+    val locale = AppLocale.activeLocale()
     return when {
         date == today ->
             DateTimeFormatter.ofPattern("HH:mm").withZone(zone).format(Instant.ofEpochMilli(timestamp))
-        date == today.minusDays(1) -> "Вчера"
+        date == today.minusDays(1) -> tr("Вчера", "Yesterday")
         date.isAfter(today.minusDays(8)) ->
-            DateTimeFormatter.ofPattern("EEE", ruLocale).withZone(zone).format(Instant.ofEpochMilli(timestamp))
+            DateTimeFormatter.ofPattern("EEE", locale).withZone(zone).format(Instant.ofEpochMilli(timestamp))
         date.year == today.year ->
-            DateTimeFormatter.ofPattern("d MMM", ruLocale).withZone(zone).format(Instant.ofEpochMilli(timestamp))
+            DateTimeFormatter.ofPattern("d MMM", locale).withZone(zone).format(Instant.ofEpochMilli(timestamp))
         else ->
             DateTimeFormatter.ofPattern("dd.MM.yy").withZone(zone).format(Instant.ofEpochMilli(timestamp))
     }
@@ -130,7 +138,7 @@ internal fun formatActiveProfileBadge(
 ): String? {
     val active = profiles.firstOrNull { it.id == activeProfileId } ?: return null
     if (active.id == com.runner.app.data.AppSettings.DEFAULT_PROFILE_ID) return null
-    return active.title.trim().takeIf { it.isNotEmpty() }
+    return active.localizedTitle().trim().takeIf { it.isNotEmpty() }
 }
 
 /**
@@ -184,6 +192,7 @@ fun AppDrawerContent(
         }
     }
 
+    val isEnglish = AppLocale.isEnglish
     val zone = remember { ZoneId.systemDefault() }
     val pinnedSessions = remember(sessions) { sessions.filter { it.isPinned } }
     val restSessions = remember(sessions) { sessions.filterNot { it.isPinned } }
@@ -226,7 +235,7 @@ fun AppDrawerContent(
                 ) {
                     DrawerShortcutRow(
                         icon = RunnerIcons.Terminal,
-                        label = "Команды",
+                        label = tr("Команды", "Commands"),
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenCommands()
@@ -234,7 +243,7 @@ fun AppDrawerContent(
                     )
                     DrawerShortcutRow(
                         icon = RunnerIcons.Tune,
-                        label = "Профили",
+                        label = tr("Профили", "Profiles"),
                         badge = activeProfileBadge,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -243,7 +252,7 @@ fun AppDrawerContent(
                     )
                     DrawerShortcutRow(
                         icon = RunnerIcons.Delete,
-                        label = "Корзина",
+                        label = tr("Корзина", "Trash"),
                         badge = if (trashCount > 0) trashCount.toString() else null,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -252,7 +261,7 @@ fun AppDrawerContent(
                     )
                     DrawerShortcutRow(
                         icon = RunnerIcons.GraphicEq,
-                        label = "Статистика",
+                        label = tr("Статистика", "Usage"),
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenUsage()
@@ -282,7 +291,7 @@ fun AppDrawerContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (query.isBlank()) "Чатов пока нет" else "Ничего не найдено",
+                    text = if (query.isBlank()) tr("Чатов пока нет", "No chats yet") else tr("Ничего не найдено", "Nothing found"),
                     color = MaterialTheme.colorScheme.outline,
                     fontSize = TypeScale.label
                 )
@@ -293,7 +302,7 @@ fun AppDrawerContent(
                 if (pinnedSessions.isNotEmpty()) {
                     item(key = "header_pinned") {
                         Text(
-                            text = "ЗАКРЕПЛЁННЫЕ",
+                            text = tr("ЗАКРЕПЛЁННЫЕ", "PINNED"),
                             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.78f),
                             fontSize = TypeScale.micro,
                             fontWeight = FontWeight.SemiBold,
@@ -315,7 +324,7 @@ fun AppDrawerContent(
                             session = session,
                             isCurrent = session.id == currentSessionId,
                             snippet = snippets[session.id],
-                            timeLabel = remember(session.id, session.updatedAt) {
+                            timeLabel = remember(session.id, session.updatedAt, isEnglish) {
                                 formatSessionTime(session.updatedAt, zone)
                             },
                             onOpen = { onOpenSession(session.id) },
@@ -335,7 +344,7 @@ fun AppDrawerContent(
 
                     item(key = "header_${group.name}") {
                         Text(
-                            text = group.title.uppercase(),
+                            text = group.localizedTitle().uppercase(AppLocale.activeLocale()),
                             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.78f),
                             fontSize = TypeScale.micro,
                             fontWeight = FontWeight.SemiBold,
@@ -357,7 +366,7 @@ fun AppDrawerContent(
                             session = session,
                             isCurrent = session.id == currentSessionId,
                             snippet = snippets[session.id],
-                            timeLabel = remember(session.id, session.updatedAt) {
+                            timeLabel = remember(session.id, session.updatedAt, isEnglish) {
                                 formatSessionTime(session.updatedAt, zone)
                             },
                             onOpen = { onOpenSession(session.id) },
@@ -406,7 +415,7 @@ fun AppDrawerContent(
             ) {
                 Icon(
                     imageVector = RunnerIcons.Settings,
-                    contentDescription = "Настройки",
+                    contentDescription = tr("Настройки", "Settings"),
                     tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
                     modifier = Modifier.size(20.dp)
                 )
@@ -433,7 +442,7 @@ fun AppDrawerContent(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Новый чат",
+                    text = tr("Новый чат", "New chat"),
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     fontSize = TypeScale.body,
                     fontWeight = FontWeight.SemiBold,
@@ -446,7 +455,7 @@ fun AppDrawerContent(
     actionSession?.let { session ->
         SessionActionsSheet(
             session = session,
-            timeLabel = remember(session.id, session.updatedAt) {
+            timeLabel = remember(session.id, session.updatedAt, isEnglish) {
                 formatSessionTime(session.updatedAt, zone)
             },
             onTogglePin = {
@@ -477,13 +486,17 @@ fun AppDrawerContent(
     }
 
     sessionToDelete?.let { session ->
+        val displayTitle = session.title.ifBlank { tr("Без названия", "Untitled") }
         AlertDialog(
             onDismissRequest = { sessionToDelete = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Удалить чат?", color = MaterialTheme.colorScheme.onSurface, fontSize = TypeScale.title) },
+            title = { Text(tr("Удалить чат?", "Delete chat?"), color = MaterialTheme.colorScheme.onSurface, fontSize = TypeScale.title) },
             text = {
                 Text(
-                    text = "«${session.title.ifBlank { "Без названия" }}» и вся его история будут удалены.",
+                    text = tr(
+                        "«$displayTitle» и вся его история будут удалены.",
+                        "\"$displayTitle\" and its entire history will be deleted."
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.label
                 )
@@ -493,12 +506,12 @@ fun AppDrawerContent(
                     onDeleteSession(session.id)
                     sessionToDelete = null
                 }) {
-                    Text("Удалить", color = MaterialTheme.colorScheme.error, fontSize = TypeScale.body)
+                    Text(tr("Удалить", "Delete"), color = MaterialTheme.colorScheme.error, fontSize = TypeScale.body)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { sessionToDelete = null }) {
-                    Text("Отмена", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = TypeScale.body)
+                    Text(tr("Отмена", "Cancel"), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = TypeScale.body)
                 }
             }
         )
@@ -559,7 +572,7 @@ private fun DrawerHeader(
                 ) {
                     Icon(
                         imageVector = RunnerIcons.Search,
-                        contentDescription = "Поиск по чатам",
+                        contentDescription = tr("Поиск по чатам", "Search chats"),
                         tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                         modifier = Modifier.size(19.dp)
                     )
@@ -646,7 +659,7 @@ fun InstructionProfileQuickSheet(
                 .padding(bottom = 20.dp)
         ) {
             Text(
-                text = "Профили инструкций",
+                text = tr("Профили инструкций", "Instruction profiles"),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = TypeScale.headline,
                 fontWeight = FontWeight.SemiBold
@@ -656,7 +669,9 @@ fun InstructionProfileQuickSheet(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 profiles.forEach { profile ->
                     val selected = profile.id == activeProfileId
-                    val subtitle = profile.instructions.trim().ifBlank { "Базовое поведение агента" }
+                    val subtitle = profile.localizedInstructions().trim().ifBlank {
+                        tr("Базовое поведение агента", "Default agent behavior")
+                    }
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -678,7 +693,7 @@ fun InstructionProfileQuickSheet(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = profile.title,
+                                    text = profile.localizedTitle(),
                                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     fontSize = TypeScale.body,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -698,7 +713,7 @@ fun InstructionProfileQuickSheet(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Icon(
                                     imageVector = RunnerIcons.Check,
-                                    contentDescription = "Активный профиль",
+                                    contentDescription = tr("Активный профиль", "Active profile"),
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -721,7 +736,7 @@ fun InstructionProfileQuickSheet(
                     .height(46.dp)
             ) {
                 Text(
-                    text = "Настроить профили",
+                    text = tr("Настроить профили", "Manage profiles"),
                     fontSize = TypeScale.body,
                     fontWeight = FontWeight.Medium
                 )
@@ -777,7 +792,7 @@ private fun SessionRow(
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onLongPress()
                     },
-                    onLongClickLabel = "Действия с чатом"
+                    onLongClickLabel = tr("Действия с чатом", "Chat actions")
                 )
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -785,7 +800,7 @@ private fun SessionRow(
             if (session.isPinned || isLiveSession) {
                 Icon(
                     imageVector = if (session.isPinned) RunnerIcons.PushPin else RunnerIcons.TouchApp,
-                    contentDescription = if (session.isPinned) "Закреплено" else "Live-сессия",
+                    contentDescription = if (session.isPinned) tr("Закреплено", "Pinned") else tr("Live-сессия", "Live session"),
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(15.dp)
                 )
@@ -793,11 +808,12 @@ private fun SessionRow(
             }
 
             Column(modifier = Modifier.weight(1f)) {
-                val cleanTitle = remember(session.title) {
+                val isEnglish = AppLocale.isEnglish
+                val cleanTitle = remember(session.title, isEnglish) {
                     if (session.title.startsWith("⚡ Live: ")) {
-                        session.title.removePrefix("⚡ Live: ").trim().ifBlank { "Live-сессия" }
+                        session.title.removePrefix("⚡ Live: ").trim().ifBlank { tr("Live-сессия", "Live session") }
                     } else {
-                        session.title.ifBlank { "Без названия" }
+                        session.title.ifBlank { tr("Без названия", "Untitled") }
                     }
                 }
                 Row(
@@ -874,11 +890,12 @@ private fun SessionActionsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptic = LocalHapticFeedback.current
-    val cleanTitle = remember(session.title) {
+    val isEnglish = AppLocale.isEnglish
+    val cleanTitle = remember(session.title, isEnglish) {
         if (session.title.startsWith("⚡ Live: ")) {
-            session.title.removePrefix("⚡ Live: ").trim().ifBlank { "Live-сессия" }
+            session.title.removePrefix("⚡ Live: ").trim().ifBlank { tr("Live-сессия", "Live session") }
         } else {
-            session.title.ifBlank { "Без названия" }
+            session.title.ifBlank { tr("Без названия", "Untitled") }
         }
     }
 
@@ -905,7 +922,7 @@ private fun SessionActionsSheet(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = if (session.isPinned) "Закреплён · $timeLabel" else timeLabel,
+                text = if (session.isPinned) tr("Закреплён · $timeLabel", "Pinned · $timeLabel") else timeLabel,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption
             )
@@ -915,7 +932,7 @@ private fun SessionActionsSheet(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DrawerSheetActionRow(
                     icon = RunnerIcons.PushPin,
-                    label = if (session.isPinned) "Открепить" else "Закрепить",
+                    label = if (session.isPinned) tr("Открепить", "Unpin") else tr("Закрепить", "Pin"),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onTogglePin()
@@ -923,7 +940,7 @@ private fun SessionActionsSheet(
                 )
                 DrawerSheetActionRow(
                     icon = RunnerIcons.Edit,
-                    label = "Переименовать",
+                    label = tr("Переименовать", "Rename"),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onRename()
@@ -931,7 +948,7 @@ private fun SessionActionsSheet(
                 )
                 DrawerSheetActionRow(
                     icon = RunnerIcons.Delete,
-                    label = "Удалить",
+                    label = tr("Удалить", "Delete"),
                     isDestructive = true,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1014,7 +1031,7 @@ private fun RenameSessionDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("Переименовать чат", color = MaterialTheme.colorScheme.onSurface, fontSize = TypeScale.title) },
+        title = { Text(tr("Переименовать чат", "Rename chat"), color = MaterialTheme.colorScheme.onSurface, fontSize = TypeScale.title) },
         text = {
             TextField(
                 value = title,
@@ -1035,12 +1052,12 @@ private fun RenameSessionDialog(
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(title) }) {
-                Text("Сохранить", color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.body)
+                Text(tr("Сохранить", "Save"), color = MaterialTheme.colorScheme.primary, fontSize = TypeScale.body)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Отмена", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = TypeScale.body)
+                Text(tr("Отмена", "Cancel"), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = TypeScale.body)
             }
         }
     )
@@ -1083,7 +1100,7 @@ private fun SlimSearchBar(
             ) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "Поиск по чатам",
+                        text = tr("Поиск по чатам", "Search chats"),
                         color = MaterialTheme.colorScheme.outline,
                         fontSize = TypeScale.label
                     )
@@ -1093,6 +1110,7 @@ private fun SlimSearchBar(
                     onValueChange = onQueryChange,
                     singleLine = true,
                     textStyle = TextStyle(
+                        fontFamily = GoogleSans,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = TypeScale.label,
                         fontWeight = FontWeight.Normal
@@ -1110,7 +1128,7 @@ private fun SlimSearchBar(
             ) {
                 Icon(
                     imageVector = RunnerIcons.Close,
-                    contentDescription = "Закрыть поиск",
+                    contentDescription = tr("Закрыть поиск", "Close search"),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp)
                 )

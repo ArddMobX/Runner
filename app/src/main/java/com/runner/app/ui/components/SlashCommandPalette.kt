@@ -32,6 +32,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runner.app.ui.commands.SlashCommand
+import com.runner.app.ui.commands.SlashCommandGroup
+import com.runner.app.util.AppLocale
+import com.runner.app.util.tr
 
 /**
  * Палитра команд над полем ввода.
@@ -65,7 +68,7 @@ fun SlashCommandPalette(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "КОМАНДЫ",
+                    text = tr("КОМАНДЫ", "COMMANDS"),
                     color = MaterialTheme.colorScheme.outline,
                     fontSize = TypeScale.micro,
                     fontWeight = FontWeight.SemiBold,
@@ -74,7 +77,7 @@ fun SlashCommandPalette(
                 )
                 if (isRunning) {
                     Text(
-                        text = "сейчас только /stop и /help",
+                        text = tr("сейчас только /stop и /help", "only /stop and /help while running"),
                         color = MaterialTheme.colorScheme.outline,
                         fontSize = TypeScale.micro
                     )
@@ -132,6 +135,7 @@ private fun CommandPaletteRow(
 
         Spacer(modifier = Modifier.width(10.dp))
 
+        val argsHint = formatSlashCommandArgsHint(command)
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -145,9 +149,9 @@ private fun CommandPaletteRow(
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace
                 )
-                if (!command.argsHint.isNullOrBlank()) {
+                if (!argsHint.isNullOrBlank()) {
                     Text(
-                        text = " ${command.argsHint}",
+                        text = " $argsHint",
                         color = MaterialTheme.colorScheme.outline,
                         fontSize = TypeScale.caption,
                         fontFamily = FontFamily.Monospace
@@ -155,12 +159,59 @@ private fun CommandPaletteRow(
                 }
             }
             Text(
-                text = command.description,
+                text = formatSlashCommandDescription(command),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.caption,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+internal fun formatSlashCommandGroupLabel(group: SlashCommandGroup): String = when (group) {
+    SlashCommandGroup.TASK -> tr(group.label, "Task")
+    SlashCommandGroup.CHAT -> tr(group.label, "Chat")
+    SlashCommandGroup.MODES -> tr(group.label, "Modes")
+    SlashCommandGroup.CUSTOM -> tr(group.label, "Custom")
+    SlashCommandGroup.HELP -> tr(group.label, "Help")
+}
+
+internal fun formatSlashCommandDescription(command: SlashCommand): String {
+    if (!AppLocale.isEnglish || command.isCustom) return command.description
+    return when (command.name) {
+        "help" -> "Show all commands"
+        "new" -> "Start a fresh chat"
+        "plan" -> "Create a plan before executing"
+        "search" -> "Search the web and answer directly"
+        "model" -> "Switch provider or model"
+        "live" -> "Toggle Live Mode"
+        "stop" -> "Stop the current task"
+        "status" -> "Provider, model, context, and active modes"
+        "tools" -> "Show tools currently available to the agent"
+        "undo" -> "Undo the last reversible action"
+        "rename" -> "Rename the current chat"
+        "sessions" -> "Open saved chat history"
+        "compact" -> "Replace history with a concise summary"
+        "export" -> "Export chat as Markdown"
+        "diff" -> "Show file changes from this session"
+        "fork" -> "Duplicate chat and continue in a branch"
+        "init" -> "Create RUNNER.md in the working folder"
+        "readonly" -> "Disable file changes and shell commands"
+        "dryrun" -> "Plan first without making changes"
+        "think" -> "Enable model reasoning"
+        else -> command.description
+    }
+}
+
+internal fun formatSlashCommandArgsHint(command: SlashCommand): String? {
+    val raw = command.argsHint ?: return null
+    if (!AppLocale.isEnglish || command.isCustom) return raw
+    return when (command.name) {
+        "plan" -> "task"
+        "search" -> "query"
+        "rename" -> "new name"
+        "compact" -> "what to keep"
+        else -> raw
     }
 }

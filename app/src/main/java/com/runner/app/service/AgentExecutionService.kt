@@ -16,6 +16,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.runner.app.MainActivity
 import com.runner.app.R
+import com.runner.app.util.tr
 
 /**
  * Фоновая служба переднего плана (Foreground Service) с типом dataSync.
@@ -26,7 +27,7 @@ class AgentExecutionService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
-    private var currentStatusText: String = "Выполняется…"
+    private var currentStatusText: String? = null
 
     private val renewHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val renewRunnable = object : Runnable {
@@ -72,7 +73,7 @@ class AgentExecutionService : Service() {
                 if (!status.isNullOrBlank() && activeTasks.get() > 0) {
                     currentStatusText = status
                     val manager = getSystemService(NotificationManager::class.java)
-                    manager?.notify(NOTIFICATION_ID, createNotification(currentStatusText))
+                    manager?.notify(NOTIFICATION_ID, createNotification(status))
                 }
             }
             ACTION_START -> {
@@ -80,7 +81,7 @@ class AgentExecutionService : Service() {
                 if (!status.isNullOrBlank()) {
                     currentStatusText = status
                 }
-                val notification = createNotification(currentStatusText)
+                val notification = createNotification(currentStatusText ?: defaultStatusText())
                 // Сначала всегда выполняем startForeground(), чтобы соблюсти 5-секундный
                 // контракт startForegroundService() даже если задача успела завершиться
                 // до доставки этого Intent.
@@ -99,7 +100,7 @@ class AgentExecutionService : Service() {
                 if (shouldStopServiceOnRelease()) {
                     stopForegroundAndSelf()
                 } else if (wakeLock == null) {
-                    val notification = createNotification(currentStatusText)
+                    val notification = createNotification(currentStatusText ?: defaultStatusText())
                     if (startForegroundSafely(notification)) {
                         acquireLocks()
                         scheduleLockRenewal()
@@ -245,14 +246,19 @@ class AgentExecutionService : Service() {
         super.onDestroy()
     }
 
+    private fun defaultStatusText(): String = tr("Выполняется…", "Running…")
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Выполнение задач агента",
+                tr("Выполнение задач агента", "Agent task execution"),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Показывает статус задачи, пока Runner работает в фоне"
+                description = tr(
+                    "Показывает статус задачи, пока Runner работает в фоне",
+                    "Shows task progress while Runner works in the background"
+                )
                 setShowBadge(false)
             }
             val manager = getSystemService(NotificationManager::class.java)
@@ -282,7 +288,7 @@ class AgentExecutionService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Runner выполняет задачу…")
+            .setContentTitle(tr("Runner выполняет задачу…", "Runner is working…"))
             .setContentText(statusText)
             .setSubText("Runner")
             .setSmallIcon(R.drawable.ic_qs_runner)
@@ -291,7 +297,7 @@ class AgentExecutionService : Service() {
             .setContentIntent(pendingOpenApp)
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
-                "Остановить",
+                tr("Остановить", "Stop"),
                 pendingStop
             )
             .build()
@@ -373,7 +379,7 @@ class AgentExecutionService : Service() {
             activeTasks.set(0)
         }
 
-        fun start(context: Context, status: String = "Выполняется…") {
+        fun start(context: Context, status: String = tr("Выполняется…", "Running…")) {
             markTaskStarted()
             try {
                 val intent = Intent(context, AgentExecutionService::class.java).apply {

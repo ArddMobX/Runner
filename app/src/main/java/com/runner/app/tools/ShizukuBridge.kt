@@ -12,6 +12,7 @@ import com.runner.app.service.ShizukuExecProtocol
 import com.runner.app.service.ShizukuExecResult
 import com.runner.app.service.ShizukuShellUserService
 import com.runner.app.shizuku.IShizukuShellService
+import com.runner.app.util.tr
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -286,7 +287,7 @@ object ShizukuBridge {
         termuxEnabled: Boolean = false,
         shouldStop: () -> Boolean = { false }
     ): String {
-        if (command.isBlank()) return "Ошибка: команда не задана."
+        if (command.isBlank()) return tr("Ошибка: команда не задана.", "Error: command is empty.")
 
         val nativeStatus = refreshStatus(context)
         val termuxInstalled = TermuxBridge.isInstalled(context)
@@ -311,8 +312,12 @@ object ShizukuBridge {
                     Log.w(TAG, "Прямой Binder недоступен, пробую резервный путь через rish в Termux")
                     runViaTermuxRish(context, command, timeoutSeconds, shouldStop)
                 } else {
-                    "Не удалось подключиться к Shizuku UserService. Откройте приложение Shizuku, " +
-                            "убедитесь, что сервис запущен, и проверьте разрешение для Runner."
+                    tr(
+                        "Не удалось подключиться к Shizuku UserService. Откройте приложение Shizuku, " +
+                                "убедитесь, что сервис запущен, и проверьте разрешение для Runner.",
+                        "Failed to connect to Shizuku UserService. Open Shizuku, make sure the service is running, " +
+                                "and verify Runner's permission."
+                    )
                 }
             }
 
@@ -326,7 +331,7 @@ object ShizukuBridge {
                     nativeStatus = nativeStatus,
                     termuxEnabled = termuxEnabled,
                     termuxInstalled = termuxInstalled
-                ) ?: "Shizuku недоступен."
+                ) ?: tr("Shizuku недоступен.", "Shizuku is unavailable.")
             }
         }
     }
@@ -337,7 +342,7 @@ object ShizukuBridge {
         timeoutSeconds: Int,
         shouldStop: () -> Boolean
     ): String? {
-        if (shouldStop()) return "Остановлено пользователем."
+        if (shouldStop()) return tr("Остановлено пользователем.", "Stopped by user.")
         val service = getOrBindService(context) ?: return null
         val taskId = UUID.randomUUID().toString()
         val safeTimeout = timeoutSeconds.coerceIn(5, ShizukuShellUserService.MAX_TIMEOUT_SECONDS)
@@ -462,8 +467,12 @@ object ShizukuBridge {
             shouldStop = shouldStop
         )
         if (output.contains("RISH_NOT_FOUND")) {
-            return "Прямой доступ Shizuku не выдан, а резервный rish не найден в Termux. " +
-                    "Откройте Настройки → Мосты и доступ → «Выдать доступ Shizuku» (Termux больше не нужен)."
+            return tr(
+                "Прямой доступ Shizuku не выдан, а резервный rish не найден в Termux. " +
+                        "Откройте Настройки → Мосты и доступ → «Выдать доступ Shizuku» (Termux больше не нужен).",
+                "Direct Shizuku access isn't granted and fallback rish wasn't found in Termux. " +
+                        "Open Settings → Bridges & access → \"Grant Shizuku access\" (Termux is no longer required)."
+            )
         }
         return output
     }
@@ -529,7 +538,10 @@ object ShizukuBridge {
         termuxInstalled: Boolean
     ): String? {
         if (!shizukuEnabled) {
-            return "Ошибка: Shizuku-мост выключен. Включите его в настройках агента."
+            return tr(
+                "Ошибка: Shizuku-мост выключен. Включите его в настройках агента.",
+                "Error: Shizuku bridge is disabled. Enable it in Agent settings."
+            )
         }
         val transport = selectTransport(
             nativeState = nativeStatus.state,
@@ -541,19 +553,32 @@ object ShizukuBridge {
 
         return when (nativeStatus.state) {
             ShizukuState.NOT_INSTALLED ->
-                "Ошибка: Shizuku не установлен. Установите Shizuku (shizuku.rikka.app) и запустите сервис."
+                tr(
+                    "Ошибка: Shizuku не установлен. Установите Shizuku (shizuku.rikka.app) и запустите сервис.",
+                    "Error: Shizuku is not installed. Install Shizuku (shizuku.rikka.app) and start the service."
+                )
 
             ShizukuState.SERVICE_NOT_RUNNING ->
-                "Ошибка: сервис Shizuku не запущен. Откройте приложение Shizuku и запустите его " +
-                        "через беспроводную отладку или root."
+                tr(
+                    "Ошибка: сервис Shizuku не запущен. Откройте приложение Shizuku и запустите его " +
+                            "через беспроводную отладку или root.",
+                    "Error: Shizuku service is not running. Open Shizuku and start it via Wireless debugging or root."
+                )
 
             ShizukuState.PRE_V11_UNSUPPORTED ->
-                "Ошибка: установлена устаревшая версия Shizuku (ниже v11). Обновите Shizuku " +
-                        "или включите Termux-мост для резервного пути через rish."
+                tr(
+                    "Ошибка: установлена устаревшая версия Shizuku (ниже v11). Обновите Shizuku " +
+                            "или включите Termux-мост для резервного пути через rish.",
+                    "Error: outdated Shizuku version (< v11). Update Shizuku or enable the Termux bridge for the rish fallback."
+                )
 
             ShizukuState.PERMISSION_REQUIRED ->
-                "Ошибка: у Runner нет разрешения Shizuku. Откройте Настройки → Мосты и доступ → " +
-                        "«Выдать доступ» (Termux не требуется)."
+                tr(
+                    "Ошибка: у Runner нет разрешения Shizuku. Откройте Настройки → Мосты и доступ → " +
+                            "«Выдать доступ» (Termux не требуется).",
+                    "Error: Runner doesn't have Shizuku permission. Open Settings → Bridges & access → " +
+                            "\"Grant access\" (Termux is not required)."
+                )
 
             ShizukuState.READY -> null
         }
@@ -565,34 +590,34 @@ object ShizukuBridge {
     ): String = when (status.state) {
         ShizukuState.READY -> {
             val priv = status.privilegeLabel?.let { " · $it" }.orEmpty()
-            "Подключён напрямую (Binder API$priv)"
+            tr("Подключён напрямую (Binder API$priv)", "Connected directly (Binder API$priv)")
         }
 
         ShizukuState.PERMISSION_REQUIRED -> {
             if (termuxFallbackAvailable) {
-                "Запущен · нужен прямой доступ (резерв: rish)"
+                tr("Запущен · нужен прямой доступ (резерв: rish)", "Running · direct access needed (fallback: rish)")
             } else {
-                "Shizuku запущен · нужен доступ для Runner"
+                tr("Shizuku запущен · нужен доступ для Runner", "Shizuku running · access needed for Runner")
             }
         }
 
         ShizukuState.SERVICE_NOT_RUNNING -> {
             if (termuxFallbackAvailable) {
-                "Сервис Shizuku не запущен (резерв: rish)"
+                tr("Сервис Shizuku не запущен (резерв: rish)", "Shizuku service not running (fallback: rish)")
             } else {
-                "Установлен, но сервис не запущен"
+                tr("Установлен, но сервис не запущен", "Installed, service not running")
             }
         }
 
         ShizukuState.PRE_V11_UNSUPPORTED -> {
             if (termuxFallbackAvailable) {
-                "Старый Shizuku (< v11), резерв через rish"
+                tr("Старый Shizuku (< v11), резерв через rish", "Outdated Shizuku (< v11), fallback via rish")
             } else {
-                "Устаревшая версия Shizuku (нужна v11+)"
+                tr("Устаревшая версия Shizuku (нужна v11+)", "Outdated Shizuku (v11+ required)")
             }
         }
 
-        ShizukuState.NOT_INSTALLED -> "Shizuku не установлен"
+        ShizukuState.NOT_INSTALLED -> tr("Shizuku не установлен", "Shizuku not installed")
     }
 
     internal fun formatNativeResult(
@@ -603,7 +628,7 @@ object ShizukuBridge {
         val shown = clean.take(MAX_SHOWN_OUTPUT)
         if (result.cancelled) {
             return buildString {
-                append("Остановлено пользователем.")
+                append(tr("Остановлено пользователем.", "Stopped by user."))
                 if (shown.isNotBlank()) {
                     append("\nSTDOUT:\n```\n").append(shown).append("\n```")
                 }
@@ -611,21 +636,26 @@ object ShizukuBridge {
         }
         if (result.timedOut) {
             return buildString {
-                append("Ошибка: команда Shizuku превысила таймаут ($timeoutSeconds сек) и была остановлена.")
+                append(
+                    tr(
+                        "Ошибка: команда Shizuku превысила таймаут ($timeoutSeconds сек) и была остановлена.",
+                        "Error: Shizuku command timed out (${timeoutSeconds}s) and was stopped."
+                    )
+                )
                 if (shown.isNotBlank()) {
-                    append("\nЧастичный вывод:\n```\n").append(shown).append("\n```")
+                    append(tr("\nЧастичный вывод:\n```\n", "\nPartial output:\n```\n")).append(shown).append("\n```")
                 }
             }
         }
         return buildString {
-            append("Выполнено (код ${result.exitCode}) [Shizuku]:")
+            append(tr("Выполнено (код ${result.exitCode}) [Shizuku]:", "Done (exit ${result.exitCode}) [Shizuku]:"))
             if (shown.isNotBlank()) {
                 append("\nSTDOUT:\n```\n").append(shown).append("\n```")
             } else {
-                append("\n[Вывод пуст]")
+                append(tr("\n[Вывод пуст]", "\n[No output]"))
             }
             if (clean.length > shown.length || result.truncated) {
-                append("\n[Вывод обрезан по лимиту]")
+                append(tr("\n[Вывод обрезан по лимиту]", "\n[Output truncated]"))
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.runner.app.data
 
+import com.runner.app.util.tr
 import kotlin.math.abs
 
 /**
@@ -29,6 +30,26 @@ enum class ReasoningEffort(
 
     /** true для глубокого анализа (high / xhigh / max). */
     val isDeep: Boolean get() = this == HIGH || this == XHIGH || this == MAX
+
+    fun localizedTitle(): String = when (this) {
+        NONE -> tr(title, "Off")
+        else -> title
+    }
+
+    fun localizedShortLabel(): String = when (this) {
+        NONE -> tr("Выкл", "Off")
+        else -> shortLabel
+    }
+
+    fun localizedSubtitle(): String = when (this) {
+        NONE -> tr(subtitle, "No reasoning, fastest response")
+        MINIMAL -> tr(subtitle, "Light verification before answering")
+        LOW -> tr(subtitle, "Fast and token-efficient")
+        MEDIUM -> tr(subtitle, "Balanced speed and depth")
+        HIGH -> tr(subtitle, "Deep analysis and complex coding")
+        XHIGH -> tr(subtitle, "Maximum depth for hard tasks")
+        MAX -> tr(subtitle, "Highest reasoning budget")
+    }
 
     companion object {
         fun fromApiValue(raw: String?): ReasoningEffort? {

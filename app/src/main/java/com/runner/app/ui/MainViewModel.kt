@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.runner.app.service.AgentExecutionService
 import com.runner.app.service.RunnerAccessibilityService
+import com.runner.app.util.AppLocale
 import com.runner.app.util.CrashReportManager
 import com.runner.app.util.DocumentExtractor
 import com.runner.app.util.HapticManager
@@ -22,6 +23,7 @@ import com.runner.app.util.SomVisionPolicy
 import com.runner.app.util.TaskNotificationManager
 import com.runner.app.util.VoiceManager
 import com.runner.app.util.VoiceOption
+import com.runner.app.util.tr
 import com.runner.app.data.AIResponseResult
 import com.runner.app.data.AppSettings
 import com.runner.app.data.AppThemeMode
@@ -266,7 +268,8 @@ private const val CAPABILITY_NUDGE_TEXT =
 private val CAPABILITY_REFUSAL_MARKERS = listOf(
     "нет доступа", "не имею доступа", "нет прав", "не могу", "не умею",
     "не поддерживается", "невозможно", "не разрешено", "не удалось",
-    "access denied", "not supported", "cannot", "can't"
+    "access denied", "not supported", "cannot", "can't",
+    "don't have access", "do not have access", "no permission", "not allowed", "unable to"
 )
 
 private val ACTIONABLE_PROMPT_HINTS = listOf(
@@ -275,7 +278,13 @@ private val ACTIONABLE_PROMPT_HINTS = listOf(
     "установи", "скачай", "почини", "исправь", "собери", "настрой", "выполни",
     "покажи", "позвони", "набери", "отправь", "скинь", "прочитай", "разбери",
     "проанализируй", "сравни", "сгенерируй", "термукс", "termux", "shell", "команд",
-    "файл", "папк", "скрипт", "сценарий", "ролик", "видео"
+    "файл", "папк", "скрипт", "сценарий", "ролик", "видео",
+    "open ", "launch ", "start ", "enable ", "disable ", "turn on", "turn off",
+    "find ", "search ", "check ", "look up", "create ", "write ", "delete ",
+    "remove ", "move ", "copy ", "install ", "download ", "fix ", "build ",
+    "configure ", "run ", "execute ", "show ", "call ", "dial ", "send ",
+    "read ", "analyze ", "compare ", "generate ", "file", "folder", "script",
+    "command", "video"
 )
 
 /** Ответ похож на отказ, а не на содержательный финал. */
@@ -304,11 +313,15 @@ internal fun looksActionable(prompt: String): Boolean {
  * агент выполнит его молча. Компромисс - диалога нет, но факт остаётся
  * в истории: пометка видна в свёрнутой строке карточки и в подробностях.
  */
-private const val UNTRUSTED_AUTONOMOUS_NOTE =
+private fun untrustedAutonomousNote(): String = tr(
     "⚠ АРГУМЕНТЫ ИЗ ПРОЧИТАННОГО ТЕКСТА. Эта операция собрана из строк, которые агент " +
             "прочитал в файле или буфере обмена, и выполнена без вопроса, потому что включён " +
             "автономный режим в рабочей папке. Диалог в этом режиме не показывается намеренно. " +
-            "Если такая операция не ожидалась, проверьте источник и отмените её."
+            "Если такая операция не ожидалась, проверьте источник и отмените её.",
+    "⚠ ARGUMENTS FROM UNTRUSTED CONTENT. This action used values read from a file or clipboard " +
+            "and ran without prompting because autonomous mode in the working folder is enabled. " +
+            "If this action was unexpected, check the source and undo it."
+)
 
 /**
  * Минимальная длина значения, которое план может предодобрить подстрокой.
@@ -330,6 +343,8 @@ private val NO_PLAN_EXACT = setOf(
     "доброе утро", "спасибо", "пожалуйста", "пока", "до свидания",
     "как дела", "как ты", "кто ты", "что ты умеешь", "что умеешь",
     "помощь", "help", "hi", "hello", "hey", "thanks", "thank you", "bye",
+    "good morning", "good afternoon", "good evening", "please", "got it",
+    "continue", "go ahead", "who are you", "what can you do",
     "ок", "ok", "ага", "понятно", "ясно", "хорошо", "давай", "продолжай",
     "ага", "угу"
 )
@@ -337,7 +352,8 @@ private val NO_PLAN_EXACT = setOf(
 /** Короткие приветственные маркеры внутри очень коротких сообщений. */
 private val NO_PLAN_CONTAINS = listOf(
     "привет", "здравствуй", "здравствуйте", "добрый день", "добрый вечер",
-    "доброе утро", "спасибо", "благодарю", "hello", "hi there"
+    "доброе утро", "спасибо", "благодарю", "hello", "hi there",
+    "good morning", "good afternoon", "good evening", "thank you"
 )
 
 /**
@@ -373,7 +389,8 @@ internal fun shouldPlanLive(text: String): Boolean {
 /** Одно действие, без «и потом ещё вот это». */
 private val SIMPLE_LIVE_START = Regex(
     """^(открой|открыть|запусти|запустить|включи|включить|выключи|выключить|""" +
-            """нажми|нажать|перейди|перейти|покажи|показать)\b""",
+            """нажми|нажать|перейди|перейти|покажи|показать|""" +
+            """open|launch|enable|disable|turn on|turn off|tap|click|press|go to|show)\b""",
     RegexOption.IGNORE_CASE
 )
 
@@ -381,7 +398,10 @@ private val SIMPLE_LIVE_COMPLEX = listOf(
     " и ", ",", " потом ", " затем ", " после ",
     " найди", " напиши", " отправь", " удали", " создай", " проверь",
     " сравни", " выбери", " заполни", " закажи", " купи", " скачай",
-    " установи", " скрипт", " команд", " shell", " терминал"
+    " установи", " скрипт", " команд", " shell", " терминал",
+    " and ", " then ", " after ", " find", " write", " send", " delete",
+    " create", " check", " compare", " choose", " fill", " order", " buy",
+    " download", " install", " script", " command", " terminal"
 )
 
 private fun isSimpleLiveTask(clean: String): Boolean {
@@ -397,7 +417,11 @@ private val PLAN_ACTION_HINTS = listOf(
     "перемест", "переимен", "скопир", "создай", "разбери", "сортиру",
     "запиши", "перезапиши", "допиши",
     "упаку", "распаку",
-    "shell", "терминал", "команд", "выполни", "запусти", "скрипт"
+    "shell", "терминал", "команд", "выполни", "запусти", "скрипт",
+    "plan", "step by step", "delete", "remove", "erase", "clean",
+    "move", "rename", "copy", "create", "organize", "sort",
+    "write", "overwrite", "append", "zip", "unzip", "extract", "archive",
+    "terminal", "command", "execute", "run ", "script"
 )
 
 /**
@@ -787,7 +811,10 @@ private fun sha256Hex(value: String): String = try {
 }
 
 /** Признаки ошибки в выводе инструмента, проверяются по началу любой строки. */
-private val TOOL_ERROR_PREFIXES = listOf("Ошибка", "Не удалось", "Не могу", "Запрещено")
+private val TOOL_ERROR_PREFIXES = listOf(
+    "Ошибка", "Не удалось", "Не могу", "Запрещено",
+    "Error", "Termux error", "Failed", "Cannot", "Forbidden", "Security block", "Missing permission"
+)
 
 /** Признак строки с неперехваченным Java/Kotlin-исключением в выводе инструмента. */
 private val UNCAUGHT_EXCEPTION_LINE =
@@ -835,7 +862,7 @@ internal fun looksLikeToolError(output: String): Boolean {
     return false
 }
 
-private val SHELL_NONZERO_EXIT = Regex("""^Выполнено \(код [1-9]\d*\)""")
+private val SHELL_NONZERO_EXIT = Regex("""^(?:Выполнено \(код|Done \(exit) [1-9]\d*\)""")
 
 /**
  * Аргумент похож на строку из недоверенного вывода?
@@ -930,6 +957,17 @@ private const val PLAN_SYSTEM_PROMPT = """
 - Если задача решается одним текстовым ответом без инструментов, выведи одну строку: БЕЗ_ИНСТРУМЕНТОВ.
 """
 
+private const val PLAN_SYSTEM_PROMPT_EN = """
+You are the planner for the Runner Android mobile agent. Break the user's request into a step-by-step tool plan.
+Available tools: list_dir, get_folder_summary, read_file, write_file, delete_file, create_dir, move_file, copy_file, search_files, create_archive, extract_archive, organize_downloads, get_storage_summary, find_largest_files, find_junk_files, clipboard_read, clipboard_write, run_shell_command, termux_run, shizuku_run, open_app, open_url.
+Output rules:
+- Output ONLY a numbered list of steps, one per line: "1. tool_name - what to do".
+- Use only tools from the list above.
+- Use absolute paths starting with /storage/emulated/0, and for run_shell_command include the full command.
+- No preamble, explanations, or closing remarks.
+- If the request can be answered directly in text without tools, output a single line: NO_TOOLS.
+"""
+
 /**
  * План для Live-задачи. Отличается от обычного: перечисляет инструменты
  * экрана и требует критерий успеха, по которому потом проверяется финиш.
@@ -944,6 +982,18 @@ private const val LIVE_PLAN_SYSTEM_PROMPT = """
 - Для поиска и открытия предпочитай open_app или open_url с готовой ссылкой.
 - Последней строкой выведи: "Критерий успеха: ..." - как проверить, что задача выполнена.
 - Никаких вступлений и пояснений.
+"""
+
+private const val LIVE_PLAN_SYSTEM_PROMPT_EN = """
+You are the Live-task planner for the Runner Android agent. The agent controls the Android screen via Accessibility.
+Available tools: ui_inspect, ui_click, ui_long_click, ui_type, ui_scroll, ui_global_action, ui_wait, ui_wait_for, ui_target, open_app, open_url, web_search, web_fetch, ui_finish.
+Output rules:
+- Output 3-6 steps, one per line: "1. tool_name - what to do".
+- The plan is a starting guide, not a fixed script. Keep working until the success criteria are met.
+- Never invent UI elements: call ui_inspect first, then act.
+- Prefer open_app or open_url with a direct URL when searching or opening apps.
+- On the final line output: "Success criteria: ..." explaining how to verify completion.
+- No preamble or extra commentary.
 """
 
 data class ChatMessage(
@@ -1172,9 +1222,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         put("role", "system")
                         put(
                             "content",
-                            "Ты корректор распознанной речи. Расставь знаки препинания (запятые, точки, вопросы, двоеточия, тире), " +
-                                "заглавные буквы и границы предложений. Не меняй смысл, не добавляй и не удаляй факты, " +
-                                "не отвечай на сам текст. Верни только исправленный текст без пояснений и кавычек."
+                            tr(
+                                "Ты корректор распознанной речи. Расставь знаки препинания (запятые, точки, вопросы, двоеточия, тире), " +
+                                    "заглавные буквы и границы предложений. Не меняй смысл, не добавляй и не удаляй факты, " +
+                                    "не отвечай на сам текст. Верни только исправленный текст без пояснений и кавычек.",
+                                "You are a speech-to-text proofreader. Fix punctuation (commas, periods, question marks, colons, dashes), " +
+                                    "capitalization, and sentence boundaries while preserving the original wording and meaning. " +
+                                    "Do not add or remove facts, and do not answer the prompt. Return only the corrected text with no commentary or quotes."
+                            )
                         )
                     })
                     put(JSONObject().apply {
@@ -1241,7 +1296,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val availableVoices: StateFlow<List<VoiceOption>> = voiceManager.availableVoices
 
-    fun previewTtsVoice(text: String = "Привет! Это проверка голоса в Runner.") {
+    fun previewTtsVoice(
+        text: String = tr("Привет! Это проверка голоса в Runner.", "Hi! This is a Runner voice check.")
+    ) {
         voiceManager.previewVoice(text)
     }
 
@@ -1288,7 +1345,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     TaskNotificationManager.notifyConfirmationRequired(
                         getApplication(),
                         sessionId = currentSession,
-                        actionTitle = "Утверждение плана действий"
+                        actionTitle = tr("Утверждение плана действий", "Approve action plan")
                     )
                 }
             }
@@ -1477,13 +1534,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val summary = when {
                 outcome.restored == 0 && outcome.failed > 0 ->
-                    "Не удалось откатить операцию: файл недоступен " +
-                            "или его не удалось записать (занят другим приложением)."
+                    tr(
+                        "Не удалось откатить операцию: файл недоступен " +
+                                "или его не удалось записать (занят другим приложением).",
+                        "Failed to undo action: file is unavailable or locked by another app."
+                    )
                 outcome.renamedTo.isNotEmpty() ->
-                    "Возвращено объектов: ${outcome.restored}. " +
-                            "Исходное место было занято, поэтому файл получил новое имя: " +
-                            outcome.renamedTo.joinToString(", ")
-                else -> "Возвращено объектов: ${outcome.restored}."
+                    tr(
+                        "Возвращено объектов: ${outcome.restored}. " +
+                                "Исходное место было занято, поэтому файл получил новое имя: " +
+                                outcome.renamedTo.joinToString(", "),
+                        "Restored items: ${outcome.restored}. " +
+                                "Original path was taken, so it was renamed to: " +
+                                outcome.renamedTo.joinToString(", ")
+                    )
+                else -> tr("Возвращено объектов: ${outcome.restored}.", "Restored items: ${outcome.restored}.")
             }
             appendSystemInfo(summary, null)
 
@@ -1510,11 +1575,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .forEach { markTrashMessage(it) }
 
             val renamedNote = if (outcome.renamedTo.isNotEmpty()) {
-                " Часть файлов получила новое имя: исходные места были заняты."
+                tr(
+                    " Часть файлов получила новое имя: исходные места были заняты.",
+                    " Some files were renamed because their original paths were already taken."
+                )
             } else {
                 ""
             }
-            appendSystemInfo("Восстановлено объектов: ${outcome.restored}.$renamedNote", null)
+            appendSystemInfo(
+                tr("Восстановлено объектов: ${outcome.restored}.$renamedNote", "Restored items: ${outcome.restored}.$renamedNote"),
+                null
+            )
             refreshTrash()
         }
     }
@@ -1531,8 +1602,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val freed = withContext(Dispatchers.IO) { TrashStore.empty() }
             appendSystemInfo(
-                "Корзина очищена безвозвратно, освобождено ${ToolDispatcher.formatFileSize(freed)}. " +
-                        "Перемещённые файлы остались на своих местах, но откатить их больше нельзя.",
+                tr(
+                    "Корзина очищена безвозвратно, освобождено ${ToolDispatcher.formatFileSize(freed)}. " +
+                            "Перемещённые файлы остались на своих местах, но откатить их больше нельзя.",
+                    "Trash permanently emptied, freed ${ToolDispatcher.formatFileSize(freed)}. " +
+                            "Moved files stayed in place, but can no longer be undone."
+                ),
                 null
             )
             refreshTrash()
@@ -1602,7 +1677,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (_queuedMessages.value.size >= 5) {
-            appendSystemInfo("В очереди уже 5 сообщений — дождитесь выполнения или уберите лишние.", null)
+            appendSystemInfo(
+                tr(
+                    "В очереди уже 5 сообщений — дождитесь выполнения или уберите лишние.",
+                    "Queue already has 5 messages — wait for them to finish or remove some."
+                ),
+                null
+            )
             return false
         }
         _queuedMessages.value = _queuedMessages.value + QueuedMessage(
@@ -1820,7 +1901,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             sessionSwitchLock.withLock {
                 val emptySession = repository.getRecentEmptySession()
-                val session = emptySession ?: repository.createSession("Быстрый чат")
+                val session = emptySession ?: repository.createSession(tr("Быстрый чат", "Quick chat"))
                 loadSession(session.id)
             }
         }
@@ -1871,7 +1952,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         return try {
             if (repository.customCommandNameTaken(normalized, id)) {
-                "Команда /$normalized уже есть"
+                tr("Команда /$normalized уже есть", "Command /$normalized already exists")
             } else {
                 val existing = id?.let { repository.getCustomCommand(it) }
                 val now = System.currentTimeMillis()
@@ -1893,7 +1974,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            "Не удалось сохранить команду: ${e.message ?: e.javaClass.simpleName}"
+            tr(
+                "Не удалось сохранить команду: ${e.message ?: e.javaClass.simpleName}",
+                "Failed to save command: ${e.message ?: e.javaClass.simpleName}"
+            )
         }
     }
 
@@ -1914,7 +1998,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun buildChatMarkdown(): String {
         val provider = activeProvider.value
         return ChatMarkdownExporter.build(
-            title = _currentSessionTitle.value.ifBlank { ChatRepository.NEW_CHAT_TITLE },
+            title = _currentSessionTitle.value.ifBlank { ChatRepository.defaultNewChatTitle() },
             providerName = provider?.name.orEmpty(),
             modelName = provider?.activeModel.orEmpty(),
             messages = _messages.value
@@ -1924,16 +2008,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun createProjectInstructions() {
         val workingDir = _settings.value.defaultWorkingDir
         if (workingDir.isBlank()) {
-            appendSystemInfo("Сначала выберите рабочую папку проекта в настройках.", null)
+            appendSystemInfo(
+                tr("Сначала выберите рабочую папку проекта в настройках.", "Choose a project working folder in Settings first."),
+                null
+            )
             return
         }
         if (_settings.value.readOnlyMode) {
-            appendSystemInfo("В режиме «только чтение» нельзя создать файл инструкций.", null)
+            appendSystemInfo(
+                tr("В режиме «только чтение» нельзя создать файл инструкций.", "Cannot create instructions file in read-only mode."),
+                null
+            )
             return
         }
 
         viewModelScope.launch {
-            _currentStatus.value = "Создаю RUNNER.md"
+            _currentStatus.value = tr("Создаю RUNNER.md", "Creating RUNNER.md")
             try {
                 val result = withContext(Dispatchers.IO) {
                     ProjectInstructionsGenerator.create(java.io.File(workingDir))
@@ -1943,8 +2033,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 appendSystemInfo(
-                    "Не удалось создать ${ProjectInstructionsGenerator.FILE_NAME}: " +
-                            (e.message ?: e.javaClass.simpleName),
+                    tr(
+                        "Не удалось создать ${ProjectInstructionsGenerator.FILE_NAME}: " +
+                                (e.message ?: e.javaClass.simpleName),
+                        "Failed to create ${ProjectInstructionsGenerator.FILE_NAME}: " +
+                                (e.message ?: e.javaClass.simpleName)
+                    ),
                     null
                 )
             } finally {
@@ -1977,12 +2071,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     LiveAgentManager.reset()
                     loadSession(forked.id)
                 }
-                appendSystemInfo("Создана ветка диалога от выбранного сообщения.", null)
+                appendSystemInfo(
+                    tr("Создана ветка диалога от выбранного сообщения.", "Forked chat from the selected message."),
+                    null
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 appendSystemInfo(
-                    "Не удалось создать ветку: ${e.message ?: e.javaClass.simpleName}",
+                    tr(
+                        "Не удалось создать ветку: ${e.message ?: e.javaClass.simpleName}",
+                        "Failed to fork chat: ${e.message ?: e.javaClass.simpleName}"
+                    ),
                     null
                 )
             }
@@ -2027,7 +2127,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_isRunning.value) return
         val sessionId = _currentSessionId.value ?: return
         if (_messages.value.none { it.role != MessageRole.SYSTEM_INFO }) {
-            appendSystemInfo("Чат пуст, копировать нечего.", null)
+            appendSystemInfo(tr("Чат пуст, копировать нечего.", "Chat is empty, nothing to fork."), null)
             return
         }
 
@@ -2040,13 +2140,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } ?: return@withLock
                     LiveAgentManager.reset()
                     loadSession(forked.id)
-                    appendSystemInfo("Создана ветка: ${forked.title}", null)
+                    appendSystemInfo(tr("Создана ветка: ${forked.title}", "Created fork: ${forked.title}"), null)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 appendSystemInfo(
-                    "Не удалось создать ветку: ${e.message ?: e.javaClass.simpleName}",
+                    tr(
+                        "Не удалось создать ветку: ${e.message ?: e.javaClass.simpleName}",
+                        "Failed to fork chat: ${e.message ?: e.javaClass.simpleName}"
+                    ),
                     null
                 )
             }
@@ -2061,27 +2164,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_isRunning.value) return
         val sessionId = _currentSessionId.value
         if (sessionId == null) {
-            appendSystemInfo("Нет активного чата.", null)
+            appendSystemInfo(tr("Нет активного чата.", "No active chat."), null)
             return
         }
         val provider = activeProvider.value
         if (provider == null || provider.apiKey.isBlank()) {
             appendSystemInfo(
-                "Ключ провайдера не задан, сжать контекст не получится.",
+                tr(
+                    "Ключ провайдера не задан, сжать контекст не получится.",
+                    "Provider API key is not set; cannot compact context."
+                ),
                 MessageAction.OPEN_SETTINGS
             )
             return
         }
         val model = provider.activeModel
         if (model.isBlank()) {
-            appendSystemInfo("У провайдера ${provider.name} не выбрана модель.", MessageAction.OPEN_MODELS)
+            appendSystemInfo(
+                tr("У провайдера ${provider.name} не выбрана модель.", "No model selected for ${provider.name}."),
+                MessageAction.OPEN_MODELS
+            )
             return
         }
 
         val previousSummary = compactSummary?.takeIf { it.isNotBlank() }
         val transcript = buildCompactionTranscript(previousSummary)
         if (transcript.isBlank()) {
-            appendSystemInfo("В этом чате пока нечего сжимать.", null)
+            appendSystemInfo(tr("В этом чате пока нечего сжимать.", "Nothing to compact in this chat yet."), null)
             return
         }
 
@@ -2089,30 +2198,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val oldChars = contextForStorage().toString().length
         stopRequested = false
         _isRunning.value = true
-        _currentStatus.value = "Сжимаю контекст"
+        _currentStatus.value = tr("Сжимаю контекст", "Compacting context")
         _streamingText.value = ""
         _streamingReasoning.value = ""
         _streamStartedAt.value = System.currentTimeMillis()
-        AgentExecutionService.start(getApplication(), "Runner сжимает контекст…")
+        AgentExecutionService.start(
+            getApplication(),
+            tr("Runner сжимает контекст…", "Runner is compacting context…")
+        )
 
         viewModelScope.launch {
             try {
                 val summaryTokenLimit = (settings.contextBudgetChars / 8)
                     .coerceIn(512, COMPACT_SUMMARY_MAX_TOKENS)
                 val promptText = buildString {
-                    append("Сожми контекст диалога для продолжения работы. ")
-                    append("Сохрани факты, решения, пути, имена, результаты инструментов ")
-                    append("и незавершённые задачи. Не добавляй новые факты. ")
-                    append("Пиши по-русски, кратко, маркированным списком.\n")
-                    if (focus.isNotBlank()) {
-                        append("Особое внимание: ").append(focus.trim()).append("\n")
+                    if (AppLocale.isEnglish) {
+                        append("Summarize the conversation context to continue working. ")
+                        append("Keep key facts, decisions, file paths, names, tool results, ")
+                        append("and unfinished tasks. Do not invent new facts. ")
+                        append("Write concisely in English as bullet points.\n")
+                        if (focus.isNotBlank()) {
+                            append("Pay special attention to: ").append(focus.trim()).append("\n")
+                        }
+                        append("\nConversation:\n\n").append(transcript)
+                    } else {
+                        append("Сожми контекст диалога для продолжения работы. ")
+                        append("Сохрани факты, решения, пути, имена, результаты инструментов ")
+                        append("и незавершённые задачи. Не добавляй новые факты. ")
+                        append("Пиши по-русски, кратко, маркированным списком.\n")
+                        if (focus.isNotBlank()) {
+                            append("Особое внимание: ").append(focus.trim()).append("\n")
+                        }
+                        append("\nДиалог:\n\n").append(transcript)
                     }
-                    append("\nДиалог:\n\n").append(transcript)
                 }
                 val requestMessages = JSONArray().apply {
                     put(JSONObject().apply {
                         put("role", "system")
-                        put("content", "Ты сжимаешь историю работы агента. Верни только сводку, без вступления.")
+                        put(
+                            "content",
+                            tr(
+                                "Ты сжимаешь историю работы агента. Верни только сводку, без вступления.",
+                                "You summarize an agent conversation history. Return only the summary with no preamble."
+                            )
+                        )
                     })
                     put(JSONObject().apply {
                         put("role", "user")
@@ -2153,27 +2282,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val summary = when (result) {
                     is AIResponseResult.TextResult -> result.text.trim()
                     is AIResponseResult.Cancelled -> {
-                        appendSystemInfo("Сжатие остановлено.", null)
+                        appendSystemInfo(tr("Сжатие остановлено.", "Compaction stopped."), null)
                         return@launch
                     }
                     is AIResponseResult.Error -> {
-                        appendSystemInfo("Не удалось сжать контекст: ${result.message}", null)
+                        appendSystemInfo(
+                            tr("Не удалось сжать контекст: ${result.message}", "Failed to compact context: ${result.message}"),
+                            null
+                        )
                         return@launch
                     }
                     is AIResponseResult.ToolCallsResult -> {
                         appendSystemInfo(
-                            "Модель вернула вызов инструмента вместо сводки. Контекст не изменён.",
+                            tr(
+                                "Модель вернула вызов инструмента вместо сводки. Контекст не изменён.",
+                                "Model returned a tool call instead of a summary. Context unchanged."
+                            ),
                             null
                         )
                         return@launch
                     }
                 }
                 if (stopRequested) {
-                    appendSystemInfo("Сжатие остановлено.", null)
+                    appendSystemInfo(tr("Сжатие остановлено.", "Compaction stopped."), null)
                     return@launch
                 }
                 if (summary.isBlank()) {
-                    appendSystemInfo("Модель вернула пустую сводку. Контекст не изменён.", null)
+                    appendSystemInfo(
+                        tr(
+                            "Модель вернула пустую сводку. Контекст не изменён.",
+                            "Model returned an empty summary. Context unchanged."
+                        ),
+                        null
+                    )
                     return@launch
                 }
 
@@ -2195,15 +2336,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 persistContext(sessionId)
                 val newChars = contextForStorage().toString().length
                 appendSystemInfo(
-                    "Контекст сжат: было ${formatCommandCount(oldChars)} символов, " +
-                            "стало ${formatCommandCount(newChars)}. История в ленте сохранена.",
+                    tr(
+                        "Контекст сжат: было ${formatCommandCount(oldChars)} символов, " +
+                                "стало ${formatCommandCount(newChars)}. История в ленте сохранена.",
+                        "Context compacted: ${formatCommandCount(oldChars)} → " +
+                                "${formatCommandCount(newChars)} chars. Chat history preserved."
+                    ),
                     null
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 appendSystemInfo(
-                    "Не удалось сжать контекст: ${e.message ?: e.javaClass.simpleName}",
+                    tr(
+                        "Не удалось сжать контекст: ${e.message ?: e.javaClass.simpleName}",
+                        "Failed to compact context: ${e.message ?: e.javaClass.simpleName}"
+                    ),
                     null
                 )
             } finally {
@@ -2234,41 +2382,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val provider = activeProvider.value
         if (provider == null || provider.apiKey.isBlank()) {
             appendSystemInfo(
-                "Ключ провайдера не задан, не удалось подготовить сводку для нового чата.",
+                tr(
+                    "Ключ провайдера не задан, не удалось подготовить сводку для нового чата.",
+                    "Provider API key is not set; couldn't prepare summary for the new chat."
+                ),
                 if (provider != null) MessageAction.OPEN_PROVIDER else MessageAction.OPEN_SETTINGS
             )
             return
         }
         val model = provider.activeModel
         if (model.isBlank()) {
-            appendSystemInfo("У провайдера ${provider.name} не выбрана модель.", MessageAction.OPEN_MODELS)
+            appendSystemInfo(
+                tr("У провайдера ${provider.name} не выбрана модель.", "No model selected for ${provider.name}."),
+                MessageAction.OPEN_MODELS
+            )
             return
         }
 
         val settings = _settings.value
         stopRequested = false
         _isRunning.value = true
-        _currentStatus.value = "Готовлю сводку для нового чата"
+        _currentStatus.value = tr("Готовлю сводку для нового чата", "Preparing summary for new chat")
         _streamingText.value = ""
         _streamingReasoning.value = ""
         _streamStartedAt.value = System.currentTimeMillis()
-        AgentExecutionService.start(getApplication(), "Runner готовит сводку для нового чата…")
+        AgentExecutionService.start(
+            getApplication(),
+            tr("Runner готовит сводку для нового чата…", "Runner is preparing a summary for the new chat…")
+        )
 
         viewModelScope.launch {
             try {
                 val summaryTokenLimit = (settings.contextBudgetChars / 8)
                     .coerceIn(512, COMPACT_SUMMARY_MAX_TOKENS)
                 val promptText = buildString {
-                    append("Сожми контекст диалога для переноса в новый чат. ")
-                    append("Сохрани ключевые факты, решения, пути, имена, результаты инструментов ")
-                    append("и незавершённые задачи. Не добавляй новые факты. ")
-                    append("Пиши по-русски, кратко, маркированным списком.\n\nДиалог:\n\n")
-                    append(transcript)
+                    if (AppLocale.isEnglish) {
+                        append("Summarize the conversation context to carry over into a new chat. ")
+                        append("Keep key facts, decisions, file paths, names, tool results, ")
+                        append("and unfinished tasks. Do not invent new facts. ")
+                        append("Write concisely in English as bullet points.\n\nConversation:\n\n")
+                        append(transcript)
+                    } else {
+                        append("Сожми контекст диалога для переноса в новый чат. ")
+                        append("Сохрани ключевые факты, решения, пути, имена, результаты инструментов ")
+                        append("и незавершённые задачи. Не добавляй новые факты. ")
+                        append("Пиши по-русски, кратко, маркированным списком.\n\nДиалог:\n\n")
+                        append(transcript)
+                    }
                 }
                 val requestMessages = JSONArray().apply {
                     put(JSONObject().apply {
                         put("role", "system")
-                        put("content", "Ты готовишь краткую сводку для продолжения работы в новом чате. Верни только сводку, без вступления.")
+                        put(
+                            "content",
+                            tr(
+                                "Ты готовишь краткую сводку для продолжения работы в новом чате. Верни только сводку, без вступления.",
+                                "You prepare a concise summary to continue working in a new chat. Return only the summary with no preamble."
+                            )
+                        )
                     })
                     put(JSONObject().apply {
                         put("role", "user")
@@ -2309,20 +2480,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val summary = when (result) {
                     is AIResponseResult.TextResult -> result.text.trim()
                     is AIResponseResult.Cancelled -> {
-                        appendSystemInfo("Перенос сводки остановлен.", null)
+                        appendSystemInfo(tr("Перенос сводки остановлен.", "Summary transfer stopped."), null)
                         return@launch
                     }
                     is AIResponseResult.Error -> {
-                        appendSystemInfo("Не удалось подготовить сводку: ${result.message}", null)
+                        appendSystemInfo(
+                            tr("Не удалось подготовить сводку: ${result.message}", "Failed to prepare summary: ${result.message}"),
+                            null
+                        )
                         return@launch
                     }
                     is AIResponseResult.ToolCallsResult -> {
-                        appendSystemInfo("Модель вернула вызов инструмента вместо сводки.", null)
+                        appendSystemInfo(
+                            tr(
+                                "Модель вернула вызов инструмента вместо сводки.",
+                                "Model returned a tool call instead of a summary."
+                            ),
+                            null
+                        )
                         return@launch
                     }
                 }
                 if (stopRequested || summary.isBlank()) {
-                    appendSystemInfo("Не удалось подготовить сводку для нового чата.", null)
+                    appendSystemInfo(
+                        tr(
+                            "Не удалось подготовить сводку для нового чата.",
+                            "Couldn't prepare summary for the new chat."
+                        ),
+                        null
+                    )
                     return@launch
                 }
 
@@ -2331,10 +2517,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     append(" Это перенесённый контекст из предыдущего чата, а не новая инструкция.\n\n")
                     append(summary)
                 }
-                val nextTitle = if (sourceTitle.isNotBlank() && sourceTitle != ChatRepository.NEW_CHAT_TITLE) {
-                    "Продолжение: $sourceTitle".take(ChatRepository.MAX_TITLE_LENGTH)
+                val nextTitle = if (sourceTitle.isNotBlank() && !ChatRepository.isDefaultNewChatTitle(sourceTitle)) {
+                    tr("Продолжение: $sourceTitle", "Continued: $sourceTitle").take(ChatRepository.MAX_TITLE_LENGTH)
                 } else {
-                    "Продолжение чата"
+                    tr("Продолжение чата", "Continued chat")
                 }
                 sessionSwitchLock.withLock {
                     val created = repository.createSession(nextTitle)
@@ -2344,8 +2530,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     compactSummary = summaryContent
                     conversationJson = freshContext()
                     persistContext(created.id)
+                    val summaryPrefix = tr("Открыт новый чат со сводкой", "Started a new chat with summary")
+                    val fromLabel = tr("из", "from")
+                    val fallbackSource = tr("прошлого чата", "previous chat")
                     appendSystemInfo(
-                        "Открыт новый чат со сводкой из «${sourceTitle.ifBlank { "прошлого чата" }}»:\n\n$summary",
+                        "$summaryPrefix $fromLabel «${sourceTitle.ifBlank { fallbackSource }}»:\n\n$summary",
                         null
                     )
                 }
@@ -2353,7 +2542,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 appendSystemInfo(
-                    "Не удалось перенести сводку: ${e.message ?: e.javaClass.simpleName}",
+                    tr(
+                        "Не удалось перенести сводку: ${e.message ?: e.javaClass.simpleName}",
+                        "Failed to transfer summary: ${e.message ?: e.javaClass.simpleName}"
+                    ),
                     null
                 )
             } finally {
@@ -2676,7 +2868,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onResult: (String) -> Unit = {}
     ) {
         if (baseUrl.isBlank() || apiKey.isBlank()) {
-            onResult("Нужны Base URL и API-ключ")
+            onResult(tr("Нужны Base URL и API-ключ", "Base URL and API key are required"))
             return
         }
 
@@ -2701,9 +2893,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         provider.copy(models = models, selectedModel = selected)
                     )
                 }
-                onResult("Моделей: ${models.size}")
+                onResult(tr("Моделей: ${models.size}", "Models: ${models.size}"))
             }.onFailure { error ->
-                onResult("Не удалось загрузить модели: ${error.localizedMessage}")
+                onResult(
+                    tr(
+                        "Не удалось загрузить модели: ${error.localizedMessage}",
+                        "Failed to load models: ${error.localizedMessage}"
+                    )
+                )
             }
 
             _modelsLoadingFor.value = null
@@ -2746,11 +2943,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cleanUrl = baseUrl.trim()
         val cleanKey = apiKey.trim()
         if (cleanUrl.isBlank()) {
-            onResult(false, "Укажите Base URL")
+            onResult(false, tr("Укажите Base URL", "Enter a Base URL"))
             return
         }
         if (cleanKey.isBlank()) {
-            onResult(false, "Вставьте API-ключ")
+            onResult(false, tr("Вставьте API-ключ", "Paste your API key"))
             return
         }
 
@@ -2767,7 +2964,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             result.onSuccess { models ->
                 if (models.isEmpty()) {
-                    onResult(false, "Провайдер не вернул ни одной модели")
+                    onResult(false, tr("Провайдер не вернул ни одной модели", "Provider returned no models"))
                     return@onSuccess
                 }
                 val selected = provider.selectedModel
@@ -2784,7 +2981,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 providerStore.setActiveProviderId(provider.id)
                 _activeProviderId.value = provider.id
-                onResult(true, "Найдено моделей: ${models.size}")
+                onResult(true, tr("Найдено моделей: ${models.size}", "Found models: ${models.size}"))
             }.onFailure { error ->
                 onResult(false, onboardingConnectionMessage(error))
             }
@@ -2800,15 +2997,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun onboardingConnectionMessage(raw: String): String {
         val lower = raw.lowercase()
         return when {
-            "401" in raw -> "Ключ не подошёл. Проверьте, что он от этого провайдера."
-            "403" in raw -> "Провайдер ограничил доступ. Проверьте ключ, регион или VPN."
-            "429" in raw -> "Превышен лимит запросов. Подождите и попробуйте снова."
+            "401" in raw -> tr(
+                "Ключ не подошёл. Проверьте, что он от этого провайдера.",
+                "Invalid API key. Check that it belongs to this provider."
+            )
+            "403" in raw -> tr(
+                "Провайдер ограничил доступ. Проверьте ключ, регион или VPN.",
+                "Access restricted by provider. Check your key, region, or VPN."
+            )
+            "429" in raw -> tr(
+                "Превышен лимит запросов. Подождите и попробуйте снова.",
+                "Rate limit exceeded. Wait a moment and try again."
+            )
             "timeout" in lower || "таймаут" in lower ->
-                "Провайдер не ответил. Проверьте интернет и адрес API."
+                tr(
+                    "Провайдер не ответил. Проверьте интернет и адрес API.",
+                    "Provider timed out. Check your internet connection and API URL."
+                )
             "tool" in lower && ("not supported" in lower || "unsupported" in lower ||
                     "не поддерж" in lower) ->
-                "Эта модель не принимает инструменты. Выберите другую."
-            else -> "Не удалось подключиться: ${raw.ifBlank { "проверьте ключ и адрес" }}"
+                tr(
+                    "Эта модель не принимает инструменты. Выберите другую.",
+                    "This model doesn't support tool calling. Choose another model."
+                )
+            else -> tr(
+                "Не удалось подключиться: ${raw.ifBlank { "проверьте ключ и адрес" }}",
+                "Connection failed: ${raw.ifBlank { "check your API key and URL" }}"
+            )
         }
     }
 
@@ -2827,7 +3042,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val messages = JSONArray().put(
                 JSONObject().apply {
                     put("role", "user")
-                    put("content", "Ответь одним словом: ок")
+                    put("content", tr("Ответь одним словом: ок", "Reply with one word: ok"))
                 }
             )
             val result = apiClient.sendChatCompletion(
@@ -2849,9 +3064,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             when (result) {
                 is AIResponseResult.TextResult,
-                is AIResponseResult.ToolCallsResult -> onResult(true, "Модель отвечает, инструменты подключены")
+                is AIResponseResult.ToolCallsResult -> onResult(
+                    true,
+                    tr("Модель отвечает, инструменты подключены", "Model responds, tools connected")
+                )
                 is AIResponseResult.Error -> onResult(false, onboardingConnectionMessage(result.message))
-                AIResponseResult.Cancelled -> onResult(false, "Проверка отменена")
+                AIResponseResult.Cancelled -> onResult(false, tr("Проверка отменена", "Test cancelled"))
             }
         }
     }
@@ -2977,7 +3195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val id = "profile_" + System.currentTimeMillis()
         val newProfile = InstructionProfile(
             id = id,
-            title = title.trim().ifBlank { "Мой профиль" },
+            title = title.trim().ifBlank { tr("Мой профиль", "My profile") },
             instructions = instructions.trim(),
             isBuiltIn = false
         )
@@ -3055,7 +3273,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isReachable = false,
                     statusCode = null,
                     latencyMs = 0L,
-                    message = "Укажите адрес прокси или настройте провайдера $providerName",
+                    message = tr(
+                        "Укажите адрес прокси или настройте провайдера $providerName",
+                        "Enter a proxy URL or configure provider $providerName"
+                    ),
                     targetEndpoint = ""
                 )
             )
@@ -3106,7 +3327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pendingPlan.value = null
         if (!approved && current != null) {
             stopRequested = true
-            _currentStatus.value = "Останавливаю"
+            _currentStatus.value = tr("Останавливаю", "Stopping")
             apiClient.cancelActive()
         }
         current?.onDecision?.invoke(approved)
@@ -3115,7 +3336,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun stopGeneration() {
         stopRequested = true
         voiceManager.stopSpeaking()
-        LiveAgentManager.stop("Остановлено пользователем")
+        LiveAgentManager.stop(tr("Остановлено пользователем", "Stopped by user"))
         // Обрыв текущего HTTP-запроса.
         apiClient.cancelActive()
         // Корутину хода намеренно НЕ отменяем. Отмена может прервать запись
@@ -3126,7 +3347,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // дальше проверка stopRequested остановит цикл.
         resolvePlan(false)
         resolveConfirmation(false)
-        _currentStatus.value = "Останавливаю"
+        _currentStatus.value = tr("Останавливаю", "Stopping")
     }
 
     fun sendMessage(
@@ -3146,7 +3367,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val provider = activeProvider.value
         if (provider == null || provider.apiKey.isBlank()) {
             appendSystemInfo(
-                "Не задан API-ключ провайдера. Добавьте его в настройках, иначе модель не ответит.",
+                tr(
+                    "Не задан API-ключ провайдера. Добавьте его в настройках, иначе модель не ответит.",
+                    "Provider API key is not set. Add it in Settings so the model can respond."
+                ),
                 if (provider != null) MessageAction.OPEN_PROVIDER else MessageAction.OPEN_SETTINGS
             )
             return false
@@ -3155,7 +3379,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val model = provider.activeModel
         if (model.isBlank()) {
             appendSystemInfo(
-                "У провайдера ${provider.name} не выбрана модель.",
+                tr("У провайдера ${provider.name} не выбрана модель.", "No model selected for ${provider.name}."),
                 MessageAction.OPEN_MODELS
             )
             return false
@@ -3164,7 +3388,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         checkStoragePermission()
         if (!_hasStoragePermission.value) {
             appendSystemInfo(
-                "Нет доступа ко всем файлам: инструменты работы с файлами не сработают.",
+                tr(
+                    "Нет доступа ко всем файлам: инструменты работы с файлами не сработают.",
+                    "All-files access is not granted: file tools won't work."
+                ),
                 MessageAction.GRANT_STORAGE
             )
         }
@@ -3181,7 +3408,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (e: Exception) {
                     CrashReportManager.setLastError("Не удалось создать чат: ${e.stackTraceToString()}")
                     appendSystemInfo(
-                        "Не удалось открыть чат: ${e.message ?: e.javaClass.simpleName}.",
+                        tr(
+                            "Не удалось открыть чат: ${e.message ?: e.javaClass.simpleName}.",
+                            "Failed to open chat: ${e.message ?: e.javaClass.simpleName}."
+                        ),
                         null
                     )
                 }
@@ -3199,8 +3429,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         dryRunBannerShown = false
         val effectiveText = when {
             text.isNotBlank() -> text.trim()
-            images.isNotEmpty() -> "Что на этом изображении?"
-            else -> "Посмотри приложенные файлы."
+            images.isNotEmpty() -> tr("Что на этом изображении?", "What's in this image?")
+            else -> tr("Посмотри приложенные файлы.", "Review the attached files.")
         }
         // Прогон всухую включаем только для задач, которые выглядят как
         // изменяющие данные: он удваивает расход запросов, и тратить его
@@ -3231,7 +3461,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isRunning.value = true
         _streamStartedAt.value = now
         _streamingReasoning.value = ""
-        AgentExecutionService.start(getApplication(), "Runner выполняет задачу…")
+        AgentExecutionService.start(getApplication(), tr("Runner выполняет задачу…", "Runner is working…"))
         if (_settings.value.liveModeEnabled) {
             // Обработчик «Стоп» привязан к этой сессии Live-режима, а не
             // к глобальной переменной: иначе его перезапишет ViewModel
@@ -3246,8 +3476,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // фото не должны подвешивать интерфейс. Пока идёт разбор, в статусе
                 // честно написано, чем занят агент.
                 _currentStatus.value = when {
-                    files.isNotEmpty() -> "Читаю файлы"
-                    images.isNotEmpty() -> "Обрабатываю изображения"
+                    files.isNotEmpty() -> tr("Читаю файлы", "Reading files")
+                    images.isNotEmpty() -> tr("Обрабатываю изображения", "Processing images")
                     else -> null
                 }
                 val cachedImagePaths = if (images.isEmpty()) {
@@ -3316,7 +3546,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (failedImageCount > 0) {
                     appendSystemInfo(
-                        "Не удалось подготовить изображений: $failedImageCount (формат не поддерживается или файл недоступен).",
+                        tr(
+                            "Не удалось подготовить изображений: $failedImageCount (формат не поддерживается или файл недоступен).",
+                            "Failed to prepare images: $failedImageCount (unsupported format or inaccessible file)."
+                        ),
                         null,
                         forceError = true
                     )
@@ -3384,12 +3617,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // Незакрытое исключение в корутине viewModelScope роняет всё
                 // приложение. Превращаем его в понятное сообщение, а стек
                 // оставляем в отчёте о сбое для разбора.
-                val errMsg = "Задача прервалась из-за ошибки: ${e.message ?: e.javaClass.simpleName}."
+                val errMsg = tr(
+                    "Задача прервалась из-за ошибки: ${e.message ?: e.javaClass.simpleName}.",
+                    "Task interrupted by an error: ${e.message ?: e.javaClass.simpleName}."
+                )
                 lastRunError = errMsg
                 CrashReportManager.setLastError("Сбой выполнения: ${e.stackTraceToString()}")
                 hapticManager.onError(_settings.value)
                 appendSystemInfo(
-                    "$errMsg Подробности сохранены в отчёте о сбое (Настройки → Диагностика).",
+                    tr(
+                        "$errMsg Подробности сохранены в отчёте о сбое (Настройки → Диагностика).",
+                        "$errMsg Details were saved to the crash report (Settings → Diagnostics)."
+                    ),
                     MessageAction.TEST_CONNECTION
                 )
             } finally {
@@ -3411,8 +3650,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val err = lastRunError
                     when {
                         !err.isNullOrBlank() -> LiveAgentManager.stop(err, isError = true)
-                        stopRequested -> LiveAgentManager.stop("Остановлено пользователем")
-                        else -> LiveAgentManager.finishIfRunning("Завершено")
+                        stopRequested -> LiveAgentManager.stop(tr("Остановлено пользователем", "Stopped by user"))
+                        else -> LiveAgentManager.finishIfRunning(tr("Завершено", "Done"))
                     }
                 }
                 if (!stopRequested) {
@@ -3453,7 +3692,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val provider = activeProvider.value
         if (provider == null || provider.apiKey.isBlank()) {
             appendSystemInfo(
-                "Не задан API-ключ провайдера. Добавьте его в настройках, иначе модель не ответит.",
+                tr(
+                    "Не задан API-ключ провайдера. Добавьте его в настройках, иначе модель не ответит.",
+                    "Provider API key is not set. Add it in Settings so the model can respond."
+                ),
                 MessageAction.OPEN_SETTINGS
             )
             return
@@ -3461,7 +3703,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val model = provider.activeModel
         if (model.isBlank()) {
             appendSystemInfo(
-                "У провайдера ${provider.name} не выбрана модель.",
+                tr("У провайдера ${provider.name} не выбрана модель.", "No model selected for ${provider.name}."),
                 MessageAction.OPEN_MODELS
             )
             return
@@ -3486,7 +3728,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isRunning.value = true
         _streamStartedAt.value = System.currentTimeMillis()
         _streamingReasoning.value = ""
-        AgentExecutionService.start(getApplication(), "Повтор задачи…")
+        AgentExecutionService.start(getApplication(), tr("Повтор задачи…", "Retrying task…"))
         if (_settings.value.liveModeEnabled) {
             // Повтор в Live-режиме тоже должен показывать плавающую карточку.
             LiveAgentManager.start(getApplication(), onStop = { stopGeneration() }, sessionId = sessionId)
@@ -3519,7 +3761,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     if (failedRetryImages > 0) {
                         appendSystemInfo(
-                            "Не удалось повторно загрузить изображений: $failedRetryImages (файл удалён из кэша или повреждён).",
+                            tr(
+                                "Не удалось повторно загрузить изображений: $failedRetryImages (файл удалён из кэша или повреждён).",
+                                "Failed to reload images: $failedRetryImages (removed from cache or corrupted)."
+                            ),
                             null,
                             forceError = true
                         )
@@ -3552,12 +3797,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val errMsg = "Задача прервалась из-за ошибки: ${e.message ?: e.javaClass.simpleName}."
+                val errMsg = tr(
+                    "Задача прервалась из-за ошибки: ${e.message ?: e.javaClass.simpleName}.",
+                    "Task interrupted by an error: ${e.message ?: e.javaClass.simpleName}."
+                )
                 lastRunError = errMsg
                 CrashReportManager.setLastError("Сбой выполнения: ${e.stackTraceToString()}")
                 hapticManager.onError(_settings.value)
                 appendSystemInfo(
-                    "$errMsg Подробности сохранены в отчёте о сбое (Настройки → Диагностика).",
+                    tr(
+                        "$errMsg Подробности сохранены в отчёте о сбое (Настройки → Диагностика).",
+                        "$errMsg Details were saved to the crash report (Settings → Diagnostics)."
+                    ),
                     MessageAction.TEST_CONNECTION
                 )
             } finally {
@@ -3577,8 +3828,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val err = lastRunError
                     when {
                         !err.isNullOrBlank() -> LiveAgentManager.stop(err, isError = true)
-                        stopRequested -> LiveAgentManager.stop("Остановлено пользователем")
-                        else -> LiveAgentManager.finishIfRunning("Завершено")
+                        stopRequested -> LiveAgentManager.stop(tr("Остановлено пользователем", "Stopped by user"))
+                        else -> LiveAgentManager.finishIfRunning(tr("Завершено", "Done"))
                     }
                 }
                 if (!stopRequested) {
@@ -3654,7 +3905,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         model: String
     ): String? {
         val currentSettings = _settings.value
-        _currentStatus.value = "Составляю план"
+        _currentStatus.value = tr("Составляю план", "Planning")
 
         // Короткие уточнения («самая жирная по весу?») планируем в контексте:
         // отдаём хвост диалога (user/assistant/tool), иначе план слепой
@@ -3666,7 +3917,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     put("role", "system")
                     put(
                         "content",
-                        if (_settings.value.liveModeEnabled) LIVE_PLAN_SYSTEM_PROMPT else PLAN_SYSTEM_PROMPT
+                        if (_settings.value.liveModeEnabled) {
+                            tr(LIVE_PLAN_SYSTEM_PROMPT, LIVE_PLAN_SYSTEM_PROMPT_EN)
+                        } else {
+                            tr(PLAN_SYSTEM_PROMPT, PLAN_SYSTEM_PROMPT_EN)
+                        }
                     )
                 }
             )
@@ -3716,13 +3971,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (planText.isBlank()) return null
-        if (planText.contains(NO_TOOLS_MARKER)) return null
+        if (planText.contains(NO_TOOLS_MARKER) || planText.contains("NO_TOOLS")) return null
 
         // Критерий успеха нужен Live-задаче: по нему модель проверяет,
         // что результат действительно достигнут, прежде чем вызвать ui_finish.
         val successCriteria = planText.lineSequence()
             .map { it.trim() }
-            .firstOrNull { it.contains("Критерий успеха", ignoreCase = true) }
+            .firstOrNull {
+                it.contains("Критерий успеха", ignoreCase = true) ||
+                        it.contains("Success criteria", ignoreCase = true)
+            }
             ?.substringAfter(':', "")
             ?.trim()
             .orEmpty()
@@ -3776,7 +4034,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return planNoteText()
         }
 
-        _currentStatus.value = "Жду подтверждения плана"
+        _currentStatus.value = tr("Жду подтверждения плана", "Waiting for plan approval")
         hapticManager.onConfirmationRequired(_settings.value)
         val approved = suspendCancellableCoroutine { continuation ->
             _pendingPlan.value = PlanProposal(
@@ -3791,7 +4049,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 TaskNotificationManager.notifyConfirmationRequired(
                     getApplication(),
                     sessionId = sessionId,
-                    actionTitle = "Утверждение плана действий"
+                    actionTitle = tr("Утверждение плана действий", "Approve action plan")
                 )
             }
         }
@@ -3864,7 +4122,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         while ((stepLimit <= 0 || step < stepLimit) && !stopRequested) {
             step++
-            _currentStatus.value = "Шаг $step · $model"
+            _currentStatus.value = tr("Шаг $step · $model", "Step $step · $model")
             _streamingReasoning.value = ""
 
             val metrics = GenerationMetrics()
@@ -3903,7 +4161,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         // от предыдущей попытки не должны смешиваться с новыми.
                         _streamingText.value = ""
                         _streamingReasoning.value = ""
-                        _currentStatus.value = "Повтор через ${delayMillis / 1000} с · $message"
+                        _currentStatus.value = tr(
+                            "Повтор через ${delayMillis / 1000} с · $message",
+                            "Retrying in ${delayMillis / 1000}s · $message"
+                        )
                     }
                 },
                 metrics = metrics,
@@ -3953,7 +4214,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val reply = if (cleanedReply.isBlank() && result.text.isNotBlank()) {
                         null
                     } else {
-                        cleanedReply.ifBlank { "Готово." }
+                        cleanedReply.ifBlank { tr("Готово.", "Done.") }
                     }
                     if (reply != null) {
                         if (PrefatoryText.isPrefatory(reply)) {
@@ -3982,9 +4243,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _streamingText.value = ""
                 }
                 hapticManager.onError(_settings.value)
-                val budgetMessage = "Достигнут лимит токенов на задачу " +
-                        "($currentTaskTokens из ${currentSettings.maxTaskTokens}). " +
-                        "Выполнение приостановлено для экономии баланса."
+                val budgetMessage = tr(
+                    "Достигнут лимит токенов на задачу " +
+                            "($currentTaskTokens из ${currentSettings.maxTaskTokens}). " +
+                            "Выполнение приостановлено для экономии баланса.",
+                    "Task token limit reached " +
+                            "($currentTaskTokens of ${currentSettings.maxTaskTokens}). " +
+                            "Paused to protect your balance."
+                )
                 lastRunError = budgetMessage
                 appendSystemInfo(budgetMessage, null)
                 attachTurnStats(sessionId, turnStartedAt, totalPromptTokens, totalCompletionTokens, trackStats, turnAssistantId)
@@ -4022,18 +4288,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val isAuthError = result.message.contains("401") ||
                             result.message.contains("403") ||
                             result.message.contains("API-ключ", ignoreCase = true) ||
-                            result.message.contains("ключ не", ignoreCase = true)
-                    val isModelError = result.message.contains("404") ||
-                            result.message.contains("400") ||
-                            result.message.contains("модел", ignoreCase = true)
+                            result.message.contains("ключ не", ignoreCase = true) ||
+                            result.message.contains("API key", ignoreCase = true) ||
+                            result.message.contains("invalid key", ignoreCase = true)
                     val isRateOrTimeout = result.message.contains("429") ||
                             result.message.contains("лимит", ignoreCase = true) ||
+                            result.message.contains("rate limit", ignoreCase = true) ||
                             result.message.contains("таймаут", ignoreCase = true) ||
                             result.message.contains("timeout", ignoreCase = true) ||
+                            result.message.contains("timed out", ignoreCase = true) ||
+                            result.message.contains("не отвечает", ignoreCase = true) ||
+                            result.message.contains("no response", ignoreCase = true) ||
                             result.message.contains("502") ||
                             result.message.contains("503") ||
                             result.message.contains("504") ||
-                            result.message.contains("перегруж", ignoreCase = true)
+                            result.message.contains("перегруж", ignoreCase = true) ||
+                            result.message.contains("overloaded", ignoreCase = true)
+                    val isModelError = !isRateOrTimeout && (
+                            result.message.contains("404") ||
+                                    result.message.contains("400") ||
+                                    result.message.contains("модел", ignoreCase = true) ||
+                                    result.message.contains("model", ignoreCase = true)
+                            )
                     val action = when {
                         isAuthError -> MessageAction.OPEN_PROVIDER
                         isModelError -> MessageAction.OPEN_MODELS
@@ -4053,7 +4329,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (cleanedReply.isBlank() && result.text.isNotBlank()) {
                         _streamingText.value = ""
                         appendSystemInfo(
-                            "Модель вернула служебную инструкцию вместо ответа. Повторите запрос.",
+                            tr(
+                                "Модель вернула служебную инструкцию вместо ответа. Повторите запрос.",
+                                "The model returned an internal instruction instead of an answer. Please retry."
+                            ),
                             null
                         )
                         attachTurnStats(
@@ -4062,7 +4341,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         return
                     }
-                    val reply = cleanedReply.ifBlank { "Готово." }
+                    val reply = cleanedReply.ifBlank { tr("Готово.", "Done.") }
 
                     // «Сейчас посмотрю» без вызова инструмента — это не финал.
                     // Просим модель продолжить, иначе пользователь получает
@@ -4090,8 +4369,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                         saveNarrationMessage(sessionId, reply)
                         appendSystemInfo(
-                            "Модель написала, что сейчас что-то сделает, но не вызвала " +
-                                    "инструмент. Попробуйте повторить задачу или выбрать другую модель.",
+                            tr(
+                                "Модель написала, что сейчас что-то сделает, но не вызвала " +
+                                        "инструмент. Попробуйте повторить задачу или выбрать другую модель.",
+                                "The model said it would take an action but didn't call any tool. " +
+                                        "Try again or switch to another model."
+                            ),
                             null
                         )
                         attachTurnStats(
@@ -4228,10 +4511,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     if (loopDetected) {
-                        val loopMessage = "Обнаружено зацикливание: модель $repeatedCalls-й раз подряд " +
-                                "вызывает '$loopToolName' с теми же аргументами. " +
-                                "Задача остановлена, чтобы не выжигать лимит запросов. " +
-                                "Переформулируйте запрос или уточните, что именно нужно."
+                        val loopMessage = tr(
+                            "Обнаружено зацикливание: модель $repeatedCalls-й раз подряд " +
+                                    "вызывает '$loopToolName' с теми же аргументами. " +
+                                    "Задача остановлена, чтобы не выжигать лимит запросов. " +
+                                    "Переформулируйте запрос или уточните, что именно нужно.",
+                            "Loop detected: the model called '$loopToolName' with identical arguments " +
+                                    "$repeatedCalls times in a row. Stopped to protect your quota. " +
+                                    "Rephrase or clarify your request."
+                        )
                         lastRunError = loopMessage
                         appendSystemInfo(loopMessage, null)
                         attachTurnStats(
@@ -4248,13 +4536,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             turnAssistantId = finalizeStreamedText(sessionId, stopped = true) ?: turnAssistantId
         } else if (stepLimit > 0) {
             val hint = if (currentSettings.liveModeEnabled) {
-                "Увеличьте лимит или выберите «∞» (без лимита) в настройках Live-режима."
+                tr(
+                    "Увеличьте лимит или выберите «∞» (без лимита) в настройках Live-режима.",
+                    "Increase the limit or choose \"∞\" (unlimited) in Live mode settings."
+                )
             } else {
-                "Увеличьте лимит в настройках агента."
+                tr(
+                    "Увеличьте лимит в настройках агента.",
+                    "Increase the limit in Agent settings."
+                )
             }
             appendSystemInfo(
-                "Достигнут лимит шагов ($stepLimit). $hint " +
-                        "Можно также написать «продолжай», чтобы выполнить ещё один отрезок.",
+                tr(
+                    "Достигнут лимит шагов ($stepLimit). $hint " +
+                            "Можно также написать «продолжай», чтобы выполнить ещё один отрезок.",
+                    "Step limit reached ($stepLimit). $hint " +
+                            "You can also type \"continue\" to run another batch."
+                ),
                 null
             )
         }
@@ -4273,8 +4571,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (dryRunBannerShown) return
         dryRunBannerShown = true
         appendSystemInfo(
-            "Это был сухой прогон: файлы не тронуты. Проверьте, что агент собирается " +
-                    "сделать, и запустите выполнение.",
+            tr(
+                "Это был сухой прогон: файлы не тронуты. Проверьте, что агент собирается " +
+                        "сделать, и запустите выполнение.",
+                "Dry run complete: no files were modified. Review the planned actions " +
+                        "and run them when ready."
+            ),
             MessageAction.EXECUTE_DRY_RUN
         )
     }
@@ -4491,16 +4793,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val bridgeError = when (cleanToolNameForGate) {
             "termux_run" -> when {
                 !_settings.value.termuxEnabled ->
-                    "Ошибка: Termux-мост выключен. Включите его в настройках агента " +
-                            "и выдайте Runner разрешение «Run commands in Termux environment»."
+                    tr(
+                        "Ошибка: Termux-мост выключен. Включите его в настройках агента " +
+                                "и выдайте Runner разрешение «Run commands in Termux environment».",
+                        "Error: Termux bridge is disabled. Enable it in Agent settings " +
+                                "and grant Runner \"Run commands in Termux environment\"."
+                    )
 
                 !TermuxBridge.isInstalled(getApplication()) ->
-                    "Ошибка: Termux не установлен. Установите Termux с F-Droid или GitHub."
+                    tr(
+                        "Ошибка: Termux не установлен. Установите Termux с F-Droid или GitHub.",
+                        "Error: Termux is not installed. Install Termux from F-Droid or GitHub."
+                    )
 
                 !TermuxBridge.hasRunCommandPermission(getApplication()) ->
-                    "Ошибка: нет разрешения com.termux.permission.RUN_COMMAND. " +
-                            "Откройте настройки Android → Приложения → Runner → Дополнительные " +
-                            "разрешения → «Run commands in Termux environment»."
+                    tr(
+                        "Ошибка: нет разрешения com.termux.permission.RUN_COMMAND. " +
+                                "Откройте настройки Android → Приложения → Runner → Дополнительные " +
+                                "разрешения → «Run commands in Termux environment».",
+                        "Error: missing com.termux.permission.RUN_COMMAND. " +
+                                "Open Android Settings → Apps → Runner → Additional permissions → " +
+                                "\"Run commands in Termux environment\"."
+                    )
 
                 else -> null
             }
@@ -4642,7 +4956,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else if (bridgeError != null) {
             bridgeError
         } else if (needConfirm) {
-            _currentStatus.value = "Жду подтверждения"
+            _currentStatus.value = tr("Жду подтверждения", "Waiting for approval")
             hapticManager.onConfirmationRequired(_settings.value)
             val info = withContext(Dispatchers.IO) {
                 ToolDispatcher.describeCriticalAction(call.name, call.arguments)
@@ -4779,7 +5093,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             baseSummary
         }
         if (autoApprovedUntrusted) {
-            output = output.trimEnd() + "\n\n" + UNTRUSTED_AUTONOMOUS_NOTE
+            output = output.trimEnd() + "\n\n" + untrustedAutonomousNote()
         }
 
         _messages.value = _messages.value.map { message ->
@@ -4844,11 +5158,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (partial.isBlank()) {
             _streamingText.value = ""
-            if (stopped) appendSystemInfo("Генерация остановлена.", null)
+            if (stopped) appendSystemInfo(tr("Генерация остановлена.", "Generation stopped."), null)
             return null
         }
 
-        val text = if (stopped) "$partial\n\n_Остановлено._" else partial
+        val text = if (stopped) tr("$partial\n\n_Остановлено._", "$partial\n\n_Stopped._") else partial
         val id = saveAssistantMessage(sessionId, text)
         _streamingText.value = ""
         conversationJson.put(
@@ -4945,10 +5259,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun performForcedSearch(sessionId: String, query: String) {
         val cleanQuery = query.replace('\n', ' ').trim().take(300)
         if (cleanQuery.isBlank()) {
-            appendSystemInfo("Режим «Поиск» включён, но в запросе нет текста для поиска.", null)
+            appendSystemInfo(
+                tr(
+                    "Режим «Поиск» включён, но в запросе нет текста для поиска.",
+                    "Web search is enabled, but your message has no query text."
+                ),
+                null
+            )
             return
         }
-        _currentStatus.value = "Ищу в сети…"
+        _currentStatus.value = tr("Ищу в сети…", "Searching the web…")
         val startedAt = System.currentTimeMillis()
         val outcome = withContext(Dispatchers.IO) {
             WebTools.search(cleanQuery, 5, _settings.value.webSearchApiKey)
@@ -5306,14 +5626,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .take(2)
             .joinToString(" · ")
         return buildString {
-            append("Подтвердите действие: ")
+            append(tr("Подтвердите действие: ", "Confirm action: "))
             append(info.title)
             if (details.isNotBlank()) {
                 append(". ")
                 append(details)
             }
             if (info.items.isNotEmpty()) {
-                append(". Объектов: ")
+                append(tr(". Объектов: ", ". Items: "))
                 append(info.items.size)
             }
         }.take(280)

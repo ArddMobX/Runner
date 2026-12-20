@@ -4,7 +4,9 @@ import com.runner.app.data.FileChangeKind
 import com.runner.app.data.WebSource
 import com.runner.app.ui.ChatMessage
 import com.runner.app.ui.MessageRole
+import com.runner.app.util.PluralUtils
 import com.runner.app.util.SecretRedactor
+import com.runner.app.util.tr
 
 /**
  * Собирает Markdown для /export.
@@ -25,10 +27,14 @@ object ChatMarkdownExporter {
         if (visible.isEmpty()) return ""
 
         val markdown = buildString {
-            append("# ").append(escapeHeadingLine(title.ifBlank { "Чат Runner" })).append("\n\n")
+            append("# ").append(escapeHeadingLine(title.ifBlank { tr("Чат Runner", "Runner Chat") })).append("\n\n")
             if (providerName.isNotBlank() || modelName.isNotBlank()) {
-                append("Провайдер: ").append(escapeMarkdownText(providerName.ifBlank { "не выбран" })).append("  \n")
-                append("Модель: ").append(escapeMarkdownText(modelName.ifBlank { "не выбрана" })).append("\n\n")
+                append(tr("Провайдер: ", "Provider: "))
+                    .append(escapeMarkdownText(providerName.ifBlank { tr("не выбран", "not selected") }))
+                    .append("  \n")
+                append(tr("Модель: ", "Model: "))
+                    .append(escapeMarkdownText(modelName.ifBlank { tr("не выбрана", "not selected") }))
+                    .append("\n\n")
             }
             append("---\n")
 
@@ -39,15 +45,21 @@ object ChatMarkdownExporter {
                             message.imageUris.isNotEmpty() ||
                             message.attachments.isNotEmpty()
                         if (hasUserContent) {
-                            append("\n## Пользователь\n")
+                            append(tr("\n## Пользователь\n", "\n## User\n"))
                             if (message.content.isNotBlank()) {
                                 append("\n").append(message.content.trim()).append("\n")
                             }
                             if (message.imageUris.isNotEmpty()) {
-                                append("\nВложения: ${message.imageUris.size} изображений.\n")
+                                val imgCount = message.imageUris.size
+                                append(
+                                    tr(
+                                        "\nВложения: $imgCount изображений.\n",
+                                        "\nAttachments: ${PluralUtils.pluralEn(imgCount, "image", "images")}.\n"
+                                    )
+                                )
                             }
                             if (message.attachments.isNotEmpty()) {
-                                append("\nФайлы:\n")
+                                append(tr("\nФайлы:\n", "\nFiles:\n"))
                                 message.attachments.forEach { attachment ->
                                     append("- ").append(escapeMarkdownText(attachment.name)).append('\n')
                                 }
@@ -57,7 +69,7 @@ object ChatMarkdownExporter {
 
                     MessageRole.ASSISTANT -> {
                         if (message.content.isNotBlank()) {
-                            append("\n## Ассистент\n\n")
+                            append(tr("\n## Ассистент\n\n", "\n## Assistant\n\n"))
                             append(message.content.trim()).append("\n")
                         }
                     }
@@ -72,7 +84,7 @@ object ChatMarkdownExporter {
 
                     MessageRole.PLAN -> {
                         if (message.content.isNotBlank()) {
-                            append("\n## План\n\n")
+                            append(tr("\n## План\n\n", "\n## Plan\n\n"))
                             append(message.content.trim()).append("\n")
                         }
                     }
@@ -82,7 +94,7 @@ object ChatMarkdownExporter {
                             ?.substringAfterLast(':')
                             ?.takeIf { it.isNotBlank() }
                         if (toolName != null) {
-                            append("\n### Инструмент ").append(inlineCodeSpan(toolName)).append("\n\n")
+                            append(tr("\n### Инструмент ", "\n### Tool ")).append(inlineCodeSpan(toolName)).append("\n\n")
                             val body = message.toolSummary
                                 ?.takeIf { it.isNotBlank() }
                                 ?: message.content.takeIf { it.isNotBlank() }
@@ -99,12 +111,19 @@ object ChatMarkdownExporter {
 
             val changes = messages.flatMap { it.fileChanges }
             if (changes.isNotEmpty()) {
-                append("\n## Файлы\n\n")
+                append(tr("\n## Файлы\n\n", "\n## Files\n\n"))
                 changes.forEach { change ->
                     append("- ").append(inlineCodeSpan(change.displayPath)).append(": ")
                     append(changeAction(change.kind))
                     if (change.itemCount > 1) {
-                        append(" (").append(change.itemCount).append(" файлов)")
+                        append(" (")
+                            .append(
+                                tr(
+                                    "${change.itemCount} файлов",
+                                    PluralUtils.pluralEn(change.itemCount, "file", "files")
+                                )
+                            )
+                            .append(")")
                     }
                     if (change.linesAdded > 0 || change.linesRemoved > 0) {
                         append(" (+").append(change.linesAdded)
@@ -118,17 +137,17 @@ object ChatMarkdownExporter {
     }
 
     private fun changeAction(kind: FileChangeKind): String = when (kind) {
-        FileChangeKind.CREATED -> "создан"
-        FileChangeKind.MODIFIED -> "изменён"
-        FileChangeKind.DELETED -> "удалён"
-        FileChangeKind.MOVED -> "перемещён"
-        FileChangeKind.COPIED -> "скопирован"
-        FileChangeKind.DIR_CREATED -> "создана папка"
+        FileChangeKind.CREATED -> tr("создан", "created")
+        FileChangeKind.MODIFIED -> tr("изменён", "modified")
+        FileChangeKind.DELETED -> tr("удалён", "deleted")
+        FileChangeKind.MOVED -> tr("перемещён", "moved")
+        FileChangeKind.COPIED -> tr("скопирован", "copied")
+        FileChangeKind.DIR_CREATED -> tr("создана папка", "folder created")
     }
 
     private fun StringBuilder.appendSources(sources: List<WebSource>) {
         if (sources.isEmpty()) return
-        append("\nИсточники:\n")
+        append(tr("\nИсточники:\n", "\nSources:\n"))
         sources.forEach { source ->
             val label = source.title.ifBlank { source.domain.ifBlank { source.url } }
             append("- [")

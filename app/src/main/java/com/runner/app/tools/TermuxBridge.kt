@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import com.runner.app.util.tr
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
@@ -87,12 +88,12 @@ object TermuxBridge {
     }
 
     fun status(context: Context): String {
-        if (!isInstalled(context)) return "Termux не установлен"
+        if (!isInstalled(context)) return tr("Termux не установлен", "Termux not installed")
         val version = versionName(context)?.let { " v$it" }.orEmpty()
         val permission = if (hasRunCommandPermission(context)) {
-            "разрешение выдано"
+            tr("разрешение выдано", "permission granted")
         } else {
-            "разрешение не выдано"
+            tr("разрешение не выдано", "permission not granted")
         }
         return "Termux$version, $permission"
     }
@@ -104,20 +105,33 @@ object TermuxBridge {
         label: String = "Termux",
         shouldStop: () -> Boolean = { false }
     ): String {
-        if (command.isBlank()) return "Ошибка: команда не задана."
+        if (command.isBlank()) return tr("Ошибка: команда не задана.", "Error: command is empty.")
         if (!isInstalled(context)) {
-            return "Termux не установлен. Установите Termux с F-Droid или GitHub, " +
-                    "не из Play Store: старый bootstrap ломает pkg."
+            return tr(
+                "Termux не установлен. Установите Termux с F-Droid или GitHub, " +
+                        "не из Play Store: старый bootstrap ломает pkg.",
+                "Termux is not installed. Install Termux from F-Droid or GitHub, " +
+                        "not Google Play (the Play Store build is outdated and breaks pkg)."
+            )
         }
         val version = versionName(context)
         if (!supportsResultCallback(version)) {
-            return "Termux слишком старый ($version). Нужна версия 0.109 или новее, " +
-                    "иначе RUN_COMMAND не возвращает результат."
+            return tr(
+                "Termux слишком старый ($version). Нужна версия 0.109 или новее, " +
+                        "иначе RUN_COMMAND не возвращает результат.",
+                "Termux is too old ($version). Version 0.109 or newer is required " +
+                        "for RUN_COMMAND results."
+            )
         }
         if (!hasRunCommandPermission(context)) {
-            return "Нет разрешения com.termux.permission.RUN_COMMAND. " +
-                    "Откройте настройки Android → Приложения → Runner → Дополнительные " +
-                    "разрешения → «Run commands in Termux environment»."
+            return tr(
+                "Нет разрешения com.termux.permission.RUN_COMMAND. " +
+                        "Откройте настройки Android → Приложения → Runner → Дополнительные " +
+                        "разрешения → «Run commands in Termux environment».",
+                "Missing permission com.termux.permission.RUN_COMMAND. " +
+                        "Open Android Settings → Apps → Runner → Additional permissions → " +
+                        "\"Run commands in Termux environment\"."
+            )
         }
 
         val executionId = nextExecutionId.incrementAndGet()
@@ -150,7 +164,7 @@ object TermuxBridge {
             putExtra(EXTRA_BACKGROUND, true)
             putExtra(EXTRA_SESSION_ACTION, "0")
             putExtra(EXTRA_COMMAND_LABEL, "Runner: ${compactCommand(command)}")
-            putExtra(EXTRA_COMMAND_DESCRIPTION, "Команда из Runner")
+            putExtra(EXTRA_COMMAND_DESCRIPTION, tr("Команда из Runner", "Command from Runner"))
             putExtra(EXTRA_PENDING_INTENT, pendingIntent)
         }
 
@@ -165,8 +179,12 @@ object TermuxBridge {
             }
         } catch (e: Exception) {
             pending.remove(executionId)
-            return "Не удалось запустить Termux: ${e.localizedMessage}. " +
-                    "Откройте Runner на экране и повторите команду."
+            return tr(
+                "Не удалось запустить Termux: ${e.localizedMessage}. " +
+                        "Откройте Runner на экране и повторите команду.",
+                "Failed to start Termux: ${e.localizedMessage}. " +
+                        "Bring Runner to the foreground and retry the command."
+            )
         }
 
         return try {
@@ -174,16 +192,25 @@ object TermuxBridge {
                     (timeoutSeconds + 5).coerceAtLeast(10) * 1000L
             while (System.currentTimeMillis() < deadline) {
                 if (shouldStop()) {
-                    return "Остановлено пользователем. Команда могла продолжить " +
-                            "выполняться внутри Termux."
+                    return tr(
+                        "Остановлено пользователем. Команда могла продолжить " +
+                                "выполняться внутри Termux.",
+                        "Stopped by user. The command may still be running inside Termux."
+                    )
                 }
                 val result = withTimeoutOrNull(250L) { deferred.await() }
                 if (result != null) return formatResult(result, label)
             }
-            "Ошибка: Termux не вернул результат за $timeoutSeconds сек. " +
-                    "Проверьте, что в Termux включён allow-external-apps=true, " +
-                    "Termux не убит системой, а команда не ждёт ввода. " +
-                    "Команда могла продолжить выполняться внутри Termux."
+            tr(
+                "Ошибка: Termux не вернул результат за $timeoutSeconds сек. " +
+                        "Проверьте, что в Termux включён allow-external-apps=true, " +
+                        "Termux не убит системой, а команда не ждёт ввода. " +
+                        "Команда могла продолжить выполняться внутри Termux.",
+                "Error: Termux did not return a result within ${timeoutSeconds}s. " +
+                        "Check that allow-external-apps=true is enabled in Termux, " +
+                        "Termux wasn't killed by Android, and the command isn't waiting for input. " +
+                        "The command may still be running inside Termux."
+            )
         } finally {
             pending.remove(executionId)
         }
@@ -211,11 +238,11 @@ object TermuxBridge {
         val internalError = result.err != ERRNO_SUCCESS || result.errMsg.isNotBlank()
         return buildString {
             if (internalError) {
-                append("Ошибка Termux: ")
-                append(result.errMsg.ifBlank { "внутренний код ${result.err}" })
-                append("\nКод выполнения: ${result.exitCode}")
+                append(tr("Ошибка Termux: ", "Termux error: "))
+                append(result.errMsg.ifBlank { tr("внутренний код ${result.err}", "internal code ${result.err}") })
+                append(tr("\nКод выполнения: ${result.exitCode}", "\nExit code: ${result.exitCode}"))
             } else {
-                append("Выполнено (код ${result.exitCode}) [$label]:")
+                append(tr("Выполнено (код ${result.exitCode}) [$label]:", "Done (exit ${result.exitCode}) [$label]:"))
             }
             if (shownStdout.isNotBlank()) {
                 append("\nSTDOUT:\n```\n").append(shownStdout).append("\n```")
@@ -224,13 +251,13 @@ object TermuxBridge {
                 append("\nSTDERR:\n```\n").append(shownStderr).append("\n```")
             }
             if (shownStdout.isBlank() && shownStderr.isBlank()) {
-                append("\n[Вывод пуст]")
+                append(tr("\n[Вывод пуст]", "\n[No output]"))
             }
             if (stdout.length > shownStdout.length) {
-                append("\n[STDOUT обрезан: ${stdout.length} символов]")
+                append(tr("\n[STDOUT обрезан: ${stdout.length} символов]", "\n[STDOUT truncated: ${stdout.length} chars]"))
             }
             if (stderr.length > shownStderr.length) {
-                append("\n[STDERR обрезан: ${stderr.length} символов]")
+                append(tr("\n[STDERR обрезан: ${stderr.length} символов]", "\n[STDERR truncated: ${stderr.length} chars]"))
             }
         }
     }

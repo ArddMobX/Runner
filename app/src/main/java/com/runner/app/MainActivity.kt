@@ -25,8 +25,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +73,8 @@ import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerTheme
 import com.runner.app.ui.theme.closeRespectingMotion
 import com.runner.app.ui.theme.openRespectingMotion
+import com.runner.app.util.ApplyLanguageSetting
+import com.runner.app.util.tr
 import kotlinx.coroutines.launch
 
 private enum class Screen {
@@ -92,6 +97,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge-to-edge включает синхронную анимацию WindowInsetsAnimation (IME):
+        // поле ввода плавно едет вместе с выезжающей клавиатурой без резкого скачка.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         CrashReportManager.init(applicationContext)
 
         // Если прошлый запуск упал, показываем стек нативным диалогом,
@@ -202,23 +210,23 @@ class MainActivity : ComponentActivity() {
         var finished = false
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Runner упал в прошлый раз")
+            .setTitle(tr("Runner упал в прошлый раз", "Runner crashed last time"))
             .setView(scroll)
-            .setPositiveButton("Скопировать") { _, _ ->
+            .setPositiveButton(tr("Скопировать", "Copy")) { _, _ ->
                 finished = true
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("Runner crash", report))
                 CrashReportManager.clearPendingCrashReport(this)
                 recreate()
             }
-            .setNeutralButton("Поделиться") { _, _ ->
+            .setNeutralButton(tr("Поделиться", "Share")) { _, _ ->
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, report)
                 }
-                startActivity(Intent.createChooser(send, "Отправить отчёт"))
+                startActivity(Intent.createChooser(send, tr("Отправить отчёт", "Share crash report")))
             }
-            .setNegativeButton("Продолжить") { _, _ ->
+            .setNegativeButton(tr("Продолжить", "Continue")) { _, _ ->
                 finished = true
                 CrashReportManager.clearPendingCrashReport(this)
                 recreate()
@@ -311,6 +319,7 @@ fun AppNavigation(viewModel: MainViewModel) {
 
     // Предупреждение о рисках показываем один раз, до всего остального
     val appSettings by viewModel.settings.collectAsState()
+    ApplyLanguageSetting(appSettings.appLanguage)
     ApplyMotionSetting(appSettings.motionEnabled)
     ApplyAccessibilitySetting(appSettings.accessibilityEnhanced)
     if (!appSettings.disclaimerAccepted) {
@@ -373,7 +382,7 @@ fun AppNavigation(viewModel: MainViewModel) {
                 if (providers.none { it.apiKey.isNotBlank() }) {
                     Toast.makeText(
                         context,
-                        "Ключ можно добавить позже в настройках",
+                        tr("Ключ можно добавить позже в настройках", "You can add an API key later in Settings"),
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -400,6 +409,7 @@ fun AppNavigation(viewModel: MainViewModel) {
                         drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         drawerTonalElevation = 0.dp,
                         drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+                        windowInsets = WindowInsets.statusBars,
                         modifier = Modifier.width(312.dp)
                     ) {
                         AppDrawerContent(
@@ -510,7 +520,11 @@ fun AppNavigation(viewModel: MainViewModel) {
             onSelectProfile = { profile ->
                 showProfilesSheet = false
                 viewModel.updateAppSettings { copy(activeInstructionProfileId = profile.id) }
-                Toast.makeText(context, "Профиль: ${profile.title}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    tr("Профиль: ${profile.title}", "Profile: ${profile.title}"),
+                    Toast.LENGTH_SHORT
+                ).show()
             },
             onManageProfiles = {
                 showProfilesSheet = false

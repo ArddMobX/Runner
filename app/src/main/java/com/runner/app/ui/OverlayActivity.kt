@@ -94,7 +94,9 @@ import com.runner.app.ui.theme.ApplyMotionSetting
 import com.runner.app.ui.theme.RunnerTheme
 import com.runner.app.ui.theme.SecondaryMint
 import com.runner.app.ui.theme.bounceClick
+import com.runner.app.util.ApplyLanguageSetting
 import com.runner.app.util.ScreenCaptureManager
+import com.runner.app.util.tr
 import com.runner.app.ui.components.BrandLogoOrMonogram
 import com.runner.app.ui.components.ProviderLogos
 import com.runner.app.ui.components.RunnerIcons
@@ -173,6 +175,7 @@ class OverlayActivity : ComponentActivity() {
             val screenshotUri by pendingScreenshotUri
             val autoVoice by pendingAutoVoice
 
+            ApplyLanguageSetting(appSettings.appLanguage)
             ApplyMotionSetting(appSettings.motionEnabled)
             ApplyAccessibilitySetting(appSettings.accessibilityEnhanced)
             DisposableEffect(appSettings.secureScreenMode) {
@@ -316,7 +319,11 @@ private fun OverlayScreen(
                 }
             )
         } else {
-            Toast.makeText(context, "Требуется разрешение на запись аудио для голосового ввода", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                tr("Требуется разрешение на запись аудио для голосового ввода", "Microphone permission is required for voice input"),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -337,7 +344,7 @@ private fun OverlayScreen(
                     capturedScreenshotUri = uri
                     inputState.addImages(listOf(uri))
                 } else {
-                    Toast.makeText(context, "Не удалось сохранить снимок", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("Не удалось сохранить снимок", "Couldn't save screenshot"), Toast.LENGTH_SHORT).show()
                 }
             }
         } else {
@@ -350,7 +357,11 @@ private fun OverlayScreen(
             val captureIntent = ScreenCaptureManager.createScreenCaptureIntent(context)
             screenCaptureLauncher.launch(captureIntent)
         } catch (e: Exception) {
-            Toast.makeText(context, "Захват экрана недоступен: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                tr("Захват экрана недоступен: ${e.message}", "Screen capture unavailable: ${e.message}"),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -531,7 +542,7 @@ private fun OverlayScreen(
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f))
                     ) {
                         Text(
-                            text = "БЕТА",
+                            text = tr("БЕТА", "BETA"),
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -558,7 +569,7 @@ private fun OverlayScreen(
                     ) {
                         Icon(
                             imageVector = RunnerIcons.OpenInNew,
-                            contentDescription = "Открыть в чате",
+                            contentDescription = tr("Открыть в чате", "Open in chat"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
@@ -571,7 +582,7 @@ private fun OverlayScreen(
                     ) {
                         Icon(
                             imageVector = RunnerIcons.Close,
-                            contentDescription = "Закрыть",
+                            contentDescription = tr("Закрыть", "Close"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
@@ -597,7 +608,7 @@ private fun OverlayScreen(
                         modifier = Modifier
                             .semantics(mergeDescendants = true) {
                                 role = Role.Button
-                                onClick(label = "Снимок экрана") {
+                                onClick(label = tr("Снимок экрана", "Screenshot")) {
                                     triggerScreenCapture()
                                     true
                                 }
@@ -624,7 +635,7 @@ private fun OverlayScreen(
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (capturedScreenshotUri != null) "Снимок прикреплён" else "Снимок экрана",
+                                text = if (capturedScreenshotUri != null) tr("Снимок прикреплён", "Screenshot attached") else tr("Снимок экрана", "Screenshot"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (capturedScreenshotUri != null) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
                             )
@@ -635,9 +646,19 @@ private fun OverlayScreen(
 
                     // Быстрые шаблоны вопросов
                     val quickPrompts = if (capturedScreenshotUri != null) {
-                        listOf("Что на экране?", "Переведи", "Объясни", "Выдели главное")
+                        listOf(
+                            tr("Что на экране?", "What's on screen?"),
+                            tr("Переведи", "Translate"),
+                            tr("Объясни", "Explain"),
+                            tr("Выдели главное", "Key points")
+                        )
                     } else {
-                        listOf("Объясни", "Переведи", "Помоги с кодом", "Сделай выжимку")
+                        listOf(
+                            tr("Объясни", "Explain"),
+                            tr("Переведи", "Translate"),
+                            tr("Помоги с кодом", "Help with code"),
+                            tr("Сделай выжимку", "Summarize")
+                        )
                     }
 
                     LazyRow(
@@ -773,7 +794,7 @@ private fun OverlayScreen(
                                         val volIcon = if (isCurSpeaking) RunnerIcons.Stop else RunnerIcons.VolumeUp
                                         Icon(
                                             imageVector = volIcon,
-                                            contentDescription = "Озвучить",
+                                            contentDescription = tr("Озвучить", "Read aloud"),
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(15.dp)
                                         )
@@ -781,14 +802,14 @@ private fun OverlayScreen(
                                     IconButton(
                                         onClick = {
                                             val mgr = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            mgr.setPrimaryClip(ClipData.newPlainText("Ответ", lastAssistant.content))
-                                            Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+                                            mgr.setPrimaryClip(ClipData.newPlainText(tr("Ответ", "Response"), lastAssistant.content))
+                                            Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
                                         },
                                         modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(
                                             imageVector = RunnerIcons.ContentCopy,
-                                            contentDescription = "Копировать",
+                                            contentDescription = tr("Копировать", "Copy"),
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(15.dp)
                                         )
@@ -816,7 +837,7 @@ private fun OverlayScreen(
                         )
                         if (queued) {
                             capturedScreenshotUri = null
-                            Toast.makeText(context, "Поставлено в очередь", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, tr("Поставлено в очередь", "Added to queue"), Toast.LENGTH_SHORT).show()
                         }
                         queued
                     },
@@ -900,12 +921,12 @@ private fun OverlayTaskApprovalDialogs(viewModel: MainViewModel) {
             },
             confirmButton = {
                 TextButton(onClick = { viewModel.resolveConfirmation(true) }) {
-                    Text("Разрешить")
+                    Text(tr("Разрешить", "Allow"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.resolveConfirmation(false) }) {
-                    Text("Отклонить")
+                    Text(tr("Отклонить", "Decline"))
                 }
             }
         )
@@ -915,14 +936,17 @@ private fun OverlayTaskApprovalDialogs(viewModel: MainViewModel) {
         val criteria = remember(plan.rawText) {
             plan.rawText.lineSequence()
                 .map { it.trim() }
-                .firstOrNull { it.contains("Критерий успеха", ignoreCase = true) }
+                .firstOrNull {
+                    it.contains("Критерий успеха", ignoreCase = true) ||
+                        it.contains("Success criteria", ignoreCase = true)
+                }
                 ?.substringAfter(':', "")
                 ?.trim()
                 .orEmpty()
         }
         AlertDialog(
             onDismissRequest = { viewModel.resolvePlan(false) },
-            title = { Text("План действий") },
+            title = { Text(tr("План действий", "Action plan")) },
             text = {
                 Column(
                     modifier = Modifier
@@ -946,7 +970,7 @@ private fun OverlayTaskApprovalDialogs(viewModel: MainViewModel) {
                     if (criteria.isNotBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Критерий успеха: $criteria",
+                            text = tr("Критерий успеха: $criteria", "Success criteria: $criteria"),
                             fontSize = TypeScale.caption,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -955,12 +979,12 @@ private fun OverlayTaskApprovalDialogs(viewModel: MainViewModel) {
             },
             confirmButton = {
                 TextButton(onClick = { viewModel.resolvePlan(true) }) {
-                    Text("Утвердить")
+                    Text(tr("Утвердить", "Approve"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.resolvePlan(false) }) {
-                    Text("Отклонить")
+                    Text(tr("Отклонить", "Decline"))
                 }
             }
         )

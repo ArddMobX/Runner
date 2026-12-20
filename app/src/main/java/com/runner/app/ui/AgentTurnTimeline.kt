@@ -70,7 +70,9 @@ import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.ui.theme.StatusWarning
 import com.runner.app.ui.theme.TypeScale
+import com.runner.app.util.AppLocale
 import com.runner.app.util.PluralUtils
+import com.runner.app.util.tr
 
 /**
  * Хронологический сегмент внутри хода агента.
@@ -157,7 +159,7 @@ internal fun buildTurnSegments(messages: List<ChatMessage>): List<TurnSegment> {
                 if (!pendingStandaloneReasoning.isNullOrBlank()) {
                     out += TurnSegment.Thought(
                         id = "thought_$pendingStandaloneReasoningId",
-                        text = pendingStandaloneReasoning!!,
+                        text = pendingStandaloneReasoning,
                         durationMs = pendingStandaloneReasoningMs
                     )
                     pendingStandaloneReasoning = null
@@ -219,7 +221,7 @@ internal fun buildTurnSegments(messages: List<ChatMessage>): List<TurnSegment> {
     if (!pendingStandaloneReasoning.isNullOrBlank()) {
         out += TurnSegment.Thought(
             id = "thought_$pendingStandaloneReasoningId",
-            text = pendingStandaloneReasoning!!,
+            text = pendingStandaloneReasoning,
             durationMs = pendingStandaloneReasoningMs
         )
     }
@@ -314,12 +316,14 @@ internal fun extractToolErrorPreview(message: ChatMessage): String? {
     val summary = message.toolSummary?.trim()
     if (!summary.isNullOrBlank() &&
         !summary.startsWith("Выполнено", ignoreCase = true) &&
+        !summary.startsWith("Done", ignoreCase = true) &&
+        !summary.startsWith("Completed", ignoreCase = true) &&
         !summary.equals("OK", ignoreCase = true)
     ) {
         return summary.take(110)
     }
     val output = message.toolOutput?.trim().orEmpty()
-    if (output.isBlank()) return "Ошибка выполнения"
+    if (output.isBlank()) return tr("Ошибка выполнения", "Execution failed")
     val meaningfulLine = output.lineSequence()
         .map { it.trim() }
         .firstOrNull { line ->
@@ -327,11 +331,13 @@ internal fun extractToolErrorPreview(message: ChatMessage): String? {
                 !line.startsWith("```") &&
                 !line.startsWith("НЕДОВЕРЕННЫЕ-ДАННЫЕ") &&
                 !line.startsWith("КОНЕЦ-НЕДОВЕРЕННЫХ-ДАННЫХ") &&
+                !line.startsWith("UNTRUSTED-DATA") &&
+                !line.startsWith("END-UNTRUSTED-DATA") &&
                 !line.startsWith("resolved_path")
         }
     return meaningfulLine?.let {
         if (it.length > 110) it.take(109).trimEnd() + "…" else it
-    } ?: "Ошибка выполнения"
+    } ?: tr("Ошибка выполнения", "Execution failed")
 }
 
 /**
@@ -350,8 +356,8 @@ internal fun formatToolStepDisplay(message: ChatMessage): ToolStepDisplay {
     if (message.isDeclined) {
         val target = extractPrimaryTarget(cleanTool, args)
         return ToolStepDisplay(
-            verb = "Отклонено:",
-            target = target ?: message.content.ifBlank { cleanTool.ifBlank { "действие" } },
+            verb = tr("Отклонено:", "Declined:"),
+            target = target ?: message.content.ifBlank { cleanTool.ifBlank { tr("действие", "action") } },
             isCodeTarget = target != null
         )
     }
@@ -374,67 +380,67 @@ internal fun formatToolStepDisplay(message: ChatMessage): ToolStepDisplay {
 
     return when (cleanTool) {
         "read_file" -> ToolStepDisplay(
-            verb = if (running) "Читает" else "Прочитал",
-            target = pathName.ifBlank { "файл" },
+            verb = if (running) tr("Читает", "Reading") else tr("Прочитал", "Read"),
+            target = pathName.ifBlank { tr("файл", "file") },
             isCodeTarget = pathName.isNotBlank(),
             errorPreview = errorPreview
         )
         "write_file" -> ToolStepDisplay(
             verb = when {
-                running -> "Записывает"
-                createdFile -> "Создал"
-                else -> "Изменил"
+                running -> tr("Записывает", "Writing")
+                createdFile -> tr("Создал", "Created")
+                else -> tr("Изменил", "Edited")
             },
-            target = pathName.ifBlank { "файл" },
+            target = pathName.ifBlank { tr("файл", "file") },
             isCodeTarget = pathName.isNotBlank(),
             errorPreview = errorPreview
         )
         "delete_file" -> ToolStepDisplay(
-            verb = if (running) "Удаляет" else "Удалил",
-            target = pathName.ifBlank { "файл" },
+            verb = if (running) tr("Удаляет", "Deleting") else tr("Удалил", "Deleted"),
+            target = pathName.ifBlank { tr("файл", "file") },
             isCodeTarget = pathName.isNotBlank(),
             errorPreview = errorPreview
         )
         "create_dir" -> ToolStepDisplay(
-            verb = if (running) "Создаёт папку" else "Создал папку",
+            verb = if (running) tr("Создаёт папку", "Creating folder") else tr("Создал папку", "Created folder"),
             target = pathName.ifBlank { null },
             isCodeTarget = pathName.isNotBlank(),
             errorPreview = errorPreview
         )
         "move_file" -> ToolStepDisplay(
-            verb = if (running) "Перемещает" else "Переместил",
-            target = srcName.ifBlank { "файл" },
+            verb = if (running) tr("Перемещает", "Moving") else tr("Переместил", "Moved"),
+            target = srcName.ifBlank { tr("файл", "file") },
             isCodeTarget = srcName.isNotBlank(),
             errorPreview = errorPreview
         )
         "copy_file" -> ToolStepDisplay(
-            verb = if (running) "Копирует" else "Скопировал",
-            target = srcName.ifBlank { "файл" },
+            verb = if (running) tr("Копирует", "Copying") else tr("Скопировал", "Copied"),
+            target = srcName.ifBlank { tr("файл", "file") },
             isCodeTarget = srcName.isNotBlank(),
             errorPreview = errorPreview
         )
         "list_dir" -> ToolStepDisplay(
-            verb = if (running) "Открывает" else "Просмотрел",
+            verb = if (running) tr("Открывает", "Listing") else tr("Просмотрел", "Listed"),
             target = pathName.ifBlank { "Download" }.let { "$it/" },
             isCodeTarget = true,
             errorPreview = errorPreview
         )
         "get_folder_summary" -> ToolStepDisplay(
-            verb = if (running) "Сканирует" else "Просканировал",
+            verb = if (running) tr("Сканирует", "Scanning") else tr("Просканировал", "Scanned"),
             target = pathName.ifBlank { "Download" }.let { "$it/" },
             isCodeTarget = true,
             errorPreview = errorPreview
         )
         "get_storage_summary" -> ToolStepDisplay(
-            verb = if (running) "Проверяет память устройства" else "Проверил память устройства",
+            verb = if (running) tr("Проверяет память устройства", "Checking device storage") else tr("Проверил память устройства", "Checked device storage"),
             errorPreview = errorPreview
         )
         "find_largest_files" -> ToolStepDisplay(
-            verb = if (running) "Ищет крупные файлы" else "Нашёл крупные файлы",
+            verb = if (running) tr("Ищет крупные файлы", "Finding large files") else tr("Нашёл крупные файлы", "Found large files"),
             errorPreview = errorPreview
         )
         "find_junk_files" -> ToolStepDisplay(
-            verb = if (running) "Ищет кэш и мусор" else "Проверил кэш и мусор",
+            verb = if (running) tr("Ищет кэш и мусор", "Scanning cache & junk") else tr("Проверил кэш и мусор", "Checked cache & junk"),
             errorPreview = errorPreview
         )
         "search_files" -> {
@@ -444,77 +450,80 @@ internal fun formatToolStepDisplay(message: ChatMessage): ToolStepDisplay {
                 else -> null
             }
             ToolStepDisplay(
-                verb = if (running) "Ищет" else "Искал",
-                target = target ?: "файлы",
+                verb = if (running) tr("Ищет", "Searching") else tr("Искал", "Searched"),
+                target = target ?: tr("файлы", "files"),
                 isCodeTarget = target != null,
                 errorPreview = errorPreview
             )
         }
         "create_archive" -> ToolStepDisplay(
-            verb = if (running) "Упаковывает ZIP" else "Упаковал ZIP",
+            verb = if (running) tr("Упаковывает ZIP", "Creating ZIP") else tr("Упаковал ZIP", "Created ZIP"),
             target = zipName.ifBlank { null },
             isCodeTarget = zipName.isNotBlank(),
             errorPreview = errorPreview
         )
         "extract_archive" -> ToolStepDisplay(
-            verb = if (running) "Распаковывает" else "Распаковал",
-            target = zipName.ifBlank { "архив" },
+            verb = if (running) tr("Распаковывает", "Extracting") else tr("Распаковал", "Extracted"),
+            target = zipName.ifBlank { tr("архив", "archive") },
             isCodeTarget = zipName.isNotBlank(),
             errorPreview = errorPreview
         )
         "organize_downloads" -> ToolStepDisplay(
-            verb = if (running) "Разбирает" else "Разобрал",
+            verb = if (running) tr("Разбирает", "Organizing") else tr("Разобрал", "Organized"),
             target = "Download/",
             isCodeTarget = true,
             errorPreview = errorPreview
         )
         "run_shell_command" -> ToolStepDisplay(
-            verb = if (running) "Выполняет" else "Выполнил",
+            verb = if (running) tr("Выполняет", "Running") else tr("Выполнил", "Ran"),
             target = cmd.ifBlank { "shell" },
             isCodeTarget = true,
             errorPreview = errorPreview
         )
         "termux_run" -> ToolStepDisplay(
             verb = "Termux:",
-            target = cmd.ifBlank { "команда" },
+            target = cmd.ifBlank { tr("команда", "command") },
             isCodeTarget = true,
             errorPreview = errorPreview
         )
         "shizuku_run" -> ToolStepDisplay(
             verb = "Shizuku:",
-            target = cmd.ifBlank { "команда" },
+            target = cmd.ifBlank { tr("команда", "command") },
             isCodeTarget = true,
             errorPreview = errorPreview
         )
         "web_search" -> ToolStepDisplay(
-            verb = if (running) "Ищет в сети" else "Искал в сети",
-            target = query.takeIf { it.isNotBlank() }?.let { "«${it.take(42)}${if (it.length > 42) "…" else ""}»" },
+            verb = if (running) tr("Ищет в сети", "Searching the web") else tr("Искал в сети", "Searched the web"),
+            target = query.takeIf { it.isNotBlank() }?.let {
+                val clipped = "${it.take(42)}${if (it.length > 42) "…" else ""}"
+                tr("«$clipped»", "\"$clipped\"")
+            },
             isCodeTarget = false,
             errorPreview = errorPreview
         )
         "web_fetch" -> ToolStepDisplay(
-            verb = if (running) "Открывает" else "Загрузил",
-            target = urlDomain.ifBlank { "страницу" },
+            verb = if (running) tr("Открывает", "Fetching") else tr("Загрузил", "Fetched"),
+            target = urlDomain.ifBlank { tr("страницу", "page") },
             isCodeTarget = urlDomain.isNotBlank(),
             errorPreview = errorPreview
         )
         "clipboard_read" -> ToolStepDisplay(
-            verb = if (running) "Читает буфер обмена" else "Прочитал буфер обмена",
+            verb = if (running) tr("Читает буфер обмена", "Reading clipboard") else tr("Прочитал буфер обмена", "Read clipboard"),
             errorPreview = errorPreview
         )
         "clipboard_write" -> ToolStepDisplay(
-            verb = if (running) "Записывает в буфер" else "Записал в буфер",
+            verb = if (running) tr("Записывает в буфер", "Writing to clipboard") else tr("Записал в буфер", "Wrote to clipboard"),
             errorPreview = errorPreview
         )
         "open_app" -> ToolStepDisplay(
-            verb = if (running) "Открывает" else "Открыл",
-            target = app.ifBlank { "приложение" },
+            verb = if (running) tr("Открывает", "Opening") else tr("Открыл", "Opened"),
+            target = app.ifBlank { tr("приложение", "app") },
             isCodeTarget = app.isNotBlank(),
             errorPreview = errorPreview
         )
         "open_url" -> ToolStepDisplay(
-            verb = if (running) "Открывает" else "Открыл",
-            target = urlDomain.ifBlank { "ссылку" },
+            verb = if (running) tr("Открывает", "Opening") else tr("Открыл", "Opened"),
+            target = urlDomain.ifBlank { tr("ссылку", "link") },
             isCodeTarget = urlDomain.isNotBlank(),
             errorPreview = errorPreview
         )
@@ -523,66 +532,69 @@ internal fun formatToolStepDisplay(message: ChatMessage): ToolStepDisplay {
                 .ifBlank { extractJsonStringField(args, "target") }
                 .ifBlank { extractJsonStringField(args, "phone_number") }
             ToolStepDisplay(
-                verb = if (running) "Звонит" else "Вызов",
+                verb = if (running) tr("Звонит", "Calling") else tr("Вызов", "Called"),
                 target = who.ifBlank { null },
                 isCodeTarget = false,
                 errorPreview = errorPreview
             )
         }
         "search_contacts" -> ToolStepDisplay(
-            verb = if (running) "Ищет контакт" else "Искал контакт",
-            target = query.takeIf { it.isNotBlank() }?.let { "«$it»" },
+            verb = if (running) tr("Ищет контакт", "Searching contacts") else tr("Искал контакт", "Searched contacts"),
+            target = query.takeIf { it.isNotBlank() }?.let { tr("«$it»", "\"$it\"") },
             isCodeTarget = false,
             errorPreview = errorPreview
         )
         "ui_inspect" -> ToolStepDisplay(
-            verb = if (running) "Анализирует экран" else "Проверил экран",
+            verb = if (running) tr("Анализирует экран", "Inspecting screen") else tr("Проверил экран", "Inspected screen"),
             errorPreview = errorPreview
         )
         "ui_click" -> ToolStepDisplay(
-            verb = if (running) "Нажимает" else "Нажал",
-            target = uiLabel.takeIf { it.isNotBlank() }?.let { "«$it»" },
+            verb = if (running) tr("Нажимает", "Tapping") else tr("Нажал", "Tapped"),
+            target = uiLabel.takeIf { it.isNotBlank() }?.let { tr("«$it»", "\"$it\"") },
             isCodeTarget = false,
             errorPreview = errorPreview
         )
         "ui_long_click" -> ToolStepDisplay(
-            verb = if (running) "Удерживает" else "Удержал",
-            target = uiLabel.takeIf { it.isNotBlank() }?.let { "«$it»" },
+            verb = if (running) tr("Удерживает", "Long-pressing") else tr("Удержал", "Long-pressed"),
+            target = uiLabel.takeIf { it.isNotBlank() }?.let { tr("«$it»", "\"$it\"") },
             isCodeTarget = false,
             errorPreview = errorPreview
         )
         "ui_type" -> ToolStepDisplay(
-            verb = if (running) "Вводит" else "Ввёл",
-            target = uiText.takeIf { it.isNotBlank() }?.let { "«${it.take(36)}${if (it.length > 36) "…" else ""}»" },
+            verb = if (running) tr("Вводит", "Typing") else tr("Ввёл", "Typed"),
+            target = uiText.takeIf { it.isNotBlank() }?.let {
+                val clipped = "${it.take(36)}${if (it.length > 36) "…" else ""}"
+                tr("«$clipped»", "\"$clipped\"")
+            },
             isCodeTarget = false,
             errorPreview = errorPreview
         )
         "ui_scroll" -> ToolStepDisplay(
-            verb = if (running) "Прокручивает экран" else "Прокрутил экран",
+            verb = if (running) tr("Прокручивает экран", "Scrolling screen") else tr("Прокрутил экран", "Scrolled screen"),
             errorPreview = errorPreview
         )
         "ui_global_action" -> ToolStepDisplay(
-            verb = if (running) "Системное действие" else "Выполнил системное действие",
+            verb = if (running) tr("Системное действие", "Running system action") else tr("Выполнил системное действие", "Ran system action"),
             errorPreview = errorPreview
         )
         "ui_wait", "ui_wait_for" -> ToolStepDisplay(
-            verb = if (running) "Ждёт" else "Дождался",
-            target = uiText.ifBlank { uiPkg }.ifBlank { "экран" },
+            verb = if (running) tr("Ждёт", "Waiting for") else tr("Дождался", "Waited for"),
+            target = uiText.ifBlank { uiPkg }.ifBlank { tr("экран", "screen") },
             isCodeTarget = uiPkg.isNotBlank() && uiText.isBlank(),
             errorPreview = errorPreview
         )
         "ui_target" -> ToolStepDisplay(
-            verb = "Цель:",
-            target = uiPkg.ifBlank { "сброшена" },
+            verb = tr("Цель:", "Target:"),
+            target = uiPkg.ifBlank { tr("сброшена", "cleared") },
             isCodeTarget = uiPkg.isNotBlank(),
             errorPreview = errorPreview
         )
         "ui_finish" -> ToolStepDisplay(
-            verb = "Завершил Live-задачу",
+            verb = tr("Завершил Live-задачу", "Finished Live task"),
             errorPreview = errorPreview
         )
         else -> ToolStepDisplay(
-            verb = message.content.ifBlank { cleanTool.ifBlank { "Действие" } },
+            verb = message.content.ifBlank { cleanTool.ifBlank { tr("Действие", "Action") } },
             isCodeTarget = false,
             errorPreview = errorPreview
         )
@@ -619,7 +631,7 @@ internal fun formatActionRunHeadline(tools: List<ChatMessage>): String =
     formatActionRunHeadlineParts(tools).joinToString("") { it.text }
 
 internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<HeadlinePart> {
-    if (tools.isEmpty()) return listOf(HeadlinePart("Действия"))
+    if (tools.isEmpty()) return listOf(HeadlinePart(tr("Действия", "Actions")))
 
     val runningTool = tools.lastOrNull { it.isRunning }
     if (runningTool != null) {
@@ -630,7 +642,11 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
                 add(HeadlinePart(" "))
                 add(HeadlinePart(display.target, isCode = display.isCodeTarget))
             }
-            add(HeadlinePart(if (tools.size > 1) "… · шаг ${tools.size}" else "…"))
+            add(
+                HeadlinePart(
+                    if (tools.size > 1) tr("… · шаг ${tools.size}", "… · step ${tools.size}") else "…"
+                )
+            )
         }
     }
 
@@ -644,7 +660,7 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
                 add(HeadlinePart(display.target, isCode = display.isCodeTarget))
             }
             if (single.isError) {
-                add(HeadlinePart(" · ошибка", isError = true))
+                add(HeadlinePart(tr(" · ошибка", " · error"), isError = true))
             }
         }
     }
@@ -716,37 +732,54 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
         val uniqueFiles = readFiles.distinct()
         clauses += if (uniqueFiles.size in 1..2 && fileReadCount == readFiles.size) {
             buildList {
-                add(HeadlinePart("прочитал "))
+                add(HeadlinePart(tr("прочитал ", "read ")))
                 uniqueFiles.forEachIndexed { idx, file ->
                     if (idx > 0) add(HeadlinePart(", "))
                     add(HeadlinePart(file, isCode = true))
                 }
             }
         } else {
-            listOf(HeadlinePart("прочитал ${PluralUtils.files(fileReadCount)}"))
+            listOf(
+                HeadlinePart(
+                    tr(
+                        "прочитал ${PluralUtils.files(fileReadCount)}",
+                        "read ${if (fileReadCount == 1) "1 file" else "$fileReadCount files"}"
+                    )
+                )
+            )
         }
     }
 
     if (dirReadCount > 0) {
         val uniqueDirs = listedDirs.distinct()
         clauses += if (uniqueDirs.size == 1 && dirReadCount == 1) {
-            listOf(HeadlinePart("просмотрел "), HeadlinePart(uniqueDirs.first(), isCode = true))
+            listOf(HeadlinePart(tr("просмотрел ", "listed ")), HeadlinePart(uniqueDirs.first(), isCode = true))
         } else {
-            listOf(HeadlinePart("просмотрел ${PluralUtils.pluralize(dirReadCount, "папку", "папки", "папок")}"))
+            listOf(
+                HeadlinePart(
+                    tr(
+                        "просмотрел ${PluralUtils.pluralize(dirReadCount, "папку", "папки", "папок")}",
+                        "listed ${if (dirReadCount == 1) "1 folder" else "$dirReadCount folders"}"
+                    )
+                )
+            )
         }
     }
 
     if (storageCheckCount > 0) {
-        clauses += listOf(HeadlinePart("проверил память"))
+        clauses += listOf(HeadlinePart(tr("проверил память", "checked storage")))
     }
 
     if (searchCount > 0) {
         clauses += listOf(
             HeadlinePart(
                 if (searchCount == 1) {
-                    "выполнил поиск"
+                    tr("выполнил поиск", "searched")
                 } else {
-                    "выполнил ${PluralUtils.pluralize(searchCount, "поиск", "поиска", "поисков")}"
+                    tr(
+                        "выполнил ${PluralUtils.pluralize(searchCount, "поиск", "поиска", "поисков")}",
+                        "ran $searchCount searches"
+                    )
                 }
             )
         )
@@ -754,33 +787,67 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
 
     if (webCount > 0) {
         clauses += listOf(
-            HeadlinePart(if (webCount == 1) "проверил сеть" else "веб-запросов: $webCount")
+            HeadlinePart(
+                if (webCount == 1) {
+                    tr("проверил сеть", "searched the web")
+                } else {
+                    tr("веб-запросов: $webCount", "$webCount web requests")
+                }
+            )
         )
     }
 
     if (editCount > 0) {
         val uniqueEdits = editedFiles.distinct()
         clauses += if (uniqueEdits.size == 1 && editCount == 1) {
-            listOf(HeadlinePart("изменил "), HeadlinePart(uniqueEdits.first(), isCode = true))
+            listOf(HeadlinePart(tr("изменил ", "edited ")), HeadlinePart(uniqueEdits.first(), isCode = true))
         } else {
-            listOf(HeadlinePart("изменил ${PluralUtils.files(editCount)}"))
+            listOf(
+                HeadlinePart(
+                    tr(
+                        "изменил ${PluralUtils.files(editCount)}",
+                        "edited ${if (editCount == 1) "1 file" else "$editCount files"}"
+                    )
+                )
+            )
         }
     }
 
     if (shellCount > 0) {
         clauses += if (shellCount == 1 && shellCmds.size == 1) {
-            listOf(HeadlinePart("выполнил "), HeadlinePart(shellCmds.first(), isCode = true))
+            listOf(HeadlinePart(tr("выполнил ", "ran ")), HeadlinePart(shellCmds.first(), isCode = true))
         } else {
-            listOf(HeadlinePart("выполнил ${PluralUtils.pluralize(shellCount, "команду", "команды", "команд")}"))
+            listOf(
+                HeadlinePart(
+                    tr(
+                        "выполнил ${PluralUtils.pluralize(shellCount, "команду", "команды", "команд")}",
+                        "ran ${if (shellCount == 1) "1 command" else "$shellCount commands"}"
+                    )
+                )
+            )
         }
     }
 
     if (uiCount > 0) {
-        clauses += listOf(HeadlinePart("действий на экране: $uiCount"))
+        clauses += listOf(
+            HeadlinePart(
+                tr(
+                    "действий на экране: $uiCount",
+                    if (uiCount == 1) "1 screen action" else "$uiCount screen actions"
+                )
+            )
+        )
     }
 
     if (otherCount > 0 && clauses.isEmpty()) {
-        clauses += listOf(HeadlinePart("выполнил ${PluralUtils.actions(tools.size)}"))
+        clauses += listOf(
+            HeadlinePart(
+                tr(
+                    "выполнил ${PluralUtils.actions(tools.size)}",
+                    "ran ${if (tools.size == 1) "1 action" else "${tools.size} actions"}"
+                )
+            )
+        )
     }
 
     val errors = tools.count { it.isError }
@@ -789,9 +856,19 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
     val parts = mutableListOf<HeadlinePart>()
     val allDeclinedOnly = selected.isEmpty() && declined > 0 && errors == 0
     if (allDeclinedOnly) {
-        parts += HeadlinePart("Отклонено ${PluralUtils.actions(declined)}")
+        parts += HeadlinePart(
+            tr(
+                "Отклонено ${PluralUtils.actions(declined)}",
+                "Declined ${if (declined == 1) "1 action" else "$declined actions"}"
+            )
+        )
     } else if (selected.isEmpty()) {
-        parts += HeadlinePart("Выполнено ${PluralUtils.actions(tools.size)}")
+        parts += HeadlinePart(
+            tr(
+                "Выполнено ${PluralUtils.actions(tools.size)}",
+                "Completed ${if (tools.size == 1) "1 action" else "${tools.size} actions"}"
+            )
+        )
     } else {
         selected.forEachIndexed { idx, clause ->
             if (idx > 0) parts += HeadlinePart(", ")
@@ -805,10 +882,15 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
 
     when {
         errors > 0 -> parts += HeadlinePart(
-            text = " · ${PluralUtils.pluralize(errors, "ошибка", "ошибки", "ошибок")}",
+            text = tr(
+                " · ${PluralUtils.pluralize(errors, "ошибка", "ошибки", "ошибок")}",
+                " · ${if (errors == 1) "1 error" else "$errors errors"}"
+            ),
             isError = true
         )
-        declined > 0 && !allDeclinedOnly -> parts += HeadlinePart(text = " · отклонено ($declined)")
+        declined > 0 && !allDeclinedOnly -> parts += HeadlinePart(
+            text = tr(" · отклонено ($declined)", " · declined ($declined)")
+        )
     }
     return parts
 }
@@ -932,13 +1014,14 @@ internal fun InlineThoughtDisclosure(
         label = "inline_thought_chevron"
     )
 
+    val expandedStateDesc = if (expanded) tr("Развёрнуто", "Expanded") else tr("Свёрнуто", "Collapsed")
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .clip(RunnerShapes.small)
                 .semantics(mergeDescendants = true) {
                     role = Role.Button
-                    stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто"
+                    stateDescription = expandedStateDesc
                 }
                 .clickable { expanded = !expanded }
                 .padding(vertical = 3.dp, horizontal = 2.dp),
@@ -957,9 +1040,9 @@ internal fun InlineThoughtDisclosure(
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = if (reasoningMs != null && reasoningMs > 0L) {
-                    "Думал ${formatDuration(reasoningMs)}"
+                    tr("Думал ${formatDuration(reasoningMs)}", "Thought for ${formatDuration(reasoningMs)}")
                 } else {
-                    "Размышления"
+                    tr("Размышления", "Thinking")
                 },
                 color = MaterialTheme.colorScheme.outline,
                 fontSize = TypeScale.caption,
@@ -968,7 +1051,7 @@ internal fun InlineThoughtDisclosure(
             Spacer(modifier = Modifier.width(3.dp))
             Icon(
                 imageVector = RunnerIcons.KeyboardArrowRight,
-                contentDescription = if (expanded) "Свернуть" else "Развернуть",
+                contentDescription = if (expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
                 tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                 modifier = Modifier
                     .size(14.dp)
@@ -1045,7 +1128,8 @@ private fun ActionRunBlock(
             )
         }.distinctBy { it.title }
     }
-    val headlineParts = remember(tools) { formatActionRunHeadlineParts(tools) }
+    val isEnglish = AppLocale.isEnglish
+    val headlineParts = remember(tools, isEnglish) { formatActionRunHeadlineParts(tools) }
 
     // Пока серия активна — раскрыто без мигания между шагами; как только
     // начинается пояснение/стриминг ответа или ход завершён — схлопывается в 1 строку,
@@ -1085,6 +1169,7 @@ private fun ActionRunBlock(
             segment.reasoningText.length > 200
         )
 
+    val expandedStateDesc = if (expanded) tr("Развёрнуто", "Expanded") else tr("Свёрнуто", "Collapsed")
     Column(modifier = Modifier.fillMaxWidth()) {
         // 1. Главная безрамная строка сводки
         Row(
@@ -1094,7 +1179,7 @@ private fun ActionRunBlock(
                 .clip(RunnerShapes.small)
                 .semantics(mergeDescendants = true) {
                     role = Role.Button
-                    stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто"
+                    stateDescription = expandedStateDesc
                 }
                 .clickable {
                     userToggled = true
@@ -1181,7 +1266,7 @@ private fun ActionRunBlock(
             Spacer(modifier = Modifier.width(3.dp))
             Icon(
                 imageVector = RunnerIcons.KeyboardArrowRight,
-                contentDescription = if (expanded) "Свернуть" else "Развернуть",
+                contentDescription = if (expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
                 tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                 modifier = Modifier
                     .size(14.dp)
@@ -1315,7 +1400,7 @@ private fun ActionRunBlock(
             Spacer(modifier = Modifier.height(6.dp))
             Box(modifier = Modifier.padding(start = 22.dp)) {
                 PreviewButton(
-                    label = "Открыть превью ${preview.title}",
+                    label = tr("Открыть превью ${preview.title}", "Preview ${preview.title}"),
                     onClick = { onOpenPreview(preview) }
                 )
             }
@@ -1412,7 +1497,8 @@ private fun DevTimelineStepRow(
     onOpenChanges: (List<FileChange>) -> Unit
 ) {
     val context = LocalContext.current
-    val display = remember(message) { formatToolStepDisplay(message) }
+    val isEnglish = AppLocale.isEnglish
+    val display = remember(message, isEnglish) { formatToolStepDisplay(message) }
     var detailsExpanded by remember(message.id) { mutableStateOf(false) }
     val hasDetails = showDetails && (
         !message.toolArgs.isNullOrBlank() || !message.toolOutput.isNullOrBlank()
@@ -1502,7 +1588,7 @@ private fun DevTimelineStepRow(
                 Spacer(modifier = Modifier.width(4.dp))
                 Icon(
                     imageVector = RunnerIcons.KeyboardArrowRight,
-                    contentDescription = if (detailsExpanded) "Свернуть" else "Детали",
+                    contentDescription = if (detailsExpanded) tr("Свернуть", "Collapse") else tr("Детали", "Details"),
                     tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
                     modifier = Modifier
                         .size(13.dp)
@@ -1544,7 +1630,7 @@ private fun DevTimelineStepRow(
                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                     if (!message.toolArgs.isNullOrBlank() && message.toolArgs != "{}") {
                         Text(
-                            text = "Аргументы",
+                            text = tr("Аргументы", "Arguments"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.micro,
                             fontWeight = FontWeight.Medium
@@ -1572,7 +1658,7 @@ private fun DevTimelineStepRow(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Вывод",
+                                text = tr("Вывод", "Output"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = TypeScale.micro,
                                 fontWeight = FontWeight.Medium,
@@ -1582,15 +1668,15 @@ private fun DevTimelineStepRow(
                                 onClick = {
                                     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     manager?.setPrimaryClip(
-                                        ClipData.newPlainText("Результат инструмента", message.toolOutput)
+                                        ClipData.newPlainText(tr("Результат инструмента", "Tool output"), message.toolOutput)
                                     )
-                                    Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.size(22.dp)
                             ) {
                                 Icon(
                                     imageVector = RunnerIcons.ContentCopy,
-                                    contentDescription = "Копировать",
+                                    contentDescription = tr("Копировать", "Copy"),
                                     tint = MaterialTheme.colorScheme.outline,
                                     modifier = Modifier.size(12.dp)
                                 )
@@ -1602,7 +1688,7 @@ private fun DevTimelineStepRow(
                     if (message.fileChanges.any { !it.diff.isNullOrBlank() }) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Открыть diff →",
+                            text = tr("Открыть diff →", "View diff →"),
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = TypeScale.micro,
                             fontWeight = FontWeight.Medium,

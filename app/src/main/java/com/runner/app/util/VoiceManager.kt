@@ -85,7 +85,7 @@ class VoiceManager(private val context: Context) {
         mainHandler.post {
             if (isDestroyed) return@post
             if (!isRecognitionAvailable()) {
-                onError("Голосовой ввод недоступен на этом устройстве")
+                onError(tr("Голосовой ввод недоступен на этом устройстве", "Voice input is unavailable on this device"))
                 return@post
             }
 
@@ -108,9 +108,11 @@ class VoiceManager(private val context: Context) {
 
     private fun buildRecognizerIntent(): Intent =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            val langTag = AppLocale.activeLocale().toLanguageTag()
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             // Увеличиваем порог паузы перед разбиением фразы на сегмент.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4500L)
@@ -156,7 +158,12 @@ class VoiceManager(private val context: Context) {
         } catch (e: Exception) {
             val errCb = sessionOnError
             deliverFinalAndCleanup(deliverIfAny = true)
-            errCb?.invoke("Не удалось запустить распознавание: ${e.message}")
+            errCb?.invoke(
+                tr(
+                    "Не удалось запустить распознавание: ${e.message}",
+                    "Failed to start speech recognition: ${e.message}"
+                )
+            )
         }
     }
 
@@ -235,16 +242,16 @@ class VoiceManager(private val context: Context) {
             val errCb = sessionOnError
             deliverFinalAndCleanup(deliverIfAny = true)
             val message = when (error) {
-                SpeechRecognizer.ERROR_AUDIO -> "Ошибка аудио"
-                SpeechRecognizer.ERROR_CLIENT -> "Ошибка клиента распознавания"
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Требуется разрешение на запись аудио"
-                SpeechRecognizer.ERROR_NETWORK -> "Ошибка сети"
-                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Таймаут сети"
-                SpeechRecognizer.ERROR_NO_MATCH -> "Речь не распознана"
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Служба распознавания занята"
-                SpeechRecognizer.ERROR_SERVER -> "Ошибка сервера"
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Время ожидания речи истекло"
-                else -> "Ошибка распознавания ($error)"
+                SpeechRecognizer.ERROR_AUDIO -> tr("Ошибка аудио", "Audio recording error")
+                SpeechRecognizer.ERROR_CLIENT -> tr("Ошибка клиента распознавания", "Speech recognizer client error")
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> tr("Требуется разрешение на запись аудио", "Microphone permission required")
+                SpeechRecognizer.ERROR_NETWORK -> tr("Ошибка сети", "Network error")
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> tr("Таймаут сети", "Network timeout")
+                SpeechRecognizer.ERROR_NO_MATCH -> tr("Речь не распознана", "No speech recognized")
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> tr("Служба распознавания занята", "Speech recognizer is busy")
+                SpeechRecognizer.ERROR_SERVER -> tr("Ошибка сервера", "Server error")
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> tr("Время ожидания речи истекло", "Speech input timed out")
+                else -> tr("Ошибка распознавания ($error)", "Speech recognition error ($error)")
             }
             if (!isSilenceError) {
                 errCb?.invoke(message)
@@ -509,7 +516,7 @@ class VoiceManager(private val context: Context) {
             } else {
                 try {
                     engine.defaultVoice?.let { engine.voice = it }
-                    val locResult = engine.setLanguage(Locale.getDefault())
+                    val locResult = engine.setLanguage(AppLocale.activeLocale())
                     if (locResult == TextToSpeech.LANG_MISSING_DATA || locResult == TextToSpeech.LANG_NOT_SUPPORTED) {
                         engine.language = Locale.US
                     }
@@ -543,7 +550,7 @@ class VoiceManager(private val context: Context) {
         val engine = tts ?: return
         try {
             val voices = engine.voices ?: return
-            val currentLoc = Locale.getDefault()
+            val currentLoc = AppLocale.activeLocale()
             val currentLang = currentLoc.language
 
             val filtered = voices.filter { v ->
@@ -552,10 +559,13 @@ class VoiceManager(private val context: Context) {
             }
 
             val byLang = filtered.groupBy { v ->
-                v.locale.getDisplayLanguage(Locale("ru")).replaceFirstChar { it.uppercase() }
+                v.locale.getDisplayLanguage(currentLoc).replaceFirstChar { it.uppercase(currentLoc) }
             }
 
             val resultList = mutableListOf<VoiceOption>()
+            val studioLabel = tr("Студийный", "Studio")
+            val highLabel = tr("Качественный", "High")
+            val standardLabel = tr("Стандартный", "Standard")
 
             byLang.forEach { (langName, vList) ->
                 // Делим на категории: Студийный, Качественный, Стандартный
@@ -592,21 +602,23 @@ class VoiceManager(private val context: Context) {
                             VoiceOption(
                                 name = voice.name,
                                 displayName = displayName,
-                                locale = voice.locale.displayName
+                                locale = voice.locale.getDisplayName(currentLoc)
                             )
                         )
                     }
                 }
 
-                addTierVoices(studioList, "Студийный")
-                addTierVoices(highList, "Качественный")
-                addTierVoices(standardList, "Стандартный")
+                addTierVoices(studioList, studioLabel)
+                addTierVoices(highList, highLabel)
+                addTierVoices(standardList, standardLabel)
             }
 
+            val primaryLangName = currentLoc.getDisplayLanguage(currentLoc).replaceFirstChar { it.uppercase(currentLoc) }
+            val primaryLocaleName = currentLoc.getDisplayName(currentLoc)
             _availableVoices.value = resultList.sortedWith(
                 compareBy<VoiceOption> { option ->
-                    val isCur = option.locale.startsWith(currentLoc.displayName) || option.displayName.startsWith(currentLoc.displayLanguage)
-                    val isRu = option.displayName.startsWith("Русский")
+                    val isCur = option.locale.startsWith(primaryLocaleName) || option.displayName.startsWith(primaryLangName)
+                    val isRu = option.displayName.startsWith("Русский") || option.displayName.startsWith("Russian")
                     when {
                         isCur -> 0
                         isRu -> 1
@@ -614,8 +626,8 @@ class VoiceManager(private val context: Context) {
                     }
                 }.thenBy { option ->
                     when {
-                        option.displayName.contains("Студийный") -> 0
-                        option.displayName.contains("Качественный") -> 1
+                        option.displayName.contains(studioLabel) -> 0
+                        option.displayName.contains(highLabel) -> 1
                         else -> 2
                     }
                 }.thenBy { it.displayName }
@@ -650,7 +662,7 @@ class VoiceManager(private val context: Context) {
                 isTtsInitializing = false
                 if (status == TextToSpeech.SUCCESS) {
                     isTtsReady = true
-                    val result = engine.setLanguage(Locale.getDefault())
+                    val result = engine.setLanguage(AppLocale.activeLocale())
                     if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
                         engine.language = Locale.US
                     }
@@ -753,6 +765,9 @@ class VoiceManager(private val context: Context) {
         // stopSpeakingInternal сбрасывает onSpeechDoneCallback, поэтому порядок
         // важен: сначала останавливаем прошлую фразу, потом ставим новый колбэк.
         stopSpeakingInternal()
+        if (currentVoiceName.isBlank()) {
+            applyTtsParameters()
+        }
 
         val clean = cleanTextForSpeech(text)
         if (clean.isBlank()) return
@@ -816,7 +831,9 @@ class VoiceManager(private val context: Context) {
     /**
      * Воспроизводит тестовую фразу для предпросмотра выбранного голоса и параметров.
      */
-    fun previewVoice(text: String = "Привет! Это проверка голоса в Runner.") {
+    fun previewVoice(
+        text: String = tr("Привет! Это проверка голоса в Runner.", "Hi! This is a Runner voice check.")
+    ) {
         speak(text, "preview_${System.currentTimeMillis()}")
     }
 
@@ -874,7 +891,8 @@ class VoiceManager(private val context: Context) {
             "кто ", "что ", "какой ", "какая ", "какое ", "какие ", "чей ", "чья ", "чьи ",
             "можешь ", "умеешь ", "знаешь ", "помнишь ", "подскажешь ",
             "what ", "how ", "why ", "when ", "where ", "who ", "which ",
-            "can you ", "could you ", "is there ", "are there ", "do you ", "does "
+            "can you ", "could you ", "would you ", "will you ", "is there ",
+            "are there ", "do you ", "does ", "did you ", "are you ", "is it "
         )
         private val QUESTION_LI_PATTERN = Regex("""\b[\p{L}]{2,}\s+ли\b""", RegexOption.IGNORE_CASE)
 
@@ -907,7 +925,7 @@ class VoiceManager(private val context: Context) {
             // Заглавная первая буква и буквы после конца предложения.
             text = capitalizeFirstLetter(text)
             text = AFTER_SENTENCE_END.replace(text) { m ->
-                m.groupValues[1] + m.groupValues[2].uppercase(Locale.getDefault())
+                m.groupValues[1] + m.groupValues[2].uppercase(AppLocale.activeLocale())
             }
 
             if (finalize && text.last() !in TERMINAL_PUNCT) {
@@ -1117,10 +1135,10 @@ class VoiceManager(private val context: Context) {
         fun cleanTextForSpeech(raw: String): String {
             return raw
                 // Блоки кода заменяем на короткую реплику
-                .replace(Regex("""```[\s\S]*?```"""), " Блок кода. ")
+                .replace(Regex("""```[\s\S]*?```"""), tr(" Блок кода. ", " Code block. "))
                 // Формулы LaTeX в блоках и строках
-                .replace(Regex("""\$\$[\s\S]*?\$\$"""), " Математическая формула. ")
-                .replace(Regex("""\$[^\$\n]+\$"""), " Формула. ")
+                .replace(Regex("""\$\$[\s\S]*?\$\$"""), tr(" Математическая формула. ", " Math formula. "))
+                .replace(Regex("""\$[^\$\n]+\$"""), tr(" Формула. ", " Formula. "))
                 // Ссылки: [текст](ссылка) -> текст
                 .replace(Regex("""\[([^\]]+)\]\([^)]+\)"""), "$1")
                 // Инлайн-код `code` -> code

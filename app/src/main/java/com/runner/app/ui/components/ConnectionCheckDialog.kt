@@ -30,6 +30,7 @@ import com.runner.app.ui.ConnectionTestState
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.ui.theme.TypeScale
+import com.runner.app.util.tr
 
 /**
  * Результат проверки соединения в чате. Показывает не сырой HTTP-код,
@@ -81,7 +82,7 @@ fun ConnectionCheckDialog(
         shape = RunnerShapes.large,
         title = {
             Text(
-                text = "Проверка соединения",
+                text = tr("Проверка соединения", "Connection check"),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = TypeScale.title,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
@@ -105,14 +106,17 @@ fun ConnectionCheckDialog(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Проверяю…",
+                            text = tr("Проверяю…", "Checking…"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.label
                         )
                     }
 
                     result == null -> Text(
-                        text = "Проверим, отвечает ли провайдер и принимает ли ключ.",
+                        text = tr(
+                            "Проверим, отвечает ли провайдер и принимает ли ключ.",
+                            "Verify that the provider responds and accepts your API key."
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.label,
                         lineHeight = 18.sp
@@ -144,7 +148,7 @@ fun ConnectionCheckDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = diagnosis?.title ?: "Ошибка соединения",
+                                text = diagnosis?.title ?: tr("Ошибка соединения", "Connection error"),
                                 color = MaterialTheme.colorScheme.error,
                                 fontSize = TypeScale.label,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
@@ -176,7 +180,7 @@ fun ConnectionCheckDialog(
                 onClick = onCheck,
                 enabled = !state.isTesting
             ) {
-                Text(if (result == null) "Проверить" else "Проверить снова")
+                Text(if (result == null) tr("Проверить", "Check") else tr("Проверить снова", "Check again"))
             }
         },
         dismissButton = {
@@ -185,10 +189,10 @@ fun ConnectionCheckDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = onOpenSettings) {
-                    Text("Настройки", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("Настройки", "Settings"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 TextButton(onClick = onDismiss) {
-                    Text("Закрыть", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("Закрыть", "Close"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

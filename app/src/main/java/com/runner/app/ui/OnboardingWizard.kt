@@ -76,6 +76,7 @@ import com.runner.app.ui.theme.Spacing
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.ui.theme.StatusWarning
 import com.runner.app.ui.theme.TypeScale
+import com.runner.app.util.tr
 
 private enum class OnboardingStep(val index: Int) {
     WELCOME(0),
@@ -96,6 +97,7 @@ private data class OnboardingProviderOption(
     val title: String,
     val subtitle: String,
     val badge: String? = null,
+    val isRecommended: Boolean = false,
     val keyUrl: String? = null,
     val icon: ImageVector,
     val custom: Boolean = false
@@ -116,38 +118,39 @@ fun OnboardingWizard(
         OnboardingProviderOption(
             id = "openrouter",
             title = "OpenRouter",
-            subtitle = "Много моделей, есть бесплатные",
-            badge = "Рекомендуем",
+            subtitle = tr("Много моделей, есть бесплатные", "Many models, including free tiers"),
+            badge = tr("Рекомендуем", "Recommended"),
+            isRecommended = true,
             keyUrl = "https://openrouter.ai/keys",
             icon = ProviderLogos.OpenRouter
         ),
         OnboardingProviderOption(
             id = "gemini",
             title = "Google AI Studio",
-            subtitle = "Gemini с бесплатным лимитом",
-            badge = "Бесплатно",
+            subtitle = tr("Gemini с бесплатным лимитом", "Gemini with a free tier"),
+            badge = tr("Бесплатно", "Free"),
             keyUrl = "https://aistudio.google.com/app/apikey",
             icon = ProviderLogos.Gemini
         ),
         OnboardingProviderOption(
             id = "groq",
             title = "Groq",
-            subtitle = "Быстрые модели, есть бесплатный лимит",
-            badge = "Бесплатно",
+            subtitle = tr("Быстрые модели, есть бесплатный лимит", "Fast models with a free tier"),
+            badge = tr("Бесплатно", "Free"),
             keyUrl = "https://console.groq.com/keys",
             icon = ProviderLogos.Groq
         ),
         OnboardingProviderOption(
             id = "deepseek",
             title = "DeepSeek",
-            subtitle = "Недорогие модели, ключ на платформе",
+            subtitle = tr("Недорогие модели, ключ на платформе", "Low-cost models, API key on platform"),
             keyUrl = "https://platform.deepseek.com/api_keys",
             icon = ProviderLogos.DeepSeek
         ),
         OnboardingProviderOption(
             id = "custom",
-            title = "Свой провайдер",
-            subtitle = "OpenAI-совместимый Base URL",
+            title = tr("Свой провайдер", "Custom provider"),
+            subtitle = tr("OpenAI-совместимый Base URL", "OpenAI-compatible Base URL"),
             icon = RunnerIcons.Settings,
             custom = true
         )
@@ -247,7 +250,7 @@ fun OnboardingWizard(
                 )
 
                 OnboardingStep.KEY -> WizardKeyStep(
-                    providerName = currentProvider?.name ?: providerName,
+                    providerName = currentProvider?.name ?: currentOption?.title ?: providerName,
                     option = currentOption,
                     apiKey = apiKey,
                     onApiKeyChange = { apiKey = it },
@@ -269,7 +272,7 @@ fun OnboardingWizard(
                         val id = providerId ?: return@WizardKeyStep
                         val provider = currentProvider ?: Provider(
                             id = id,
-                            name = providerName.ifBlank { "Провайдер" },
+                            name = providerName.ifBlank { tr("Провайдер", "Provider") },
                             baseUrl = baseUrl.trim()
                         )
                         val reqGen = ++requestGeneration
@@ -361,7 +364,7 @@ private fun WizardHeader(
                 IconButton(onClick = onBack) {
                     Icon(
                         imageVector = RunnerIcons.ArrowBack,
-                        contentDescription = "Назад",
+                        contentDescription = tr("Назад", "Back"),
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
@@ -379,7 +382,7 @@ private fun WizardHeader(
             Spacer(modifier = Modifier.weight(1f))
             TextButton(onClick = onSkip) {
                 Text(
-                    text = "Пропустить",
+                    text = tr("Пропустить", "Skip"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.label
                 )
@@ -420,7 +423,7 @@ private fun WizardWelcome(onNext: () -> Unit) {
                 .padding(horizontal = 20.dp, vertical = 20.dp)
         ) {
             Text(
-                text = "Помощник для Android",
+                text = tr("Помощник для Android", "AI assistant for Android"),
                 fontFamily = GoogleSansDisplay,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 30.sp,
@@ -429,8 +432,12 @@ private fun WizardWelcome(onNext: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Runner работает с файлами, командами, интернетом и экраном. " +
-                        "Ключ API хранится только на этом устройстве.",
+                text = tr(
+                    "Runner работает с файлами, командами, интернетом и экраном. " +
+                            "Ключ API хранится только на этом устройстве.",
+                    "Runner works with files, commands, the web, and your screen. " +
+                            "Your API key stays only on this device."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.body,
                 lineHeight = 20.sp
@@ -440,32 +447,36 @@ private fun WizardWelcome(onNext: () -> Unit) {
 
             WelcomePoint(
                 icon = RunnerIcons.FolderOpen,
-                title = "Файлы",
-                text = "Найдёт, прочитает и разложит файлы"
+                title = tr("Файлы", "Files"),
+                text = tr("Найдёт, прочитает и разложит файлы", "Find, read, and organize files")
             )
             Spacer(modifier = Modifier.height(16.dp))
             WelcomePoint(
                 icon = RunnerIcons.Terminal,
-                title = "Команды",
-                text = "Запустит shell, Termux и Shizuku"
+                title = tr("Команды", "Commands"),
+                text = tr("Запустит shell, Termux и Shizuku", "Run shell, Termux, and Shizuku")
             )
             Spacer(modifier = Modifier.height(16.dp))
             WelcomePoint(
                 icon = RunnerIcons.Public,
-                title = "Интернет",
-                text = "Найдёт страницу и разберёт её содержимое"
+                title = tr("Интернет", "Web"),
+                text = tr("Найдёт страницу и разберёт её содержимое", "Search pages and summarize content")
             )
             Spacer(modifier = Modifier.height(16.dp))
             WelcomePoint(
                 icon = RunnerIcons.TouchApp,
-                title = "Экран",
-                text = "Live-режим для действий в приложениях"
+                title = tr("Экран", "Screen"),
+                text = tr("Live-режим для действий в приложениях", "Live Mode for hands-free app control")
             )
 
             Spacer(modifier = Modifier.height(26.dp))
             Text(
-                text = "Доступ к файлам попросим позже, когда он действительно понадобится. " +
-                        "Сейчас нужен только ключ провайдера.",
+                text = tr(
+                    "Доступ к файлам попросим позже, когда он действительно понадобится. " +
+                            "Сейчас нужен только ключ провайдера.",
+                    "We'll ask for storage access later when needed. " +
+                            "For now, you only need a provider API key."
+                ),
                 color = MaterialTheme.colorScheme.outline,
                 fontSize = TypeScale.caption,
                 lineHeight = 17.sp
@@ -480,7 +491,7 @@ private fun WizardWelcome(onNext: () -> Unit) {
                 .height(50.dp),
             shape = RunnerShapes.medium
         ) {
-            Text("Начать настройку", fontSize = TypeScale.body, fontWeight = FontWeight.Medium)
+            Text(tr("Начать настройку", "Get started"), fontSize = TypeScale.body, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -535,7 +546,7 @@ private fun WizardProviderStep(
             .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
         Text(
-            text = "Откуда взять ключ?",
+            text = tr("Откуда взять ключ?", "Choose a provider"),
             fontFamily = GoogleSansDisplay,
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = 26.sp,
@@ -544,7 +555,10 @@ private fun WizardProviderStep(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Выберите сервис. Адрес API подставится сам, менять его не нужно.",
+            text = tr(
+                "Выберите сервис. Адрес API подставится сам, менять его не нужно.",
+                "Pick a service. The API endpoint is configured automatically."
+            ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = TypeScale.body,
             lineHeight = 19.sp
@@ -558,8 +572,12 @@ private fun WizardProviderStep(
 
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "Ключ можно получить на сайте провайдера. Если не хотите настраивать сейчас, " +
-                    "нажмите «Пропустить» и добавьте ключ позже в настройках.",
+            text = tr(
+                "Ключ можно получить на сайте провайдера. Если не хотите настраивать сейчас, " +
+                        "нажмите «Пропустить» и добавьте ключ позже в настройках.",
+                "Get an API key from your provider's website. To set this up later, " +
+                        "tap Skip and add a key in Settings."
+            ),
             color = MaterialTheme.colorScheme.outline,
             fontSize = TypeScale.caption,
             lineHeight = 17.sp
@@ -578,7 +596,7 @@ private fun ProviderOptionCard(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = androidx.compose.foundation.BorderStroke(
             0.8.dp,
-            if (option.badge == "Рекомендуем") {
+            if (option.isRecommended) {
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
             } else {
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
@@ -600,7 +618,7 @@ private fun ProviderOptionCard(
                 Icon(
                     imageVector = option.icon,
                     contentDescription = null,
-                    tint = if (option.badge == "Рекомендуем") {
+                    tint = if (option.isRecommended) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -621,7 +639,7 @@ private fun ProviderOptionCard(
                         Spacer(modifier = Modifier.width(7.dp))
                         Text(
                             text = option.badge,
-                            color = if (option.badge == "Рекомендуем") {
+                            color = if (option.isRecommended) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.outline
@@ -677,7 +695,7 @@ private fun WizardKeyStep(
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Text(
-                text = "Ключ $providerName",
+                text = tr("Ключ $providerName", "$providerName API key"),
                 fontFamily = GoogleSansDisplay,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 26.sp,
@@ -686,8 +704,11 @@ private fun WizardKeyStep(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Ключ хранится только на устройстве и не отправляется никуда, кроме " +
-                        "самого провайдера.",
+                text = tr(
+                    "Ключ хранится только на устройстве и не отправляется никуда, кроме " +
+                            "самого провайдера.",
+                    "Your key is stored only on this device and sent directly to the provider."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.body,
                 lineHeight = 19.sp
@@ -699,8 +720,8 @@ private fun WizardKeyStep(
                 value = apiKey,
                 onValueChange = onApiKeyChange,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("API-ключ") },
-                placeholder = { Text("Вставьте ключ") },
+                label = { Text(tr("API-ключ", "API key")) },
+                placeholder = { Text(tr("Вставьте ключ", "Paste your key")) },
                 singleLine = true,
                 visualTransformation = if (keyVisible) {
                     VisualTransformation.None
@@ -715,7 +736,7 @@ private fun WizardKeyStep(
                             } else {
                                 RunnerIcons.Visibility
                             },
-                            contentDescription = if (keyVisible) "Скрыть ключ" else "Показать ключ",
+                            contentDescription = if (keyVisible) tr("Скрыть ключ", "Hide key") else tr("Показать ключ", "Show key"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(19.dp)
                         )
@@ -729,12 +750,12 @@ private fun WizardKeyStep(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = onPasteKey) {
-                    Text("Вставить из буфера", fontSize = TypeScale.label)
+                    Text(tr("Вставить из буфера", "Paste"), fontSize = TypeScale.label)
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 if (option?.keyUrl != null) {
                     TextButton(onClick = { openExternalUrl(context, option.keyUrl) }) {
-                        Text("Где взять ключ", fontSize = TypeScale.label)
+                        Text(tr("Где взять ключ", "Get a key"), fontSize = TypeScale.label)
                     }
                 }
             }
@@ -742,7 +763,7 @@ private fun WizardKeyStep(
             if (!isCustom) {
                 TextButton(onClick = onToggleBaseUrl) {
                     Text(
-                        text = if (showBaseUrl) "Скрыть адрес API" else "Изменить адрес API",
+                        text = if (showBaseUrl) tr("Скрыть адрес API", "Hide API URL") else tr("Изменить адрес API", "Change API URL"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption
                     )
@@ -765,7 +786,10 @@ private fun WizardKeyStep(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Полный адрес OpenAI-совместимого API, обычно заканчивается на /v1.",
+                    text = tr(
+                        "Полный адрес OpenAI-совместимого API, обычно заканчивается на /v1.",
+                        "Full OpenAI-compatible API endpoint, usually ending in /v1."
+                    ),
                     color = MaterialTheme.colorScheme.outline,
                     fontSize = TypeScale.caption
                 )
@@ -798,9 +822,9 @@ private fun WizardKeyStep(
                     color = MaterialTheme.colorScheme.onPrimary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Проверяю ключ…", fontSize = TypeScale.body)
+                Text(tr("Проверяю ключ…", "Verifying key…"), fontSize = TypeScale.body)
             } else {
-                Text("Проверить и продолжить", fontSize = TypeScale.body, fontWeight = FontWeight.Medium)
+                Text(tr("Проверить и продолжить", "Verify & continue"), fontSize = TypeScale.body, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -869,7 +893,7 @@ private fun WizardModelStep(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Модели загружены",
+                    text = tr("Модели загружены", "Models loaded"),
                     color = StatusSuccess,
                     fontSize = TypeScale.body,
                     fontWeight = FontWeight.Medium
@@ -877,8 +901,12 @@ private fun WizardModelStep(
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Выберите модель. Перед открытием чата проверим, что она отвечает " +
-                        "и принимает инструменты.",
+                text = tr(
+                    "Выберите модель. Перед открытием чата проверим, что она отвечает " +
+                            "и принимает инструменты.",
+                    "Pick a model. Before opening chat, we'll verify it responds " +
+                            "and supports tools."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.body,
                 lineHeight = 19.sp
@@ -890,7 +918,7 @@ private fun WizardModelStep(
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = {
                     Text(
-                        text = "Поиск по названию или ID",
+                        text = tr("Поиск по названию или ID", "Search by name or ID"),
                         fontSize = TypeScale.label
                     )
                 },
@@ -910,7 +938,7 @@ private fun WizardModelStep(
                         ) {
                             Icon(
                                 imageVector = RunnerIcons.Close,
-                                contentDescription = "Очистить поиск",
+                                contentDescription = tr("Очистить поиск", "Clear search"),
                                 tint = MaterialTheme.colorScheme.outline,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -932,7 +960,10 @@ private fun WizardModelStep(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Провайдер не вернул ни одной модели. Вернитесь назад и проверьте ключ.",
+                    text = tr(
+                        "Провайдер не вернул ни одной модели. Вернитесь назад и проверьте ключ.",
+                        "The provider returned no models. Go back and check your key."
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.label
                 )
@@ -948,7 +979,7 @@ private fun WizardModelStep(
                 if (freeVisible.isNotEmpty()) {
                     item(key = "free_header") {
                         WizardModelGroupHeader(
-                            title = "Бесплатные с ограничениями",
+                            title = tr("Бесплатные с ограничениями", "Free (rate-limited)"),
                             count = freeResults.size
                         )
                     }
@@ -968,7 +999,7 @@ private fun WizardModelStep(
                 if (paidVisible.isNotEmpty()) {
                     item(key = "paid_header") {
                         WizardModelGroupHeader(
-                            title = "Платные",
+                            title = tr("Платные", "Paid"),
                             count = paidResults.size
                         )
                     }
@@ -988,7 +1019,10 @@ private fun WizardModelStep(
                 if (freeResults.isEmpty() && paidResults.isEmpty()) {
                     item(key = "empty_search") {
                         Text(
-                            text = "Ничего не нашлось. Попробуйте другое название или ID.",
+                            text = tr(
+                                "Ничего не нашлось. Попробуйте другое название или ID.",
+                                "No matches. Try a different name or ID."
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.label,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -1007,9 +1041,9 @@ private fun WizardModelStep(
                         ) {
                             Text(
                                 text = if (showAll) {
-                                    "Свернуть список"
+                                    tr("Свернуть список", "Show fewer")
                                 } else {
-                                    "Показать все ($hiddenCount)"
+                                    tr("Показать все ($hiddenCount)", "Show all ($hiddenCount)")
                                 },
                                 fontSize = TypeScale.label
                             )
@@ -1023,7 +1057,7 @@ private fun WizardModelStep(
                             onClick = { showAll = false },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Свернуть список", fontSize = TypeScale.label)
+                            Text(tr("Свернуть список", "Show fewer"), fontSize = TypeScale.label)
                         }
                     }
                 }
@@ -1056,9 +1090,9 @@ private fun WizardModelStep(
                     color = MaterialTheme.colorScheme.onPrimary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Проверяю модель…", fontSize = TypeScale.body)
+                Text(tr("Проверяю модель…", "Testing model…"), fontSize = TypeScale.body)
             } else {
-                Text("Проверить и открыть", fontSize = TypeScale.body, fontWeight = FontWeight.Medium)
+                Text(tr("Проверить и открыть", "Verify & open chat"), fontSize = TypeScale.body, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -1177,7 +1211,7 @@ private fun WizardModelRow(
                                     .padding(horizontal = 6.dp, vertical = 1.dp)
                             ) {
                                 Text(
-                                    text = "Рекомендуем",
+                                    text = tr("Рекомендуем", "Recommended"),
                                     color = MaterialTheme.colorScheme.primary,
                                     fontSize = TypeScale.micro,
                                     fontWeight = FontWeight.Medium,
@@ -1239,7 +1273,7 @@ private fun WizardModelRow(
                 if (isSelected) {
                     Icon(
                         imageVector = RunnerIcons.Check,
-                        contentDescription = "Выбрана",
+                        contentDescription = tr("Выбрана", "Selected"),
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(13.dp)
                     )

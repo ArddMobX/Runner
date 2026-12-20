@@ -13,7 +13,6 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -70,14 +69,15 @@ fun RunnerTheme(
             val activity = view.context.findActivity()
             val window = activity?.window
             if (window != null) {
-                // На Android 15 (API 35) color-сеттеры системных панелей устарели
-                // и всё равно игнорируются: панели прозрачны поверх контента.
-                // До 15 цвета ещё работают: сохраняем прежнее поведение, но без
-                // обращения к устаревшему API там, где он ничего не делает.
+                // Edge-to-edge: делаем системные панели прозрачными поверх фона приложения
+                // (на Android 15 они прозрачны принудительно, на 8–14 задаём явно).
                 @Suppress("DEPRECATION")
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                    window.statusBarColor = colorScheme.background.toArgb()
-                    window.navigationBarColor = colorScheme.background.toArgb()
+                    window.statusBarColor = android.graphics.Color.TRANSPARENT
+                    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isNavigationBarContrastEnforced = false
                 }
                 val isLight = !isDark
                 val insetsController = WindowCompat.getInsetsController(window, view)

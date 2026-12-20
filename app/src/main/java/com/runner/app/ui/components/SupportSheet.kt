@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import com.runner.app.ui.theme.RobotoMono
 import com.runner.app.ui.theme.SecondaryMint
 import com.runner.app.util.CrashReportManager
+import com.runner.app.util.tr
 import com.runner.app.ui.components.RunnerIcons
 
 const val DONATE_TON_ADDRESS = "UQBEzktkHEnVK8XTGztXfNcOWtdONyskFeb3u48lWfzZ-t6V"
@@ -114,13 +115,13 @@ fun SupportSheet(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Поддержать Runner",
+                        text = tr("Поддержать Runner", "Support Runner"),
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = TypeScale.title,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Развитие и поддержка проекта",
+                        text = tr("Развитие и поддержка проекта", "Project development & support"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption
                     )
@@ -130,7 +131,10 @@ fun SupportSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             Text(
-                text = "Runner полностью открыт и бесплатен. Поддержка помогает развивать проект и выпускать новые версии.",
+                text = tr(
+                    "Runner полностью открыт и бесплатен. Поддержка помогает развивать проект и выпускать новые версии.",
+                    "Runner is completely open-source and free. Your support helps maintain the project and ship new releases."
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = TypeScale.label,
                 lineHeight = 18.sp
@@ -140,9 +144,12 @@ fun SupportSheet(
 
             // Карточка 1: Telegram & Звёзды
             SupportItemCard(
-                title = "Telegram-канал и Звёзды",
+                title = tr("Telegram-канал и Звёзды", "Telegram Channel & Stars"),
                 subtitle = "@runner_agent",
-                description = "Новости проекта, релизы и возможность отправить звёзды к постам",
+                description = tr(
+                    "Новости проекта, релизы и возможность отправить звёзды к постам",
+                    "Release notes, updates, and Telegram Stars on posts"
+                ),
                 icon = RunnerIcons.Telegram,
                 iconTint = Color(0xFF29B6F6),
                 actionIcon = RunnerIcons.OpenInNew,
@@ -211,7 +218,7 @@ fun SupportSheet(
                         )
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            copyToClipboard(context, DONATE_TON_ADDRESS, "Адрес TON скопирован в буфер")
+                            copyToClipboard(context, DONATE_TON_ADDRESS, tr("Адрес TON скопирован в буфер", "TON address copied"))
                         }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
@@ -229,7 +236,7 @@ fun SupportSheet(
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        copyToClipboard(context, DONATE_TON_ADDRESS, "Адрес TON скопирован в буфер")
+                        copyToClipboard(context, DONATE_TON_ADDRESS, tr("Адрес TON скопирован в буфер", "TON address copied"))
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -247,7 +254,7 @@ fun SupportSheet(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Скопировать адрес TON",
+                        text = tr("Скопировать адрес TON", "Copy TON address"),
                         fontSize = TypeScale.label,
                         fontWeight = FontWeight.Medium
                     )
@@ -258,9 +265,12 @@ fun SupportSheet(
 
             // Карточка 3: GitHub проект
             SupportItemCard(
-                title = "GitHub проект",
+                title = tr("GitHub проект", "GitHub Repository"),
                 subtitle = "ArddMobX/Runner",
-                description = "Поставить звёздочку ★ репозиторию или посмотреть исходный код",
+                description = tr(
+                    "Поставить звёздочку ★ репозиторию или посмотреть исходный код",
+                    "Star ★ the repository or browse the source code"
+                ),
                 icon = RunnerIcons.Code,
                 iconTint = MaterialTheme.colorScheme.onSurface,
                 actionIcon = RunnerIcons.OpenInNew,
@@ -274,15 +284,21 @@ fun SupportSheet(
 
             // Карточка 4: Отчёт о сбоях и диагностика
             SupportItemCard(
-                title = "Отчёт о сбоях и диагностика",
-                subtitle = "Сводка для разработчика",
-                description = "Скопировать в буфер информацию об устройстве, ошибках и последних системных событиях",
+                title = tr("Отчёт о сбоях и диагностика", "Crash Report & Diagnostics"),
+                subtitle = tr("Сводка для разработчика", "Developer summary"),
+                description = tr(
+                    "Скопировать в буфер информацию об устройстве, ошибках и последних системных событиях",
+                    "Copy device info, errors, and recent system events to clipboard"
+                ),
                 icon = RunnerIcons.BugReport,
                 iconTint = Color(0xFFFFB74D),
                 actionIcon = RunnerIcons.ContentCopy,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    CrashReportManager.copyReport(context, "Диагностический отчёт из меню поддержки")
+                    CrashReportManager.copyReport(
+                        context,
+                        tr("Диагностический отчёт из меню поддержки", "Diagnostic report from support menu")
+                    )
                 }
             )
 
@@ -367,7 +383,7 @@ fun openExternalUrl(context: Context, url: String) {
         }
         context.startActivity(intent)
     } catch (_: Exception) {
-        Toast.makeText(context, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, tr("Не удалось открыть ссылку", "Couldn't open link"), Toast.LENGTH_SHORT).show()
     }
 }
 

@@ -1,6 +1,7 @@
 package com.runner.app.ui.commands
 
 import com.runner.app.data.db.CustomCommandEntity
+import com.runner.app.util.tr
 
 /**
  * Превращает сохранённую команду в элемент палитры.
@@ -11,7 +12,7 @@ import com.runner.app.data.db.CustomCommandEntity
 fun CustomCommandEntity.toSlashCommand(): SlashCommand = SlashCommand(
     name = name,
     title = description.ifBlank { name },
-    description = description.ifBlank { "Своя команда" },
+    description = description.ifBlank { tr("Своя команда", "Custom command") },
     group = SlashCommandGroup.CUSTOM,
     argsHint = argsHint.takeIf { it.isNotBlank() },
     isCustom = true,

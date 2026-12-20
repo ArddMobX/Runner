@@ -65,6 +65,7 @@ import com.runner.app.data.ResolvedReasoningEffort
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.TypeScale
+import com.runner.app.util.tr
 import kotlin.math.roundToInt
 
 /**
@@ -144,7 +145,7 @@ fun ReasoningEffortMenu(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Уровень размышлений",
+                        text = tr("Уровень размышлений", "Reasoning effort"),
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = TypeScale.headline,
                         fontWeight = FontWeight.SemiBold
@@ -152,7 +153,7 @@ fun ReasoningEffortMenu(
                     if (isMandatory) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Модель всегда использует размышления",
+                            text = tr("Модель всегда использует размышления", "This model always uses reasoning"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.caption
                         )
@@ -232,14 +233,14 @@ fun ReasoningEffortMenu(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = effort.title,
+                                text = effort.localizedTitle(),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = TypeScale.label,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(modifier = Modifier.height(1.dp))
                             Text(
-                                text = effort.subtitle,
+                                text = effort.localizedSubtitle(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = TypeScale.caption
                             )
@@ -258,7 +259,7 @@ fun ReasoningEffortMenu(
                     .height(48.dp)
             ) {
                 Text(
-                    text = "Готово",
+                    text = tr("Готово", "Done"),
                     fontSize = TypeScale.body,
                     fontWeight = FontWeight.Medium
                 )
@@ -311,7 +312,7 @@ private fun EffortActiveBadge(effort: ReasoningEffort) {
                     )
                 }
                 Text(
-                    text = target.title,
+                    text = target.localizedTitle(),
                     color = fgColor,
                     fontSize = TypeScale.caption,
                     fontWeight = FontWeight.SemiBold,
@@ -508,7 +509,7 @@ private fun EffortStepperSlider(
         ) {
             efforts.forEachIndexed { index, effort ->
                 val isSelected = index == selectedIndex
-                val labelText = if (effort == ReasoningEffort.NONE) "Выкл" else effort.shortLabel
+                val labelText = effort.localizedShortLabel()
                 Text(
                     text = labelText,
                     color = when {
@@ -554,14 +555,14 @@ fun ReasoningEffortStrip(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Уровень размышлений",
+                text = tr("Уровень размышлений", "Reasoning effort"),
                 color = MaterialTheme.colorScheme.outline,
                 fontSize = TypeScale.micro,
                 fontWeight = FontWeight.Medium
             )
             if (resolved.isMandatory) {
                 Text(
-                    text = "всегда вкл.",
+                    text = tr("всегда вкл.", "always on"),
                     color = MaterialTheme.colorScheme.outline.copy(alpha = 0.72f),
                     fontSize = TypeScale.micro
                 )
@@ -608,7 +609,7 @@ fun ReasoningEffortStrip(
                         Spacer(modifier = Modifier.width(5.dp))
                     }
                     Text(
-                        text = if (effort == ReasoningEffort.NONE) "Выкл" else effort.shortLabel,
+                        text = effort.localizedShortLabel(),
                         color = if (selected) {
                             MaterialTheme.colorScheme.primary
                         } else {

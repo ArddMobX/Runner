@@ -252,8 +252,9 @@ class UiAndRenderingStage6Test {
     // --- MarkdownView helpers ---
 
     @Test
-    fun shouldUseInlineChipsRejectsRawMarkdownAndLinks() {
-        assertTrue(shouldUseInlineChips("Папки: `Download` `DCIM` `Pictures`"))
+    fun shouldUseInlineChipsAlwaysDisabledForUnifiedFlowRendering() {
+        assertFalse(shouldUseInlineChips("Папки: `Download` `DCIM` `Pictures`"))
+        assertFalse(shouldUseInlineChips("Проектная (`charge_full_design`): 4000 мАч"))
         assertFalse(shouldUseInlineChips("**Файл:** `main.kt`"))
         assertFalse(shouldUseInlineChips("Смотри [доки](https://example.com) и `cmd`"))
         assertFalse(shouldUseInlineChips("URL https://example.com `cmd`"))

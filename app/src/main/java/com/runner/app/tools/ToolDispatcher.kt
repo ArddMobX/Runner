@@ -10,9 +10,12 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import com.runner.app.data.WebSource
+import com.runner.app.util.AppLocale
 import com.runner.app.util.ContactManager
 import com.runner.app.util.CrashReportManager
+import com.runner.app.util.PluralUtils
 import com.runner.app.util.SetOfMarkOverlay
+import com.runner.app.util.tr
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
@@ -1187,7 +1190,7 @@ object ToolDispatcher {
                 .take(220)
             result += ToolSummary(
                 name = name,
-                description = description.ifBlank { "Без описания" },
+                description = description.ifBlank { tr("Без описания", "No description") },
                 liveOnly = name in LIVE_ONLY_TOOL_NAMES
             )
         }
@@ -1459,8 +1462,12 @@ object ToolDispatcher {
                 // Termux: настоящий shell с pkg/apt/python/ffmpeg.
                 "termux_run" -> {
                     if (!termuxEnabled) {
-                        "Termux-мост выключен. Включите его в настройках агента и выдайте " +
-                                "Runner разрешение «Run commands in Termux environment»."
+                        tr(
+                            "Termux-мост выключен. Включите его в настройках агента и выдайте " +
+                                    "Runner разрешение «Run commands in Termux environment».",
+                            "Termux bridge is disabled. Enable it in Agent settings and grant " +
+                                    "Runner \"Run commands in Termux environment\"."
+                        )
                     } else {
                         val command = args.optString("command", "").trim()
                         val refusal = shellRefusalDetailed(
@@ -1488,7 +1495,10 @@ object ToolDispatcher {
                 // Shizuku: прямой Binder API (UserService) или резервный rish в Termux.
                 "shizuku_run" -> {
                     if (!shizukuEnabled) {
-                        "Shizuku-мост выключен. Включите его в настройках агента."
+                        tr(
+                            "Shizuku-мост выключен. Включите его в настройках агента.",
+                            "Shizuku bridge is disabled. Enable it in Agent settings."
+                        )
                     } else {
                         val command = args.optString("command", "").trim()
                         val refusal = shellRefusalDetailed(
@@ -1516,10 +1526,16 @@ object ToolDispatcher {
                 // Live UI automation
                 "ui_inspect" -> {
                     val service = com.runner.app.service.RunnerAccessibilityService.instance
-                        ?: return@withContext "Служба специальных возможностей не активна. Включите ее в настройках Android."
+                        ?: return@withContext tr(
+                            "Служба специальных возможностей не активна. Включите ее в настройках Android.",
+                            "Accessibility Service is not active. Enable it in Android Settings."
+                        )
                     when (val res = service.dumpScreenHierarchy()) {
                         is com.runner.app.service.RunnerAccessibilityService.ScreenInspectionResult.Success -> {
-                            com.runner.app.ui.LiveAgentManager.updateStep("Анализ экрана", com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex)
+                            com.runner.app.ui.LiveAgentManager.updateStep(
+                                tr("Анализ экрана", "Inspecting screen"),
+                                com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex
+                            )
                             CrashReportManager.log(
                                 "Live",
                                 "ui_inspect: ${res.formattedHierarchy.length} символов, " +
@@ -1567,9 +1583,9 @@ object ToolDispatcher {
 
                 "ui_click" -> {
                     val service = com.runner.app.service.RunnerAccessibilityService.instance
-                        ?: return@withContext "Служба специальных возможностей не активна."
+                        ?: return@withContext tr("Служба специальных возможностей не активна.", "Accessibility Service is not active.")
                     if (!com.runner.app.ui.LiveAgentManager.awaitResume()) {
-                        return@withContext "Задача остановлена."
+                        return@withContext tr("Задача остановлена.", "Task stopped.")
                     }
                     service.activeScreenSecurityBlockReason()?.let { return@withContext it }
                     service.targetMismatchReason()?.let { return@withContext it }
@@ -1581,11 +1597,11 @@ object ToolDispatcher {
                     val displayLabel = realLabel.ifBlank { label }
 
                     val stepDesc = if (displayLabel.isNotBlank()) {
-                        "Нажатие \"$displayLabel\""
+                        tr("Нажатие \"$displayLabel\"", "Tap \"$displayLabel\"")
                     } else if (elementId != null) {
-                        "Нажатие на элемент #$elementId"
+                        tr("Нажатие на элемент #$elementId", "Tap element #$elementId")
                     } else {
-                        "Нажатие ($x, $y)"
+                        tr("Нажатие ($x, $y)", "Tap ($x, $y)")
                     }
                     com.runner.app.ui.LiveAgentManager.updateStep(stepDesc, com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex + 1)
 
@@ -1596,9 +1612,11 @@ object ToolDispatcher {
                                         isRiskyAction(realLabel)
                                 )
                     ) {
-                        val approved = com.runner.app.ui.LiveAgentManager.requestConfirmation("Подтвердите действие: $stepDesc")
+                        val approved = com.runner.app.ui.LiveAgentManager.requestConfirmation(
+                            tr("Подтвердите действие: $stepDesc", "Confirm action: $stepDesc")
+                        )
                         if (!approved) {
-                            return@withContext "Действие отменено пользователем."
+                            return@withContext tr("Действие отменено пользователем.", "Action cancelled by user.")
                         }
                     }
 
@@ -1607,7 +1625,9 @@ object ToolDispatcher {
                     } else if (x != null && y != null) {
                         service.clickCoordinates(x, y)
                     } else {
-                        com.runner.app.service.RunnerAccessibilityService.ActionResult.Error("Не указан element_id или координаты x, y")
+                        com.runner.app.service.RunnerAccessibilityService.ActionResult.Error(
+                            tr("Не указан element_id или координаты x, y", "Missing element_id or x, y coordinates")
+                        )
                     }
                     when (res) {
                         is com.runner.app.service.RunnerAccessibilityService.ActionResult.Success -> res.message
@@ -1617,9 +1637,9 @@ object ToolDispatcher {
 
                 "ui_long_click" -> {
                     val service = com.runner.app.service.RunnerAccessibilityService.instance
-                        ?: return@withContext "Служба специальных возможностей не активна."
+                        ?: return@withContext tr("Служба специальных возможностей не активна.", "Accessibility Service is not active.")
                     if (!com.runner.app.ui.LiveAgentManager.awaitResume()) {
-                        return@withContext "Задача остановлена."
+                        return@withContext tr("Задача остановлена.", "Task stopped.")
                     }
                     service.activeScreenSecurityBlockReason()?.let { return@withContext it }
                     service.targetMismatchReason()?.let { return@withContext it }
@@ -1631,18 +1651,20 @@ object ToolDispatcher {
                     val displayLabel = realLabel.ifBlank { label }
 
                     val stepDesc = if (displayLabel.isNotBlank()) {
-                        "Долгое нажатие \"$displayLabel\""
+                        tr("Долгое нажатие \"$displayLabel\"", "Long press \"$displayLabel\"")
                     } else if (elementId != null) {
-                        "Долгое нажатие на элемент #$elementId"
+                        tr("Долгое нажатие на элемент #$elementId", "Long press element #$elementId")
                     } else {
-                        "Долгое нажатие ($x, $y)"
+                        tr("Долгое нажатие ($x, $y)", "Long press ($x, $y)")
                     }
                     com.runner.app.ui.LiveAgentManager.updateStep(stepDesc, com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex + 1)
 
                     if (!liveFullAccess) {
-                        val approved = com.runner.app.ui.LiveAgentManager.requestConfirmation("Подтвердите действие: $stepDesc")
+                        val approved = com.runner.app.ui.LiveAgentManager.requestConfirmation(
+                            tr("Подтвердите действие: $stepDesc", "Confirm action: $stepDesc")
+                        )
                         if (!approved) {
-                            return@withContext "Действие отменено пользователем."
+                            return@withContext tr("Действие отменено пользователем.", "Action cancelled by user.")
                         }
                     }
 
@@ -1651,7 +1673,9 @@ object ToolDispatcher {
                     } else if (x != null && y != null) {
                         service.longClickCoordinates(x, y)
                     } else {
-                        com.runner.app.service.RunnerAccessibilityService.ActionResult.Error("Не указан element_id или координаты x, y")
+                        com.runner.app.service.RunnerAccessibilityService.ActionResult.Error(
+                            tr("Не указан element_id или координаты x, y", "Missing element_id or x, y coordinates")
+                        )
                     }
                     when (res) {
                         is com.runner.app.service.RunnerAccessibilityService.ActionResult.Success -> res.message
@@ -1661,9 +1685,9 @@ object ToolDispatcher {
 
                 "ui_type" -> {
                     val service = com.runner.app.service.RunnerAccessibilityService.instance
-                        ?: return@withContext "Служба специальных возможностей не активна."
+                        ?: return@withContext tr("Служба специальных возможностей не активна.", "Accessibility Service is not active.")
                     if (!com.runner.app.ui.LiveAgentManager.awaitResume()) {
-                        return@withContext "Задача остановлена."
+                        return@withContext tr("Задача остановлена.", "Task stopped.")
                     }
                     service.activeScreenSecurityBlockReason()?.let { return@withContext it }
                     service.targetMismatchReason()?.let { return@withContext it }
@@ -1672,16 +1696,19 @@ object ToolDispatcher {
                     val clearFirst = args.optBoolean("clear_first", false)
                     val submit = args.optBoolean("submit", false)
 
-                    com.runner.app.ui.LiveAgentManager.updateStep("Ввод текста \"$text\"", com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex + 1)
+                    com.runner.app.ui.LiveAgentManager.updateStep(
+                        tr("Ввод текста \"$text\"", "Typing \"$text\""),
+                        com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex + 1
+                    )
                     if (!liveFullAccess) {
                         // Ввод в чужое приложение — такое же действие от имени
                         // пользователя, как тап: показываем текст на карточке.
                         val preview = if (text.length <= 120) text else text.take(120) + "…"
                         val approved = com.runner.app.ui.LiveAgentManager.requestConfirmation(
-                            "Подтвердите ввод текста: \"$preview\""
+                            tr("Подтвердите ввод текста: \"$preview\"", "Confirm text input: \"$preview\"")
                         )
                         if (!approved) {
-                            return@withContext "Действие отменено пользователем."
+                            return@withContext tr("Действие отменено пользователем.", "Action cancelled by user.")
                         }
                     }
                     val res = service.inputText(elementId, text, clearFirst, submit)
@@ -1693,9 +1720,9 @@ object ToolDispatcher {
 
                 "ui_scroll" -> {
                     val service = com.runner.app.service.RunnerAccessibilityService.instance
-                        ?: return@withContext "Служба специальных возможностей не активна."
+                        ?: return@withContext tr("Служба специальных возможностей не активна.", "Accessibility Service is not active.")
                     if (!com.runner.app.ui.LiveAgentManager.awaitResume()) {
-                        return@withContext "Задача остановлена."
+                        return@withContext tr("Задача остановлена.", "Task stopped.")
                     }
                     service.activeScreenSecurityBlockReason()?.let { return@withContext it }
                     service.targetMismatchReason()?.let { return@withContext it }
@@ -1703,13 +1730,16 @@ object ToolDispatcher {
                     val elementId = optNullableInt(args, "element_id")
                     if (!liveFullAccess && liveConfirmEveryStep) {
                         val approved = com.runner.app.ui.LiveAgentManager.requestConfirmation(
-                            "Подтвердите прокрутку экрана: $direction"
+                            tr("Подтвердите прокрутку экрана: $direction", "Confirm screen scroll: $direction")
                         )
                         if (!approved) {
-                            return@withContext "Действие отменено пользователем."
+                            return@withContext tr("Действие отменено пользователем.", "Action cancelled by user.")
                         }
                     }
-                    com.runner.app.ui.LiveAgentManager.updateStep("Прокрутка $direction", com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex + 1)
+                    com.runner.app.ui.LiveAgentManager.updateStep(
+                        tr("Прокрутка $direction", "Scrolling $direction"),
+                        com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex + 1
+                    )
                     val res = service.scrollScreen(direction, elementId)
                     when (res) {
                         is com.runner.app.service.RunnerAccessibilityService.ActionResult.Success -> res.message
@@ -1719,20 +1749,23 @@ object ToolDispatcher {
 
                 "ui_global_action" -> {
                     val service = com.runner.app.service.RunnerAccessibilityService.instance
-                        ?: return@withContext "Служба специальных возможностей не активна."
+                        ?: return@withContext tr("Служба специальных возможностей не активна.", "Accessibility Service is not active.")
                     if (!com.runner.app.ui.LiveAgentManager.awaitResume()) {
-                        return@withContext "Задача остановлена."
+                        return@withContext tr("Задача остановлена.", "Task stopped.")
                     }
                     val action = args.optString("action", "back")
                     if (!liveFullAccess && liveConfirmEveryStep) {
                         val approved = com.runner.app.ui.LiveAgentManager.requestConfirmation(
-                            "Подтвердите системное действие: $action"
+                            tr("Подтвердите системное действие: $action", "Confirm system action: $action")
                         )
                         if (!approved) {
-                            return@withContext "Действие отменено пользователем."
+                            return@withContext tr("Действие отменено пользователем.", "Action cancelled by user.")
                         }
                     }
-                    com.runner.app.ui.LiveAgentManager.updateStep("Кнопка $action", com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex + 1)
+                    com.runner.app.ui.LiveAgentManager.updateStep(
+                        tr("Кнопка $action", "Press $action"),
+                        com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex + 1
+                    )
                     val res = service.performSystemAction(action)
                     when (res) {
                         is com.runner.app.service.RunnerAccessibilityService.ActionResult.Success -> res.message
@@ -1742,7 +1775,10 @@ object ToolDispatcher {
 
                 "ui_wait" -> {
                     val durationMs = args.optLong("duration_ms", 1000L).coerceIn(300L, 5000L)
-                    com.runner.app.ui.LiveAgentManager.updateStep("Ожидание (${durationMs}мс)", com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex)
+                    com.runner.app.ui.LiveAgentManager.updateStep(
+                        tr("Ожидание (${durationMs}мс)", "Waiting (${durationMs}ms)"),
+                        com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex
+                    )
                     val service = com.runner.app.service.RunnerAccessibilityService.instance
                     if (service != null) {
                         // Ждём не «сколько сказали», а пока экран не успокоится.
@@ -1759,7 +1795,7 @@ object ToolDispatcher {
 
                 "ui_wait_for" -> {
                     val service = com.runner.app.service.RunnerAccessibilityService.instance
-                        ?: return@withContext "Служба специальных возможностей не активна."
+                        ?: return@withContext tr("Служба специальных возможностей не активна.", "Accessibility Service is not active.")
                     val text = args.optString("text", "").trim()
                     val pkg = args.optString("package", "").trim()
                     val timeoutMs = args.optLong("timeout_ms", 5000L).coerceIn(1000L, 15_000L)
@@ -1767,7 +1803,7 @@ object ToolDispatcher {
                         return@withContext "Укажи text или package."
                     }
                     com.runner.app.ui.LiveAgentManager.updateStep(
-                        "Жду ${text.ifBlank { pkg }}",
+                        tr("Жду ${text.ifBlank { pkg }}", "Waiting for ${text.ifBlank { pkg }}"),
                         com.runner.app.ui.LiveAgentManager.stateFlow.value.stepIndex
                     )
                     val startedAt = System.currentTimeMillis()
@@ -1794,20 +1830,29 @@ object ToolDispatcher {
 
                 "ui_target" -> {
                     val service = com.runner.app.service.RunnerAccessibilityService.instance
-                        ?: return@withContext "Служба специальных возможностей не активна."
+                        ?: return@withContext tr("Служба специальных возможностей не активна.", "Accessibility Service is not active.")
                     val pkg = args.optString("package", "").trim()
                     if (pkg.isNotBlank() &&
                         com.runner.app.service.RunnerAccessibilityService.isSensitivePackageName(pkg)
                     ) {
-                        return@withContext "Блокировка безопасности: нельзя переключить целевое приложение на чувствительное ($pkg)."
+                        return@withContext tr(
+                            "Блокировка безопасности: нельзя переключить целевое приложение на чувствительное ($pkg).",
+                            "Security block: cannot target a sensitive app ($pkg)."
+                        )
                     }
                     val currentExpected = com.runner.app.ui.LiveAgentManager.stateFlow.value.expectedPackage
                     if (pkg.isBlank() && currentExpected.isNotBlank() && !liveFullAccess) {
                         val approved = com.runner.app.ui.LiveAgentManager.requestConfirmation(
-                            "Снять ограничение по приложению «$currentExpected»?"
+                            tr(
+                                "Снять ограничение по приложению «$currentExpected»?",
+                                "Remove app restriction for \"$currentExpected\"?"
+                            )
                         )
                         if (!approved) {
-                            return@withContext "Снятие ограничения отменено пользователем."
+                            return@withContext tr(
+                                "Снятие ограничения отменено пользователем.",
+                                "Restriction removal cancelled by user."
+                            )
                         }
                     }
                     com.runner.app.ui.LiveAgentManager.setTargetPackage(pkg)
@@ -1820,16 +1865,16 @@ object ToolDispatcher {
                 }
 
                 "ui_finish" -> {
-                    val summary = args.optString("summary", "Live-задача завершена.")
+                    val summary = args.optString("summary", tr("Live-задача завершена.", "Live task completed."))
                     com.runner.app.ui.LiveAgentManager.finish(summary)
                     summary
                 }
 
-                else -> "Неизвестный инструмент: $cleanToolName"
+                else -> tr("Неизвестный инструмент: $cleanToolName", "Unknown tool: $cleanToolName")
             }
         } catch (e: Exception) {
             CrashReportManager.setLastError("Ошибка при выполнении $cleanToolName: ${e.message}")
-            "Ошибка при выполнении $cleanToolName: ${e.message}"
+            tr("Ошибка при выполнении $cleanToolName: ${e.message}", "Error executing $cleanToolName: ${e.message}")
         }
 
         // Профильные лимиты: чтение файлов, страниц, листинга, shell и ui_inspect
@@ -3274,7 +3319,10 @@ object ToolDispatcher {
         }
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            return "Для поиска контакта «$searchName» в телефонной книге требуется разрешение на чтение контактов (READ_CONTACTS). Предоставьте разрешение в настройках или укажите точный номер телефона."
+            return tr(
+                "Для поиска контакта «$searchName» в телефонной книге требуется разрешение на чтение контактов (READ_CONTACTS). Предоставьте разрешение в настройках или укажите точный номер телефона.",
+                "Contacts permission (READ_CONTACTS) is required to look up \"$searchName\". Grant it in Settings or provide the phone number directly."
+            )
         }
 
         val foundContacts = withContext(Dispatchers.IO) {
@@ -3329,7 +3377,10 @@ object ToolDispatcher {
         val limit = args.optInt("limit", 15).coerceIn(1, 30)
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            return@withContext "Требуется разрешение на чтение контактов (READ_CONTACTS). Предоставьте его в настройках Android."
+            return@withContext tr(
+                "Требуется разрешение на чтение контактов (READ_CONTACTS). Предоставьте его в настройках Android.",
+                "Contacts permission (READ_CONTACTS) is required. Grant it in Android Settings."
+            )
         }
 
         val contacts = ContactManager.searchContacts(context, query, limit)
@@ -3668,11 +3719,15 @@ object ToolDispatcher {
      */
     private fun writePreview(rawPath: String, content: String, append: Boolean): String {
         val newLines = content.lines()
-        val header = "Объём записи: ${content.length} символов, строк: ${newLines.size}"
+        val header = tr(
+            "Объём записи: ${content.length} символов, строк: ${newLines.size}",
+            "Write size: ${content.length} chars, ${PluralUtils.pluralEn(newLines.size, "line", "lines")}"
+        )
 
         val additions = newLines.take(DIFF_MAX_OUTPUT_LINES).joinToString("\n") { "+ $it" }
         val additionsTail = if (newLines.size > DIFF_MAX_OUTPUT_LINES) {
-            "\n  …и ещё ${newLines.size - DIFF_MAX_OUTPUT_LINES} строк"
+            val extra = newLines.size - DIFF_MAX_OUTPUT_LINES
+            tr("\n  …и ещё $extra строк", "\n  …and $extra more lines")
         } else {
             ""
         }
@@ -3683,17 +3738,22 @@ object ToolDispatcher {
             null
         }
         if (target == null || !target.exists() || !target.isFile) {
-            return "$header\n\nНовый файл, будет создан:\n$additions$additionsTail"
+            return "$header\n\n${tr("Новый файл, будет создан:", "New file, will be created:")}\n$additions$additionsTail"
         }
         if (append) {
-            return "$header\n\nДопишется в конец '${target.name}':\n$additions$additionsTail"
+            return "$header\n\n${tr("Допишется в конец '${target.name}':", "Will append to '${target.name}':")}\n$additions$additionsTail"
         }
 
         val existingSize = target.length()
         if (existingSize > DIFF_MAX_READ_BYTES) {
-            return "$header\n\nСуществующий файл '${target.name}' слишком большой для " +
-                    "построчного сравнения (${formatFileSize(existingSize)}). " +
-                    "Будет перезаписан целиком."
+            return "$header\n\n" + tr(
+                "Существующий файл '${target.name}' слишком большой для " +
+                        "построчного сравнения (${formatFileSize(existingSize)}). " +
+                        "Будет перезаписан целиком.",
+                "Existing file '${target.name}' is too large for " +
+                        "a line diff (${formatFileSize(existingSize)}). " +
+                        "It will be completely overwritten."
+            )
         }
 
         val oldText = try {
@@ -3702,8 +3762,12 @@ object ToolDispatcher {
             null
         }
         if (oldText == null) {
-            return "$header\n\nСуществующий файл '${target.name}' прочитать не удалось. " +
-                    "Будет перезаписан целиком."
+            return "$header\n\n" + tr(
+                "Существующий файл '${target.name}' прочитать не удалось. " +
+                        "Будет перезаписан целиком.",
+                "Couldn't read existing file '${target.name}'. " +
+                        "It will be completely overwritten."
+            )
         }
 
         var oldLines = oldText.lines()
@@ -3712,22 +3776,29 @@ object ToolDispatcher {
         if (oldLines.size > DIFF_MAX_LINES || compareLines.size > DIFF_MAX_LINES) {
             oldLines = oldLines.take(DIFF_MAX_LINES)
             compareLines = compareLines.take(DIFF_MAX_LINES)
-            note = "\n(сравнение ограничено первыми $DIFF_MAX_LINES строками)"
+            note = tr(
+                "\n(сравнение ограничено первыми $DIFF_MAX_LINES строками)",
+                "\n(diff limited to the first $DIFF_MAX_LINES lines)"
+            )
         }
 
         val diff = buildContextDiff(oldLines, compareLines)
         val body = if (diff.isEmpty()) {
-            "Содержимое не изменится."
+            tr("Содержимое не изменится.", "No content changes.")
         } else {
             val shown = diff.take(DIFF_MAX_OUTPUT_LINES).joinToString("\n")
             if (diff.size > DIFF_MAX_OUTPUT_LINES) {
-                "$shown\n  …и ещё ${diff.size - DIFF_MAX_OUTPUT_LINES} строк изменений"
+                val more = diff.size - DIFF_MAX_OUTPUT_LINES
+                "$shown${tr("\n  …и ещё $more строк изменений", "\n  …and $more more diff lines")}"
             } else {
                 shown
             }
         }
 
-        return "$header\n\nЧто изменится в '${target.name}' ('-' было, '+' станет):\n$body$note"
+        return "$header\n\n${tr(
+            "Что изменится в '${target.name}' ('-' было, '+' станет):",
+            "Changes in '${target.name}' ('-' removed, '+' added):"
+        )}\n$body$note"
     }
 
     /**
@@ -3802,7 +3873,7 @@ object ToolDispatcher {
         ops.forEachIndexed { index, op ->
             if (keep[index]) {
                 if (skipped > 0) {
-                    out.add("  …пропущено строк: $skipped")
+                    out.add(tr("  …пропущено строк: $skipped", "  …$skipped unchanged lines omitted"))
                     skipped = 0
                 }
                 out.add("${op.first} ${op.second}")
@@ -3810,7 +3881,7 @@ object ToolDispatcher {
                 skipped++
             }
         }
-        if (skipped > 0) out.add("  …пропущено строк: $skipped")
+        if (skipped > 0) out.add(tr("  …пропущено строк: $skipped", "  …$skipped unchanged lines omitted"))
         return out
     }
 
@@ -4361,10 +4432,17 @@ object ToolDispatcher {
                     emptyList()
                 }
                 CriticalActionInfo(
-                    title = "Удаление данных",
-                    details = "Объект: $path${if (recursive) " (рекурсивно, включая вложенные файлы)" else ""}",
-                    warning = "Объект уедет в корзину и его можно будет вернуть кнопкой «Отменить». " +
-                            "Безвозвратно данные удаляются только при очистке корзины.",
+                    title = tr("Удаление данных", "Delete items"),
+                    details = tr(
+                        "Объект: $path${if (recursive) " (рекурсивно, включая вложенные файлы)" else ""}",
+                        "Target: $path${if (recursive) " (recursive, including nested files)" else ""}"
+                    ),
+                    warning = tr(
+                        "Объект уедет в корзину и его можно будет вернуть кнопкой «Отменить». " +
+                                "Безвозвратно данные удаляются только при очистке корзины.",
+                        "Items will be moved to Trash and can be restored with Undo. " +
+                                "Data is permanently deleted only when you empty Trash."
+                    ),
                     preview = previewForPath(path),
                     items = items
                 )
@@ -4374,14 +4452,22 @@ object ToolDispatcher {
                 val append = args.optBoolean("append", false)
                 val content = args.optString("content", "")
                 CriticalActionInfo(
-                    title = if (append) "Дозапись в файл" else "Перезапись файла",
-                    details = "Файл: $path",
+                    title = if (append) tr("Дозапись в файл", "Append to file") else tr("Перезапись файла", "Write file"),
+                    details = tr("Файл: $path", "File: $path"),
                     warning = if (append) {
-                        "Текст будет добавлен в конец существующего файла. Отменить дозапись нельзя."
+                        tr(
+                            "Текст будет добавлен в конец существующего файла. Отменить дозапись нельзя.",
+                            "Text will be appended to the end of the file. Appends cannot be undone."
+                        )
                     } else {
-                        "Содержимое файла будет полностью перезаписано. Прежняя версия сохранится " +
-                                "в корзине, и её можно будет вернуть кнопкой «Отменить» (не сохраняются " +
-                                "файлы больше ${formatFileSize(TrashStore.OVERWRITE_BACKUP_LIMIT_BYTES)})."
+                        tr(
+                            "Содержимое файла будет полностью перезаписано. Прежняя версия сохранится " +
+                                    "в корзине, и её можно будет вернуть кнопкой «Отменить» (не сохраняются " +
+                                    "файлы больше ${formatFileSize(TrashStore.OVERWRITE_BACKUP_LIMIT_BYTES)}).",
+                            "File contents will be overwritten. The previous version is saved in Trash " +
+                                    "and can be restored with Undo (files larger than " +
+                                    "${formatFileSize(TrashStore.OVERWRITE_BACKUP_LIMIT_BYTES)} are not backed up)."
+                        )
                     },
                     preview = writePreview(path, content, append)
                 )
@@ -4390,9 +4476,9 @@ object ToolDispatcher {
                 val src = args.optString("source_path", "").trim()
                 val dest = args.optString("destination_path", "").trim()
                 CriticalActionInfo(
-                    title = "Перемещение",
-                    details = "Из: $src\nВ: $dest",
-                    warning = "Исходный путь перестанет существовать.",
+                    title = tr("Перемещение", "Move item"),
+                    details = tr("Из: $src\nВ: $dest", "From: $src\nTo: $dest"),
+                    warning = tr("Исходный путь перестанет существовать.", "The source path will no longer exist."),
                     preview = previewForPath(src)
                 )
             }
@@ -4402,9 +4488,12 @@ object ToolDispatcher {
                 // 'documents': диалог описывал не ту операцию, которую подтверждали.
                 val category = args.optString("category", "documents")
                 CriticalActionInfo(
-                    title = "Сортировка загрузок",
-                    details = "Категория: $category (папка Download)",
-                    warning = "Файлы будут перемещены в Documents/Runner, Backups/APKs или Pictures/Runner.",
+                    title = tr("Сортировка загрузок", "Organize Downloads"),
+                    details = tr("Категория: $category (папка Download)", "Category: $category (Download folder)"),
+                    warning = tr(
+                        "Файлы будут перемещены в Documents/Runner, Backups/APKs или Pictures/Runner.",
+                        "Files will be moved to Documents/Runner, Backups/APKs, or Pictures/Runner."
+                    ),
                     preview = previewForDownloads(category)
                 )
             }
@@ -4412,28 +4501,42 @@ object ToolDispatcher {
                 val command = args.optString("command", "").trim()
                 val rootRequested = isRootShellCommand(command)
                 CriticalActionInfo(
-                    title = if (rootRequested) "Выполнение shell-команды (root)" else "Выполнение shell-команды",
+                    title = if (rootRequested) {
+                        tr("Выполнение shell-команды (root)", "Run shell command (root)")
+                    } else {
+                        tr("Выполнение shell-команды", "Run shell command")
+                    },
                     details = command,
                     warning = if (rootRequested) {
-                        "Команда запускается от root (su): права суперпользователя обходят песочницу " +
-                                "и способны изменить систему или уничтожить данные. Проверьте команду " +
-                                "перед запуском."
+                        tr(
+                            "Команда запускается от root (su): права суперпользователя обходят песочницу " +
+                                    "и способны изменить систему или уничтожить данные. Проверьте команду " +
+                                    "перед запуском.",
+                            "Runs as root (su): superuser access bypasses the sandbox and can modify " +
+                                    "the system or erase data. Review the command carefully."
+                        )
                     } else {
-                        "Команда запускается в sh с правами приложения. Проверьте команду перед запуском."
+                        tr(
+                            "Команда запускается в sh с правами приложения. Проверьте команду перед запуском.",
+                            "Runs in sh with app permissions. Review the command before approving."
+                        )
                     },
-                    preview = "Длина команды: ${command.length} символов"
+                    preview = tr("Длина команды: ${command.length} символов", "Command length: ${command.length} chars")
                 )
             }
             "copy_file" -> {
                 val src = args.optString("source_path", "").trim()
                 val dest = args.optString("destination_path", "").trim()
                 CriticalActionInfo(
-                    title = "Копирование",
-                    details = "Из: $src\nВ: $dest",
-                    warning = "Если файл назначения уже существует, он будет перезаписан.",
+                    title = tr("Копирование", "Copy item"),
+                    details = tr("Из: $src\nВ: $dest", "From: $src\nTo: $dest"),
+                    warning = tr(
+                        "Если файл назначения уже существует, он будет перезаписан.",
+                        "If the destination file already exists, it will be overwritten."
+                    ),
                     preview = buildString {
-                        append(existingFileInfo(dest) ?: "Файла назначения пока нет.")
-                        existingFileInfo(src)?.let { append("\nИсточник: $it") }
+                        append(existingFileInfo(dest) ?: tr("Файла назначения пока нет.", "Destination file doesn't exist yet."))
+                        existingFileInfo(src)?.let { append(tr("\nИсточник: $it", "\nSource: $it")) }
                     }
                 )
             }
@@ -4441,47 +4544,59 @@ object ToolDispatcher {
                 val zipPath = args.optString("zip_path", "").trim()
                 val sources = args.optJSONArray("source_paths")?.length() ?: 0
                 CriticalActionInfo(
-                    title = "Создание архива",
-                    details = "Архив: $zipPath\nИсходных путей: $sources",
-                    warning = "Существующий архив по этому пути будет перезаписан.",
-                    preview = existingFileInfo(zipPath) ?: "Архива по этому пути пока нет."
+                    title = tr("Создание архива", "Create archive"),
+                    details = tr("Архив: $zipPath\nИсходных путей: $sources", "Archive: $zipPath\nSource paths: $sources"),
+                    warning = tr(
+                        "Существующий архив по этому пути будет перезаписан.",
+                        "Any existing archive at this path will be overwritten."
+                    ),
+                    preview = existingFileInfo(zipPath) ?: tr("Архива по этому пути пока нет.", "No archive exists at this path yet.")
                 )
             }
             "extract_archive" -> {
                 val zipPath = args.optString("zip_path", "").trim()
                 val targetDir = args.optString("target_dir", "").trim()
                 CriticalActionInfo(
-                    title = "Распаковка архива",
-                    details = "Архив: $zipPath\nКуда: $targetDir",
-                    warning = "Файлы с совпадающими именами в папке назначения будут перезаписаны.",
-                    preview = existingFileInfo(zipPath) ?: "Архив не найден."
+                    title = tr("Распаковка архива", "Extract archive"),
+                    details = tr("Архив: $zipPath\nКуда: $targetDir", "Archive: $zipPath\nDestination: $targetDir"),
+                    warning = tr(
+                        "Файлы с совпадающими именами в папке назначения будут перезаписаны.",
+                        "Files with matching names in the destination folder will be overwritten."
+                    ),
+                    preview = existingFileInfo(zipPath) ?: tr("Архив не найден.", "Archive not found.")
                 )
             }
             "clipboard_write" -> {
                 val text = args.optString("text", "")
                 CriticalActionInfo(
-                    title = "Запись в буфер обмена",
-                    details = "Текущее содержимое буфера будет заменено.",
-                    warning = "Прежнее содержимое буфера восстановить не получится.",
-                    preview = "Объём: ${text.length} символов"
+                    title = tr("Запись в буфер обмена", "Write to clipboard"),
+                    details = tr("Текущее содержимое буфера будет заменено.", "Current clipboard contents will be replaced."),
+                    warning = tr(
+                        "Прежнее содержимое буфера восстановить не получится.",
+                        "Previous clipboard contents cannot be restored."
+                    ),
+                    preview = tr("Объём: ${text.length} символов", "Length: ${text.length} chars")
                 )
             }
             "open_app" -> {
                 val app = args.optString("app", "").trim()
                 CriticalActionInfo(
-                    title = "Запуск приложения",
-                    details = "Приложение: $app",
-                    warning = "Агент запустит приложение на устройстве.",
-                    preview = "Runner уйдёт в фон."
+                    title = tr("Запуск приложения", "Launch app"),
+                    details = tr("Приложение: $app", "App: $app"),
+                    warning = tr("Агент запустит приложение на устройстве.", "The agent will open this app on your device."),
+                    preview = tr("Runner уйдёт в фон.", "Runner will move to the background.")
                 )
             }
             "open_url" -> {
                 val url = args.optString("url", "").trim()
                 CriticalActionInfo(
-                    title = "Открытие ссылки",
+                    title = tr("Открытие ссылки", "Open link"),
                     details = url,
-                    warning = "Ссылка откроется в приложении, которое её обрабатывает.",
-                    preview = "Runner уйдёт в фон."
+                    warning = tr(
+                        "Ссылка откроется в приложении, которое её обрабатывает.",
+                        "The link will open in its default handler app."
+                    ),
+                    preview = tr("Runner уйдёт в фон.", "Runner will move to the background.")
                 )
             }
             "call_phone" -> {
@@ -4490,10 +4605,16 @@ object ToolDispatcher {
                 val target = args.optString("target", "").trim()
                 val display = name.ifBlank { target.ifBlank { number } }
                 CriticalActionInfo(
-                    title = "Телефонный вызов",
-                    details = "Абонент: ${display.ifBlank { "номер не указан" }}",
-                    warning = "Будет совершен исходящий телефонный вызов.",
-                    preview = "Runner выполнит вызов через системное приложение."
+                    title = tr("Телефонный вызов", "Phone call"),
+                    details = tr(
+                        "Абонент: ${display.ifBlank { "номер не указан" }}",
+                        "Recipient: ${display.ifBlank { "not specified" }}"
+                    ),
+                    warning = tr("Будет совершен исходящий телефонный вызов.", "An outgoing phone call will be placed."),
+                    preview = tr(
+                        "Runner выполнит вызов через системное приложение.",
+                        "Runner will place the call via the system dialer."
+                    )
                 )
             }
             // Действия на чужом экране. Заголовок и детали важны: это
@@ -4505,78 +4626,112 @@ object ToolDispatcher {
                 val x = if (args.has("x")) args.optDouble("x") else null
                 val y = if (args.has("y")) args.optDouble("y") else null
                 val where = when {
-                    label.isNotBlank() -> "«$label»"
-                    elementId != null -> "элемент #$elementId"
-                    x != null && y != null -> "точка (${x.toInt()}, ${y.toInt()})"
-                    else -> "элемент без описания"
+                    label.isNotBlank() -> tr("«$label»", "\"$label\"")
+                    elementId != null -> tr("элемент #$elementId", "element #$elementId")
+                    x != null && y != null -> tr("точка (${x.toInt()}, ${y.toInt()})", "point (${x.toInt()}, ${y.toInt()})")
+                    else -> tr("элемент без описания", "unlabeled element")
                 }
                 CriticalActionInfo(
-                    title = "Нажатие на экране",
-                    details = "Куда: $where",
-                    warning = "Агент нажмёт от вашего имени в другом приложении. " +
-                            "Отменить это действие нельзя.",
-                    preview = "Нажатие в приложении, которое сейчас открыто."
+                    title = tr("Нажатие на экране", "Tap on screen"),
+                    details = tr("Куда: $where", "Target: $where"),
+                    warning = tr(
+                        "Агент нажмёт от вашего имени в другом приложении. " +
+                                "Отменить это действие нельзя.",
+                        "The agent will tap on your behalf in another app. " +
+                                "This action cannot be undone."
+                    ),
+                    preview = tr(
+                        "Нажатие в приложении, которое сейчас открыто.",
+                        "Tap in the currently open app."
+                    )
                 )
             }
             "ui_long_click" -> {
                 val label = args.optString("label", "").trim()
-                val where = if (label.isNotBlank()) "«$label»" else "элемент на экране"
+                val where = if (label.isNotBlank()) tr("«$label»", "\"$label\"") else tr("элемент на экране", "screen element")
                 CriticalActionInfo(
-                    title = "Долгое нажатие на экране",
-                    details = "Куда: $where",
-                    warning = "Агент удержит палец на элементе в другом приложении. " +
-                            "Это может открыть контекстное меню или запустить перетаскивание.",
-                    preview = "Долгое нажатие в приложении, которое сейчас открыто."
+                    title = tr("Долгое нажатие на экране", "Long press on screen"),
+                    details = tr("Куда: $where", "Target: $where"),
+                    warning = tr(
+                        "Агент удержит палец на элементе в другом приложении. " +
+                                "Это может открыть контекстное меню или запустить перетаскивание.",
+                        "The agent will press and hold an element in another app. " +
+                                "This may open a context menu or start dragging."
+                    ),
+                    preview = tr(
+                        "Долгое нажатие в приложении, которое сейчас открыто.",
+                        "Long press in the currently open app."
+                    )
                 )
             }
             "ui_type" -> {
                 val text = args.optString("text", "")
                 val elementId = if (args.has("element_id")) args.optInt("element_id") else null
                 CriticalActionInfo(
-                    title = "Ввод текста на экране",
+                    title = tr("Ввод текста на экране", "Type text on screen"),
                     details = buildString {
-                        append("Куда: ")
-                        append(if (elementId != null) "поле #$elementId" else "поле в фокусе")
-                        append("\nТекст: ")
+                        append(tr("Куда: ", "Field: "))
+                        append(
+                            if (elementId != null) tr("поле #$elementId", "field #$elementId")
+                            else tr("поле в фокусе", "focused field")
+                        )
+                        append(tr("\nТекст: ", "\nText: "))
                         append(if (text.length <= 300) text else text.take(300) + "…")
                     },
-                    warning = "Текст будет введён в чужое приложение от вашего имени.",
-                    preview = "Ввод в поле, которое сейчас в фокусе."
+                    warning = tr(
+                        "Текст будет введён в чужое приложение от вашего имени.",
+                        "Text will be entered into another app on your behalf."
+                    ),
+                    preview = tr("Ввод в поле, которое сейчас в фокусе.", "Typing into the currently focused field.")
                 )
             }
             "ui_global_action" -> {
                 val action = args.optString("action", "back").trim()
                 CriticalActionInfo(
-                    title = "Системная кнопка",
-                    details = "Действие: $action",
-                    warning = "Агент нажмёт системную кнопку в другом приложении.",
-                    preview = "Back, Home, Recents или шторка уведомлений."
+                    title = tr("Системная кнопка", "System action"),
+                    details = tr("Действие: $action", "Action: $action"),
+                    warning = tr(
+                        "Агент нажмёт системную кнопку в другом приложении.",
+                        "The agent will trigger a system button in another app."
+                    ),
+                    preview = tr(
+                        "Back, Home, Recents или шторка уведомлений.",
+                        "Back, Home, Recents, or notification shade."
+                    )
                 )
             }
             "termux_run" -> {
                 val command = args.optString("command", "").trim()
                 CriticalActionInfo(
-                    title = "Команда в Termux",
-                    details = "Команда: ${command.take(800)}",
-                    warning = "Выполняется в окружении Termux с правами Termux. " +
-                            "Команда может устанавливать пакеты и менять файлы Termux и общей памяти.",
+                    title = tr("Команда в Termux", "Termux command"),
+                    details = tr("Команда: ${command.take(800)}", "Command: ${command.take(800)}"),
+                    warning = tr(
+                        "Выполняется в окружении Termux с правами Termux. " +
+                                "Команда может устанавливать пакеты и менять файлы Termux и общей памяти.",
+                        "Runs inside Termux with Termux permissions. " +
+                                "May install packages and modify Termux or shared storage files."
+                    ),
                     preview = "Termux: bash -lc \"${command.take(120)}\""
                 )
             }
             "shizuku_run" -> {
                 val command = args.optString("command", "").trim()
                 CriticalActionInfo(
-                    title = "Команда через Shizuku",
-                    details = "Команда: ${command.take(800)}",
-                    warning = "Выполняется с ADB-правами напрямую через Shizuku. " +
-                            "Такие команды могут менять системные настройки и приложения.",
+                    title = tr("Команда через Shizuku", "Shizuku command"),
+                    details = tr("Команда: ${command.take(800)}", "Command: ${command.take(800)}"),
+                    warning = tr(
+                        "Выполняется с ADB-правами напрямую через Shizuku. " +
+                                "Такие команды могут менять системные настройки и приложения.",
+                        "Runs directly with ADB privileges via Shizuku. " +
+                                "Can modify system settings and installed apps."
+                    ),
                     preview = "Shizuku: ${command.take(120)}"
                 )
             }
             else -> CriticalActionInfo(
-                title = "Выполнение операции",
-                details = "Инструмент: $cleanToolName",
-                warning = "Операция может изменить локальные файлы."
+                title = tr("Выполнение операции", "Run operation"),
+                details = tr("Инструмент: $cleanToolName", "Tool: $cleanToolName"),
+                warning = tr("Операция может изменить локальные файлы.", "This operation may modify local files.")
             )
         }
     }
@@ -4594,101 +4749,133 @@ object ToolDispatcher {
         }
 
         return when (cleanToolName) {
-            "get_storage_summary" -> "Сканирую память устройства"
-            "find_largest_files" -> "Ищу тяжёлые файлы"
-            "find_junk_files" -> "Ищу мусор и временные файлы"
-            "get_folder_summary" -> "Сканирую ${shortName("path").ifBlank { "Download" }}"
-            "list_dir" -> "Открываю ${shortName("path").ifBlank { "Download" }}"
+            "get_storage_summary" -> tr("Сканирую память устройства", "Scanning device storage")
+            "find_largest_files" -> tr("Ищу тяжёлые файлы", "Finding largest files")
+            "find_junk_files" -> tr("Ищу мусор и временные файлы", "Scanning junk and temp files")
+            "get_folder_summary" -> {
+                val target = shortName("path").ifBlank { "Download" }
+                tr("Сканирую $target", "Scanning $target")
+            }
+            "list_dir" -> {
+                val target = shortName("path").ifBlank { "Download" }
+                tr("Открываю $target", "Listing $target")
+            }
             "search_files" -> {
                 val query = args.optString("query", "").trim()
                 val extension = args.optString("extension", "").trim()
                 when {
-                    query.isNotBlank() -> "Ищу «$query»"
-                    extension.isNotBlank() -> "Ищу *.$extension"
-                    else -> "Ищу файлы"
+                    query.isNotBlank() -> tr("Ищу «$query»", "Searching \"$query\"")
+                    extension.isNotBlank() -> tr("Ищу *.$extension", "Searching *.$extension")
+                    else -> tr("Ищу файлы", "Searching files")
                 }
             }
-            "read_file" -> "Читаю ${shortName("path").ifBlank { "файл" }}"
-            "write_file" -> "Пишу ${shortName("path").ifBlank { "файл" }}"
-            "delete_file" -> "Удаляю ${shortName("path").ifBlank { "объект" }}"
-            "create_dir" -> "Создаю папку ${shortName("path").ifBlank { "" }}".trim()
-            "move_file" -> "Перемещаю ${shortName("source_path").ifBlank { "объект" }}"
-            "copy_file" -> "Копирую ${shortName("source_path").ifBlank { "объект" }}"
-            "create_archive" -> "Упаковываю в ZIP"
-            "extract_archive" -> "Распаковываю ${shortName("zip_path").ifBlank { "архив" }}"
-            "organize_downloads" -> "Раскладываю Download по папкам"
-            "clipboard_read" -> "Читаю буфер обмена"
-            "clipboard_write" -> "Пишу в буфер обмена"
-            "open_app" -> "Открываю ${args.optString("app", "").trim().ifBlank { "приложение" }}"
-            "open_url" -> "Открываю ссылку"
+            "read_file" -> {
+                val name = shortName("path")
+                if (name.isNotBlank()) tr("Читаю $name", "Reading $name") else tr("Читаю файл", "Reading file")
+            }
+            "write_file" -> {
+                val name = shortName("path")
+                if (name.isNotBlank()) tr("Пишу $name", "Writing $name") else tr("Пишу файл", "Writing file")
+            }
+            "delete_file" -> {
+                val name = shortName("path")
+                if (name.isNotBlank()) tr("Удаляю $name", "Deleting $name") else tr("Удаляю объект", "Deleting item")
+            }
+            "create_dir" -> {
+                val name = shortName("path")
+                if (name.isNotBlank()) tr("Создаю папку $name", "Creating folder $name") else tr("Создаю папку", "Creating folder")
+            }
+            "move_file" -> {
+                val name = shortName("source_path")
+                if (name.isNotBlank()) tr("Перемещаю $name", "Moving $name") else tr("Перемещаю объект", "Moving item")
+            }
+            "copy_file" -> {
+                val name = shortName("source_path")
+                if (name.isNotBlank()) tr("Копирую $name", "Copying $name") else tr("Копирую объект", "Copying item")
+            }
+            "create_archive" -> tr("Упаковываю в ZIP", "Creating ZIP archive")
+            "extract_archive" -> {
+                val name = shortName("zip_path")
+                if (name.isNotBlank()) tr("Распаковываю $name", "Extracting $name") else tr("Распаковываю архив", "Extracting archive")
+            }
+            "organize_downloads" -> tr("Раскладываю Download по папкам", "Organizing Downloads")
+            "clipboard_read" -> tr("Читаю буфер обмена", "Reading clipboard")
+            "clipboard_write" -> tr("Пишу в буфер обмена", "Writing to clipboard")
+            "open_app" -> {
+                val app = args.optString("app", "").trim()
+                if (app.isNotBlank()) tr("Открываю $app", "Opening $app") else tr("Открываю приложение", "Opening app")
+            }
+            "open_url" -> tr("Открываю ссылку", "Opening link")
             "web_search" -> {
                 val query = args.optString("query", "").trim()
                 if (query.isNotBlank()) {
-                    "Ищу в интернете «${query.take(48)}${if (query.length > 48) "…" else ""}»"
+                    val clipped = "${query.take(48)}${if (query.length > 48) "…" else ""}"
+                    tr("Ищу в интернете «$clipped»", "Searching web for \"$clipped\"")
                 } else {
-                    "Ищу в интернете"
+                    tr("Ищу в интернете", "Searching the web")
                 }
             }
             "web_fetch" -> {
                 val domain = WebSource.domainOf(args.optString("url", "").trim())
-                if (domain.isNotBlank()) "Читаю $domain" else "Читаю страницу"
+                if (domain.isNotBlank()) tr("Читаю $domain", "Reading $domain") else tr("Читаю страницу", "Reading web page")
             }
             "call_phone" -> {
                 val name = args.optString("contact_name", "").trim()
                 val number = args.optString("phone_number", "").trim()
                 val target = args.optString("target", "").trim()
                 val display = name.ifBlank { target.ifBlank { number } }
-                if (display.isNotBlank()) "Звоню $display" else "Совершаю вызов"
+                if (display.isNotBlank()) tr("Звоню $display", "Calling $display") else tr("Совершаю вызов", "Placing call")
             }
             "search_contacts" -> {
                 val q = args.optString("query", "").trim()
-                if (q.isNotBlank()) "Ищу контакт «$q»" else "Ищу контакты"
+                if (q.isNotBlank()) tr("Ищу контакт «$q»", "Searching contact \"$q\"") else tr("Ищу контакты", "Searching contacts")
             }
             "run_shell_command" -> {
                 val command = args.optString("command", "").trim()
-                if (command.isNotBlank()) "Выполняю: ${compactShellCommand(command)}"
-                else "Выполняю команду"
+                if (command.isNotBlank()) tr("Выполняю: ${compactShellCommand(command)}", "Running: ${compactShellCommand(command)}")
+                else tr("Выполняю команду", "Running command")
             }
             "termux_run" -> {
                 val command = args.optString("command", "").trim()
                 if (command.isNotBlank()) "Termux: ${compactShellCommand(command)}"
-                else "Команда в Termux"
+                else tr("Команда в Termux", "Termux command")
             }
             "shizuku_run" -> {
                 val command = args.optString("command", "").trim()
                 if (command.isNotBlank()) "Shizuku: ${compactShellCommand(command)}"
-                else "Команда через Shizuku"
+                else tr("Команда через Shizuku", "Shizuku command")
             }
-            "ui_inspect" -> "Анализирую экран"
+            "ui_inspect" -> tr("Анализирую экран", "Inspecting screen")
             "ui_click" -> {
                 val label = args.optString("label", "").trim()
-                if (label.isNotBlank()) "Нажимаю «$label»" else "Нажатие на экране"
+                if (label.isNotBlank()) tr("Нажимаю «$label»", "Tapping \"$label\"") else tr("Нажатие на экране", "Tapping screen")
             }
             "ui_long_click" -> {
                 val label = args.optString("label", "").trim()
-                if (label.isNotBlank()) "Долгое нажатие «$label»" else "Долгое нажатие на экране"
+                if (label.isNotBlank()) tr("Долгое нажатие «$label»", "Long pressing \"$label\"") else tr("Долгое нажатие на экране", "Long pressing screen")
             }
             "ui_type" -> {
                 val text = args.optString("text", "").trim()
-                if (text.isNotBlank()) "Ввожу «$text»" else "Ввожу текст"
+                if (text.isNotBlank()) tr("Ввожу «$text»", "Typing \"$text\"") else tr("Ввожу текст", "Typing text")
             }
-            "ui_scroll" -> "Прокручиваю экран"
-            "ui_global_action" -> "Системное действие"
-            "ui_wait" -> "Ожидаю обновления экрана"
+            "ui_scroll" -> tr("Прокручиваю экран", "Scrolling screen")
+            "ui_global_action" -> tr("Системное действие", "System action")
+            "ui_wait" -> tr("Ожидаю обновления экрана", "Waiting for screen update")
             "ui_wait_for" -> {
                 val text = args.optString("text", "").trim()
                 val pkg = args.optString("package", "").trim()
                 when {
-                    text.isNotBlank() -> "Жду «$text»"
-                    pkg.isNotBlank() -> "Жду приложение $pkg"
-                    else -> "Жду экран"
+                    text.isNotBlank() -> tr("Жду «$text»", "Waiting for \"$text\"")
+                    pkg.isNotBlank() -> tr("Жду приложение $pkg", "Waiting for $pkg")
+                    else -> tr("Жду экран", "Waiting for screen")
                 }
             }
             "ui_target" -> {
                 val pkg = args.optString("package", "").trim()
-                if (pkg.isNotBlank()) "Целевое приложение: $pkg" else "Снимаю ограничение приложения"
+                if (pkg.isNotBlank()) tr("Целевое приложение: $pkg", "Target app: $pkg")
+                else tr("Снимаю ограничение приложения", "Clearing target app")
             }
-            "ui_finish" -> "Завершение Live-задачи"
+            "ui_finish" -> tr("Завершение Live-задачи", "Finishing Live task")
             else -> cleanToolName
         }
     }
@@ -4713,37 +4900,66 @@ object ToolDispatcher {
         val flat = lines.joinToString(" ").take(600)
 
         // Веб-поиск: «Найдено 5 источников по запросу…».
-        Regex("""^Найдено (\d+) источников""").find(flat)?.let {
-            return "${it.groupValues[1]} источников"
+        Regex("""^(?:Найдено|Found) (\d+) (?:источников|sources?)""", RegexOption.IGNORE_CASE).find(flat)?.let {
+            val count = it.groupValues[1].toIntOrNull()
+            return if (AppLocale.isEnglish && count != null) {
+                PluralUtils.sources(count)
+            } else {
+                "${it.groupValues[1]} источников"
+            }
         }
-        if (flat.contains("Ошибка Termux")) return "ошибка Termux"
+        if (flat.contains("Ошибка Termux") || flat.contains("Termux error")) {
+            return tr("ошибка Termux", "Termux error")
+        }
 
         // Shell: код завершения важнее простыни вывода.
-        Regex("""^Выполнено \(код (\d+)\)""").find(flat)?.let { match ->
+        Regex("""^(?:Выполнено \(код|Done \(exit) (\d+)\)""").find(flat)?.let { match ->
             val code = match.groupValues[1]
-            return if (code == "0") "код 0" else "ошибка, код $code"
+            return if (code == "0") tr("код 0", "exit 0") else tr("ошибка, код $code", "error, exit $code")
         }
 
-        if (flat.startsWith("Источник: ")) {
-            val chars = cleanOutput.substringAfter("Текст страницы:", "").trim().length
-            return if (chars > 0) {
-                "≈ ${(chars / 1000).coerceAtLeast(1)} тыс. знаков"
+        if (flat.startsWith("Источник: ") || flat.startsWith("Source: ")) {
+            val bodyAfter = if (cleanOutput.contains("Текст страницы:")) {
+                cleanOutput.substringAfter("Текст страницы:", "")
             } else {
-                "страница прочитана"
+                cleanOutput.substringAfter("Page text:", "")
+            }
+            val chars = bodyAfter.trim().length
+            return if (chars > 0) {
+                val k = (chars / 1000).coerceAtLeast(1)
+                tr("≈ $k тыс. знаков", "≈ ${k}k chars")
+            } else {
+                tr("страница прочитана", "page read")
             }
         }
 
-        if (flat.startsWith("Выполняется прямой вызов") || flat.startsWith("Открыт экран набора номера")) {
+        if (flat.startsWith("Выполняется прямой вызов") ||
+            flat.startsWith("Открыт экран набора номера") ||
+            flat.startsWith("Calling ") ||
+            flat.startsWith("Opened dialer")
+        ) {
             return flat.take(60)
         }
 
         // Нумерованный список: «1. Download/film.mkv — 2.4 GB»
-        TOP_ENTRY.find(flat)?.let { return "макс. ${it.groupValues[1]}" }
+        TOP_ENTRY.find(flat)?.let { return tr("макс. ${it.groupValues[1]}", "max ${it.groupValues[1]}") }
 
         // «Всего файлов: 143», «Найдено совпадений: 7», «Пустых папок: 3»
         COUNT_AFTER_LABEL.find(flat)?.let { match ->
             val noun = match.groupValues[1].lowercase()
             val value = match.groupValues[2].toIntOrNull() ?: return@let
+            if (AppLocale.isEnglish) {
+                return when {
+                    noun.startsWith("совпад") -> PluralUtils.pluralEn(value, "match", "matches")
+                    noun.startsWith("контакт") -> PluralUtils.pluralEn(value, "contact", "contacts")
+                    noun.startsWith("подпап") || noun.startsWith("пап") ->
+                        PluralUtils.pluralEn(value, "folder", "folders")
+                    noun.startsWith("элемент") -> PluralUtils.pluralEn(value, "item", "items")
+                    noun.startsWith("запис") -> PluralUtils.pluralEn(value, "entry", "entries")
+                    noun.startsWith("модел") -> PluralUtils.pluralEn(value, "model", "models")
+                    else -> PluralUtils.pluralEn(value, "file", "files")
+                }
+            }
             val word = when {
                 noun.startsWith("совпад") -> plural(value, "совпадение", "совпадения", "совпадений")
                 noun.startsWith("контакт") -> plural(value, "контакт", "контакта", "контактов")
@@ -4758,10 +4974,27 @@ object ToolDispatcher {
         }
 
         // «143 файла» — число перед словом
-        COUNT_BEFORE_LABEL.find(flat)?.let { return "${it.groupValues[1]} ${it.groupValues[2]}" }
+        COUNT_BEFORE_LABEL.find(flat)?.let {
+            val rawNum = it.groupValues[1].trim()
+            val noun = it.groupValues[2].lowercase()
+            if (AppLocale.isEnglish) {
+                val value = rawNum.replace(Regex("""[\s\u00A0]"""), "").toIntOrNull()
+                if (value != null) {
+                    return when {
+                        noun.startsWith("совпад") -> PluralUtils.pluralEn(value, "match", "matches")
+                        noun.startsWith("пап") -> PluralUtils.pluralEn(value, "folder", "folders")
+                        noun.startsWith("элемент") -> PluralUtils.pluralEn(value, "item", "items")
+                        noun.startsWith("запис") -> PluralUtils.pluralEn(value, "entry", "entries")
+                        noun.startsWith("модел") -> PluralUtils.pluralEn(value, "model", "models")
+                        else -> PluralUtils.pluralEn(value, "file", "files")
+                    }
+                }
+            }
+            return "${it.groupValues[1]} ${it.groupValues[2]}"
+        }
 
         // «• Свободно: 24.3 GB»
-        FREE_SPACE.find(flat)?.let { return "свободно ${it.groupValues[1]}" }
+        FREE_SPACE.find(flat)?.let { return tr("свободно ${it.groupValues[1]}", "${it.groupValues[1]} free") }
 
         // Последний шанс — просто размер, но не из строки-заголовка
         val body = lines.drop(1).joinToString(" ").take(400)
@@ -4785,19 +5018,27 @@ object ToolDispatcher {
     private fun previewForPath(rawPath: String): String = try {
         val file = resolvePath(rawPath)
         if (!file.exists()) {
-            "Объект не найден: ${file.absolutePath}"
+            tr("Объект не найден: ${file.absolutePath}", "Item not found: ${file.absolutePath}")
         } else if (file.isFile) {
-            "Файл · ${formatFileSize(file.length())}\n${file.absolutePath}"
+            tr(
+                "Файл · ${formatFileSize(file.length())}\n${file.absolutePath}",
+                "File · ${formatFileSize(file.length())}\n${file.absolutePath}"
+            )
         } else {
             val stats = collectStats(file)
             buildString {
-                append("Папка · ${stats.fileCount} файлов · ${formatFileSize(stats.totalBytes)}")
-                if (stats.truncated) append(" (подсчёт ограничен)")
+                append(
+                    tr(
+                        "Папка · ${stats.fileCount} файлов · ${formatFileSize(stats.totalBytes)}",
+                        "Folder · ${PluralUtils.pluralEn(stats.fileCount, "file", "files")} · ${formatFileSize(stats.totalBytes)}"
+                    )
+                )
+                if (stats.truncated) append(tr(" (подсчёт ограничен)", " (count truncated)"))
                 append("\n${file.absolutePath}")
             }
         }
     } catch (e: Exception) {
-        "Не удалось прочитать цель: ${e.localizedMessage}"
+        tr("Не удалось прочитать цель: ${e.localizedMessage}", "Failed to inspect target: ${e.localizedMessage}")
     }
 
     private fun existingFileInfo(rawPath: String): String? = try {
@@ -4922,7 +5163,7 @@ object ToolDispatcher {
     private fun previewForDownloads(category: String): String {
         return try {
             val downloads = resolveFolder("Download")
-            if (!downloads.exists()) return "Папка Download не найдена"
+            if (!downloads.exists()) return tr("Папка Download не найдена", "Download folder not found")
 
             val extensions = when (category.lowercase()) {
                 "documents" -> docExtensions
@@ -4935,9 +5176,12 @@ object ToolDispatcher {
                 ?.filter { it.isFile && it.extension.lowercase() in extensions }
                 .orEmpty()
             val bytes = files.sumOf { it.length() }
-            "К перемещению: ${files.size} файлов · ${formatFileSize(bytes)}"
+            tr(
+                "К перемещению: ${files.size} файлов · ${formatFileSize(bytes)}",
+                "To move: ${PluralUtils.pluralEn(files.size, "file", "files")} · ${formatFileSize(bytes)}"
+            )
         } catch (e: Exception) {
-            "Не удалось посчитать файлы: ${e.localizedMessage}"
+            tr("Не удалось посчитать файлы: ${e.localizedMessage}", "Failed to count files: ${e.localizedMessage}")
         }
     }
 
@@ -4986,7 +5230,7 @@ object ToolDispatcher {
     )
 
     private val FREE_SPACE = Regex(
-        """Свободно\s*[:—-]?\s*([\d.,]+\s?(?:TB|GB|MB|KB|ТБ|ГБ|МБ|КБ|B))""",
+        """(?:Свободно|Free)\s*[:—-]?\s*([\d.,]+\s?(?:TB|GB|MB|KB|ТБ|ГБ|МБ|КБ|B))""",
         RegexOption.IGNORE_CASE
     )
 

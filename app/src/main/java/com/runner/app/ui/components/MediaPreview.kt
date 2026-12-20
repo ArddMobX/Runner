@@ -49,6 +49,7 @@ import com.runner.app.ui.theme.MotionTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.runner.app.ui.components.RunnerIcons
+import com.runner.app.util.tr
 
 /** Что за файл по расширению. От этого зависит, что показывать в строке. */
 enum class MediaKind { IMAGE, AUDIO, VIDEO, OTHER }
@@ -164,7 +165,7 @@ object AudioPreviewPlayer {
                     mp.start()
                     AudioPreviewPlayer.isPlaying = true
                 } catch (e: Exception) {
-                    val msg = e.localizedMessage ?: "Не удалось воспроизвести файл"
+                    val msg = e.localizedMessage ?: tr("Не удалось воспроизвести файл", "Couldn't play file")
                     AudioPreviewPlayer.lastError = msg
                     AudioPreviewPlayer.errorEvent = path to msg
                     release()
@@ -179,7 +180,7 @@ object AudioPreviewPlayer {
             }
             created.setOnErrorListener { mp, _, _ ->
                 if (player === mp) {
-                    val msg = "Не удалось воспроизвести файл"
+                    val msg = tr("Не удалось воспроизвести файл", "Couldn't play file")
                     AudioPreviewPlayer.lastError = msg
                     AudioPreviewPlayer.errorEvent = path to msg
                     release()
@@ -190,7 +191,7 @@ object AudioPreviewPlayer {
             }
             created.prepareAsync()
         } catch (e: Exception) {
-            val msg = e.localizedMessage ?: "Не удалось открыть файл"
+            val msg = e.localizedMessage ?: tr("Не удалось открыть файл", "Couldn't open file")
             lastError = msg
             errorEvent = path to msg
             release()
@@ -207,7 +208,7 @@ object AudioPreviewPlayer {
             player?.start()
             isPlaying = true
         } catch (e: Exception) {
-            val msg = e.localizedMessage ?: "Не удалось продолжить воспроизведение"
+            val msg = e.localizedMessage ?: tr("Не удалось продолжить воспроизведение", "Couldn't resume playback")
             lastError = msg
             activePath?.let { errorEvent = it to msg }
             release()
@@ -289,7 +290,7 @@ fun AudioPlayButton(path: String?, enabled: Boolean) {
             ) { playing ->
                 Icon(
                     imageVector = if (playing) RunnerIcons.Pause else RunnerIcons.PlayArrow,
-                    contentDescription = if (playing) "Пауза" else "Воспроизвести",
+                    contentDescription = if (playing) tr("Пауза", "Pause") else tr("Воспроизвести", "Play"),
                     tint = iconTint,
                     modifier = Modifier.size(18.dp)
                 )
@@ -450,7 +451,7 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
                 IconButton(onClick = onDismiss) {
                     Icon(
                         imageVector = RunnerIcons.Close,
-                        contentDescription = "Закрыть",
+                        contentDescription = tr("Закрыть", "Close"),
                         tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
@@ -492,7 +493,7 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Не удалось открыть изображение",
+                            text = tr("Не удалось открыть изображение", "Couldn't open image"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.body
                         )

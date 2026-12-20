@@ -10,11 +10,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -64,6 +62,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -76,8 +76,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.core.content.FileProvider
 import java.io.File
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -122,6 +124,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -136,6 +139,7 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import com.runner.app.ui.theme.GoogleSans
 import com.runner.app.ui.theme.MotionSettings
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
@@ -145,9 +149,11 @@ import com.runner.app.ui.theme.accessibleMinHeight
 import com.runner.app.ui.theme.accessibleTouchSize
 import com.runner.app.ui.theme.bounceClick
 import com.runner.app.ui.theme.bounceOnPress
+import com.runner.app.util.AppLocale
 import com.runner.app.util.DocumentExtractor
 import com.runner.app.util.ImageUtils
 import com.runner.app.util.StoragePathUtils
+import com.runner.app.util.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -304,12 +310,13 @@ fun ChatInputBar(
     val haptic = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
-    val textValue = inputState.textFieldValue
-    val rawText = textValue.text
     val selectedImages = inputState.selectedImages
     val selectedFiles = inputState.selectedFiles
     val clipboardSnippets = inputState.clipboardSnippets
-    val hasContent = rawText.isNotBlank() ||
+    val hasTypedText by remember(inputState) {
+        derivedStateOf { inputState.text.isNotBlank() }
+    }
+    val hasContent = hasTypedText ||
             selectedImages.isNotEmpty() ||
             selectedFiles.isNotEmpty() ||
             clipboardSnippets.isNotEmpty()
@@ -322,25 +329,25 @@ fun ChatInputBar(
         isListening = isListening,
         allowQueue = allowInputWhileRunning
     )
-    val canSubmit = canSubmitOnEnter(
-        rawText = rawText,
-        hasContent = hasContent,
-        isRunning = isRunning,
-        isListening = isListening,
-        hasCommandHandler = onCommand != null,
-        commands = commands
-    ) || canQueue
     var isFocused by remember { mutableStateOf(false) }
-    val paletteCommands = if (onCommand == null) {
-        emptyList()
-    } else {
-        SlashCommandParser.paletteMatches(rawText, commands)
+    val paletteCommands by remember(inputState, commands, onCommand != null) {
+        derivedStateOf {
+            val currentText = inputState.text
+            if (onCommand == null || !currentText.startsWith("/")) {
+                emptyList()
+            } else {
+                SlashCommandParser.paletteMatches(currentText, commands)
+            }
+        }
     }
-    val activeMention = remember(textValue, paletteCommands.isEmpty()) {
-        if (paletteCommands.isEmpty()) {
-            MentionParser.findActiveMention(textValue.text, textValue.selection.end)
-        } else {
-            null
+    val activeMention by remember(inputState, commands, onCommand != null) {
+        derivedStateOf {
+            val current = inputState.textFieldValue
+            if (paletteCommands.isEmpty() && current.text.contains('@')) {
+                MentionParser.findActiveMention(current.text, current.selection.end)
+            } else {
+                null
+            }
         }
     }
     var mentionFiles by remember { mutableStateOf<List<WorkspaceMentionEntry>>(emptyList()) }
@@ -355,7 +362,7 @@ fun ChatInputBar(
             MentionParser.scanWorkspaceMentions(workingDir, mention.query)
         }
     }
-    val showClipboardMention = activeMention != null && MentionParser.matchesClipboardMention(activeMention.query)
+    val showClipboardMention = activeMention?.let { MentionParser.matchesClipboardMention(it.query) } == true
     val showMentionPalette = activeMention != null && (showClipboardMention || mentionFiles.isNotEmpty())
 
     var showAttachMenu by remember { mutableStateOf(false) }
@@ -411,7 +418,10 @@ fun ChatInputBar(
         if (rejected > 0) {
             Toast.makeText(
                 context,
-                "Пропущено файлов: $rejected. Поддерживаются изображения, PDF, DOCX, XLSX, PPTX, текст и код до 25 МБ.",
+                tr(
+                    "Пропущено файлов: $rejected. Поддерживаются изображения, PDF, DOCX, XLSX, PPTX, текст и код до 25 МБ.",
+                    "Skipped $rejected ${if (rejected == 1) "file" else "files"}. Supported: images, PDF, DOCX, XLSX, PPTX, text, and code up to 25 MB."
+                ),
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -450,7 +460,11 @@ fun ChatInputBar(
             photoFile?.delete()
             currentCameraUriString = null
             currentCameraPath = null
-            Toast.makeText(context, "Не удалось открыть камеру: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                tr("Не удалось открыть камеру: ${e.localizedMessage}", "Couldn't open camera: ${e.localizedMessage}"),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -486,7 +500,11 @@ fun ChatInputBar(
             voiceLocked = true
             onStartListening?.invoke()
         } else {
-            Toast.makeText(context, "Для голосового ввода нужен доступ к микрофону", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                tr("Для голосового ввода нужен доступ к микрофону", "Microphone permission is required for voice input"),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -542,11 +560,11 @@ fun ChatInputBar(
             ""
         }
         if (clipText.isEmpty()) {
-            Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, tr("Буфер обмена пуст", "Clipboard is empty"), Toast.LENGTH_SHORT).show()
             return
         }
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val (updatedText, cursor) = MentionParser.replaceMention(textValue.text, mention, "")
+        val (updatedText, cursor) = MentionParser.replaceMention(inputState.text, mention, "")
         inputState.textFieldValue = TextFieldValue(updatedText, TextRange(cursor))
         inputState.addClipboardSnippet(clipText)
     }
@@ -557,14 +575,14 @@ fun ChatInputBar(
         val file = File(entry.path)
         when {
             !entry.isDirectory && file.isFile && com.runner.app.util.ImageUtils.isImageFile(entry.name) -> {
-                val (updatedText, cursor) = MentionParser.replaceMention(textValue.text, mention, "")
+                val (updatedText, cursor) = MentionParser.replaceMention(inputState.text, mention, "")
                 inputState.textFieldValue = TextFieldValue(updatedText, TextRange(cursor))
                 inputState.addImages(listOf(Uri.fromFile(file)))
             }
             !entry.isDirectory && file.isFile &&
                     DocumentExtractor.isSupported(entry.name, "") &&
                     entry.sizeBytes <= DocumentExtractor.MAX_FILE_BYTES -> {
-                val (updatedText, cursor) = MentionParser.replaceMention(textValue.text, mention, "")
+                val (updatedText, cursor) = MentionParser.replaceMention(inputState.text, mention, "")
                 inputState.textFieldValue = TextFieldValue(updatedText, TextRange(cursor))
                 inputState.addFiles(
                     listOf(
@@ -579,7 +597,7 @@ fun ChatInputBar(
             }
             else -> {
                 val insertion = if (entry.isDirectory) "${entry.relativePath}/ " else "${entry.relativePath} "
-                val (updatedText, cursor) = MentionParser.replaceMention(textValue.text, mention, insertion)
+                val (updatedText, cursor) = MentionParser.replaceMention(inputState.text, mention, insertion)
                 inputState.textFieldValue = TextFieldValue(updatedText, TextRange(cursor))
             }
         }
@@ -611,7 +629,7 @@ fun ChatInputBar(
                 if (partial.size > 1) {
                     Toast.makeText(
                         context,
-                        "Уточните команду или выберите её из списка",
+                        tr("Уточните команду или выберите её из списка", "Specify a command or pick one from the list"),
                         Toast.LENGTH_SHORT
                     ).show()
                     return
@@ -766,7 +784,6 @@ fun ChatInputBar(
                     BorderStroke(0.8.dp, borderColor),
                     RunnerShapes.extraLarge
                 )
-                .animateContentSize(animationSpec = MotionTokens.spatialFast())
         ) {
             // Прикреплённые фото, файлы и фрагменты буфера — внутри верхней зоны композера
             AnimatedVisibility(
@@ -841,76 +858,41 @@ fun ChatInputBar(
                 }
             }
 
-            // Полноширинное поле ввода сверху (стандарт современных мобильных чат-клиентов)
-            BasicTextField(
-                value = textValue,
-                onValueChange = { inputState.textFieldValue = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = if (hasAttachments) 8.dp else 13.dp,
-                        bottom = 6.dp
+            // Изолированное полноширинное поле ввода: при печати перекомпонуется только
+            // сам текстовый узел, без перерисовки чипов, вложений и кнопок вокруг.
+            ComposerTextField(
+                inputState = inputState,
+                placeholderText = when {
+                    isListening -> tr("Слушаю речь…", "Listening…")
+                    isRunning && allowInputWhileRunning -> tr("Следующее сообщение (встанет в очередь)…", "Follow-up message (will be queued)…")
+                    else -> placeholder ?: tr("Задать задачу…", "Ask anything…")
+                },
+                isListening = isListening,
+                hasAttachments = hasAttachments,
+                sendOnEnter = sendOnEnter,
+                focusRequester = focusRequester,
+                onFocusChanged = { isFocused = it },
+                canSubmitNow = {
+                    val currentText = inputState.text
+                    val contentPresent = currentText.isNotBlank() ||
+                            inputState.selectedImages.isNotEmpty() ||
+                            inputState.selectedFiles.isNotEmpty() ||
+                            inputState.clipboardSnippets.isNotEmpty()
+                    canSubmitOnEnter(
+                        rawText = currentText,
+                        hasContent = contentPresent,
+                        isRunning = isRunning,
+                        isListening = isListening,
+                        hasCommandHandler = onCommand != null,
+                        commands = commands
+                    ) || canQueueMessage(
+                        hasContent = contentPresent,
+                        isRunning = isRunning,
+                        isListening = isListening,
+                        allowQueue = allowInputWhileRunning
                     )
-                    .focusRequester(focusRequester)
-                    .onFocusChanged { isFocused = it.isFocused }
-                    .onKeyEvent { keyEvent ->
-                        if (sendOnEnter && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.Enter && !keyEvent.isShiftPressed) {
-                            if (canSubmit) {
-                                handleSend()
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    },
-                textStyle = TextStyle(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = TypeScale.bodyLarge,
-                    lineHeight = 22.sp
-                ),
-                maxLines = 6,
-                minLines = 1,
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    autoCorrect = true,
-                    imeAction = if (sendOnEnter) ImeAction.Send else ImeAction.Default
-                ),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (sendOnEnter && canSubmit) {
-                            handleSend()
-                        }
-                    }
-                ),
-                decorationBox = { innerTextField ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (rawText.isEmpty()) {
-                            val activePlaceholder = when {
-                                isListening -> "Слушаю речь…"
-                                isRunning && allowInputWhileRunning -> "Следующее сообщение (встанет в очередь)…"
-                                else -> placeholder ?: "Задать задачу…"
-                            }
-                            Crossfade(
-                                targetState = activePlaceholder,
-                                animationSpec = MotionTokens.fluidTween(MotionTokens.DurationFast),
-                                label = "input_placeholder"
-                            ) { labelText ->
-                                Text(
-                                    text = labelText,
-                                    color = if (isListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                    fontSize = TypeScale.bodyLarge,
-                                    lineHeight = 22.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        innerTextField()
-                    }
-                }
+                },
+                onSubmit = { handleSend() }
             )
 
             // Нижний док инструментов: «+», переключатели режимов, рабочая папка — и справа отправка/голос
@@ -941,7 +923,7 @@ fun ChatInputBar(
                                     if (!controlsEnabled) {
                                         disabled()
                                     } else {
-                                        onClick(label = "Прикрепить файл") {
+                                        onClick(label = tr("Прикрепить файл", "Attach file")) {
                                             attachAction()
                                             true
                                         }
@@ -954,7 +936,7 @@ fun ChatInputBar(
                         ) {
                             Icon(
                                 imageVector = RunnerIcons.Add,
-                                contentDescription = "Прикрепить файл, фото или сделать снимок",
+                                contentDescription = tr("Прикрепить файл, фото или сделать снимок", "Attach a file, photo, or take a picture"),
                                 tint = if (controlsEnabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
                                 modifier = Modifier.size(19.dp)
                             )
@@ -962,7 +944,7 @@ fun ChatInputBar(
                     }
 
                     InputModeChip(
-                        label = "Поиск",
+                        label = tr("Поиск", "Search"),
                         icon = RunnerIcons.Search,
                         active = inputState.webSearch,
                         enabled = controlsEnabled,
@@ -974,7 +956,7 @@ fun ChatInputBar(
 
                     Box {
                         InputModeChip(
-                            label = "Думать",
+                            label = tr("Думать", "Think"),
                             icon = RunnerIcons.Lightbulb,
                             active = thinkActiveOverride ?: inputState.think,
                             enabled = controlsEnabled,
@@ -1105,6 +1087,110 @@ fun ChatInputBar(
     }
 }
 
+/**
+ * Изолированный текстовый ввод композера в стандарте Gemini / ChatGPT:
+ * - единый шрифт `GoogleSans` (16 sp, lineHeight 23 sp) для текста и плейсхолдера — при вводе
+ *   первой буквы не меняется шрифт и не прыгает базовая линия;
+ * - отступы внутри `decorationBox` и `minHeight = 46.dp` — кликабельна вся верхняя область поля;
+ * - выделение текста и курсор в акценте текущей темы;
+ * - мгновенный отклик без лишних рекомпозиций и без пружинного отскока при переносе строк.
+ */
+@Composable
+private fun ComposerTextField(
+    inputState: ChatInputState,
+    placeholderText: String,
+    isListening: Boolean,
+    hasAttachments: Boolean,
+    sendOnEnter: Boolean,
+    focusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit,
+    canSubmitNow: () -> Boolean,
+    onSubmit: () -> Unit
+) {
+    val textValue = inputState.textFieldValue
+    val primary = MaterialTheme.colorScheme.primary
+    val inputTextStyle = MaterialTheme.typography.bodyLarge.copy(
+        fontFamily = GoogleSans,
+        color = MaterialTheme.colorScheme.onSurface,
+        fontSize = 16.sp,
+        lineHeight = 23.sp,
+        letterSpacing = 0.sp
+    )
+    val selectionColors = remember(primary) {
+        TextSelectionColors(
+            handleColor = primary,
+            backgroundColor = primary.copy(alpha = 0.28f)
+        )
+    }
+
+    CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+        BasicTextField(
+            value = textValue,
+            onValueChange = { inputState.textFieldValue = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
+                .onFocusChanged { onFocusChanged(it.isFocused) }
+                .onKeyEvent { keyEvent ->
+                    if (sendOnEnter && keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.Enter && !keyEvent.isShiftPressed) {
+                        if (canSubmitNow()) {
+                            onSubmit()
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                },
+            textStyle = inputTextStyle,
+            maxLines = 6,
+            minLines = 1,
+            cursorBrush = SolidColor(primary),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                autoCorrect = true,
+                keyboardType = KeyboardType.Text,
+                imeAction = if (sendOnEnter) ImeAction.Send else ImeAction.Default
+            ),
+            keyboardActions = KeyboardActions(
+                onSend = {
+                    if (sendOnEnter && canSubmitNow()) {
+                        onSubmit()
+                    }
+                }
+            ),
+            decorationBox = { innerTextField ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (hasAttachments) 40.dp else 46.dp)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = if (hasAttachments) 8.dp else 12.dp,
+                            bottom = 8.dp
+                        ),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (textValue.text.isEmpty()) {
+                        Text(
+                            text = placeholderText,
+                            style = inputTextStyle,
+                            color = if (isListening) {
+                                primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    innerTextField()
+                }
+            }
+        )
+    }
+}
+
 /** Современная нижняя шторка выбора вложений с 3 крупными плитками в один ряд. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1131,7 +1217,7 @@ private fun AttachmentPickerSheet(
                 .padding(bottom = 22.dp)
         ) {
             Text(
-                text = "Прикрепить",
+                text = tr("Прикрепить", "Attach"),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = TypeScale.headline,
                 fontWeight = FontWeight.SemiBold
@@ -1143,7 +1229,7 @@ private fun AttachmentPickerSheet(
             ) {
                 AttachmentTile(
                     icon = RunnerIcons.Image,
-                    label = "Галерея",
+                    label = tr("Галерея", "Gallery"),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onPickGallery()
@@ -1152,7 +1238,7 @@ private fun AttachmentPickerSheet(
                 )
                 AttachmentTile(
                     icon = RunnerIcons.CameraAlt,
-                    label = "Камера",
+                    label = tr("Камера", "Camera"),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onLaunchCamera()
@@ -1161,7 +1247,7 @@ private fun AttachmentPickerSheet(
                 )
                 AttachmentTile(
                     icon = RunnerIcons.Article,
-                    label = "Файл",
+                    label = tr("Файл", "File"),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onPickFile()
@@ -1171,7 +1257,10 @@ private fun AttachmentPickerSheet(
             }
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Изображения, PDF, DOCX, XLSX, PPTX, текст и код до 25 МБ",
+                text = tr(
+                    "Изображения, PDF, DOCX, XLSX, PPTX, текст и код до 25 МБ",
+                    "Images, PDF, DOCX, XLSX, PPTX, text, and code up to 25 MB"
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                 fontSize = TypeScale.micro,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -1228,9 +1317,9 @@ private fun AttachmentTile(
 
 /** Короткая подпись рабочей папки для нижнего дока композера. */
 internal fun formatComposerFolderLabel(workingDir: String): String {
-    if (workingDir.isBlank()) return "Память"
+    if (workingDir.isBlank()) return tr("Память", "Storage")
     val display = StoragePathUtils.getFolderDisplayName(workingDir)
-    return if (display == "Вся память") "Память" else display
+    return if (display == "Вся память" || display == "All storage") tr("Память", "Storage") else display
 }
 
 @Composable
@@ -1240,8 +1329,9 @@ private fun ComposerFolderChip(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
+    val isEnglish = AppLocale.isEnglish
     val hasCustomFolder = workingDir.isNotBlank()
-    val label = remember(workingDir) { formatComposerFolderLabel(workingDir) }
+    val label = remember(workingDir, isEnglish) { formatComposerFolderLabel(workingDir) }
     val background by animateColorAsState(
         targetValue = when {
             !enabled -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.25f)
@@ -1278,7 +1368,7 @@ private fun ComposerFolderChip(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = "Рабочая папка",
+            contentDescription = tr("Рабочая папка", "Working folder"),
             tint = contentColor,
             modifier = Modifier.size(14.dp)
         )
@@ -1428,7 +1518,7 @@ private fun SelectedFileChip(
         ) {
             Icon(
                 imageVector = RunnerIcons.Close,
-                contentDescription = "Убрать файл",
+                contentDescription = tr("Убрать файл", "Remove file"),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp)
             )
@@ -1477,7 +1567,7 @@ private fun SelectedImageThumbnail(
             is SelectedImageLoadState.Ready -> {
                 Image(
                     bitmap = state.bitmap,
-                    contentDescription = "Прикрепленное фото",
+                    contentDescription = tr("Прикрепленное фото", "Attached photo"),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -1501,7 +1591,7 @@ private fun SelectedImageThumbnail(
                 ) {
                     Icon(
                         imageVector = RunnerIcons.BrokenImage,
-                        contentDescription = "Изображение недоступно",
+                        contentDescription = tr("Изображение недоступно", "Image unavailable"),
                         tint = MaterialTheme.colorScheme.outline,
                         modifier = Modifier.size(20.dp)
                     )
@@ -1518,7 +1608,7 @@ private fun SelectedImageThumbnail(
                 .background(Color.Black.copy(alpha = 0.65f))
                 .semantics(mergeDescendants = true) {
                     role = Role.Button
-                    onClick(label = "Удалить изображение") {
+                    onClick(label = tr("Удалить изображение", "Remove image")) {
                         onRemove()
                         true
                     }
@@ -1528,7 +1618,7 @@ private fun SelectedImageThumbnail(
         ) {
             Icon(
                 imageVector = RunnerIcons.Close,
-                contentDescription = "Удалить",
+                contentDescription = tr("Удалить", "Remove"),
                 tint = Color.White,
                 modifier = Modifier.size(12.dp)
             )
@@ -1706,7 +1796,7 @@ private fun VoiceRecordingBar(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Отмена",
+                        text = tr("Отмена", "Cancel"),
                         color = errorColor,
                         fontSize = TypeScale.caption,
                         fontWeight = FontWeight.Medium
@@ -1730,7 +1820,7 @@ private fun VoiceRecordingBar(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Готово",
+                        text = tr("Готово", "Done"),
                         color = primaryColor,
                         fontSize = TypeScale.caption,
                         fontWeight = FontWeight.SemiBold
@@ -1742,7 +1832,7 @@ private fun VoiceRecordingBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "‹ Отмена",
+                        text = tr("‹ Отмена", "‹ Cancel"),
                         color = lerp(
                             MaterialTheme.colorScheme.onSurfaceVariant,
                             errorColor,
@@ -1901,10 +1991,10 @@ private fun SendMicStopButton(
     )
 
     val actionLabel = when (mode) {
-        ActionButtonMode.STOP -> "Остановить"
-        ActionButtonMode.RECORDING -> "Остановить запись"
-        ActionButtonMode.SEND -> "Отправить"
-        ActionButtonMode.MIC -> "Удерживайте для записи голоса"
+        ActionButtonMode.STOP -> tr("Остановить", "Stop")
+        ActionButtonMode.RECORDING -> tr("Остановить запись", "Stop recording")
+        ActionButtonMode.SEND -> tr("Отправить", "Send")
+        ActionButtonMode.MIC -> tr("Удерживайте для записи голоса", "Hold to record voice")
     }
     fun activate() {
         when (mode) {
@@ -2047,7 +2137,7 @@ private fun QueueSendButton(onClick: () -> Unit) {
             .background(MaterialTheme.colorScheme.primary)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
-                onClick(label = "Поставить в очередь") {
+                onClick(label = tr("Поставить в очередь", "Queue message")) {
                     onClick()
                     true
                 }
@@ -2057,7 +2147,7 @@ private fun QueueSendButton(onClick: () -> Unit) {
     ) {
         Icon(
             imageVector = RunnerIcons.ArrowUpward,
-            contentDescription = "Поставить в очередь",
+            contentDescription = tr("Поставить в очередь", "Queue message"),
             tint = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier.size(19.dp)
         )
@@ -2094,7 +2184,7 @@ private fun SelectedClipboardChip(
         Spacer(modifier = Modifier.width(8.dp))
         Column {
             Text(
-                text = "Буфер обмена · ${snippet.charCount} симв.",
+                text = tr("Буфер обмена · ${snippet.charCount} симв.", "Clipboard · ${snippet.charCount} chars"),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = TypeScale.label,
                 fontWeight = FontWeight.Medium,
@@ -2120,7 +2210,7 @@ private fun SelectedClipboardChip(
         ) {
             Icon(
                 imageVector = RunnerIcons.Close,
-                contentDescription = "Убрать фрагмент буфера",
+                contentDescription = tr("Убрать фрагмент буфера", "Remove clipboard snippet"),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp)
             )
@@ -2138,8 +2228,9 @@ private fun MentionPalette(
     onPickEntry: (WorkspaceMentionEntry) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val folderLabel = remember(workingDir) {
-        workingDir.trim().trimEnd('/').substringAfterLast('/').ifBlank { "Память" }
+    val isEnglish = AppLocale.isEnglish
+    val folderLabel = remember(workingDir, isEnglish) {
+        workingDir.trim().trimEnd('/').substringAfterLast('/').ifBlank { tr("Память", "Storage") }
     }
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -2172,14 +2263,17 @@ private fun MentionPalette(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "@clipboard · Буфер обмена",
+                                text = tr("@clipboard · Буфер обмена", "@clipboard · Clipboard"),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = TypeScale.label,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1
                             )
                             Text(
-                                text = "Вставить содержимое буфера аккуратным чипом-вложением",
+                                text = tr(
+                                    "Вставить содержимое буфера аккуратным чипом-вложением",
+                                    "Attach clipboard text as a compact chip"
+                                ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = TypeScale.micro,
                                 maxLines = 1,
@@ -2199,7 +2293,7 @@ private fun MentionPalette(
             if (entries.isNotEmpty()) {
                 item(key = "mention_header") {
                     Text(
-                        text = "Файлы · $folderLabel",
+                        text = tr("Файлы · $folderLabel", "Files · $folderLabel"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.micro,
                         fontWeight = FontWeight.SemiBold,

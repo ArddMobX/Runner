@@ -5,6 +5,7 @@ import com.runner.app.data.db.CustomCommandEntity
 import com.runner.app.data.db.MessageEntity
 import com.runner.app.data.db.MessageMatch
 import com.runner.app.data.db.SessionEntity
+import com.runner.app.util.tr
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -34,7 +35,7 @@ class ChatRepository(private val dao: ChatDao) {
 
     suspend fun getRecentEmptySession(): SessionEntity? = dao.getRecentEmptySession()
 
-    suspend fun createSession(title: String = NEW_CHAT_TITLE): SessionEntity {
+    suspend fun createSession(title: String = defaultNewChatTitle()): SessionEntity {
         val now = System.currentTimeMillis()
         val session = SessionEntity(
             id = UUID.randomUUID().toString(),
@@ -139,8 +140,8 @@ class ChatRepository(private val dao: ChatDao) {
             if (upToTimestamp != null) all.filter { it.createdAt <= upToTimestamp } else all
         }
         val now = System.currentTimeMillis()
-        val prefix = "Ветка: "
-        val originalTitle = original.title.ifBlank { NEW_CHAT_TITLE }
+        val prefix = tr("Ветка: ", "Fork: ")
+        val originalTitle = original.title.ifBlank { defaultNewChatTitle() }
         val title = prefix + originalTitle.take(
             (MAX_TITLE_LENGTH - prefix.length).coerceAtLeast(1)
         )
@@ -262,6 +263,11 @@ class ChatRepository(private val dao: ChatDao) {
     companion object {
         const val NEW_CHAT_TITLE = "Новый чат"
         const val MAX_TITLE_LENGTH = 60
+
+        fun defaultNewChatTitle(): String = tr(NEW_CHAT_TITLE, "New chat")
+
+        fun isDefaultNewChatTitle(title: String): Boolean =
+            title == NEW_CHAT_TITLE || title == "New chat"
 
         /**
          * Извлекает пути из JSON-массива вложений.

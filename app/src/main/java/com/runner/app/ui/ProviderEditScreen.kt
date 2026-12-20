@@ -67,6 +67,7 @@ import com.runner.app.ui.components.ProviderLogos
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.util.PluralUtils
 import com.runner.app.util.UrlSanitizer
+import com.runner.app.util.tr
 import com.runner.app.ui.components.RunnerIcons
 
 /**
@@ -100,7 +101,7 @@ fun ProviderEditScreen(
     fun persistDraft(): Pair<String, String> {
         val cleanUrl = UrlSanitizer.sanitizeBaseUrl(baseUrl)
         val cleanKey = apiKey.trim()
-        val cleanName = name.trim().ifBlank { "Без названия" }
+        val cleanName = name.trim().ifBlank { tr("Без названия", "Untitled") }
         viewModel.saveProvider(
             provider.copy(
                 name = cleanName,
@@ -167,13 +168,17 @@ fun ProviderEditScreen(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = name.ifBlank { "Провайдер" },
+                            text = name.ifBlank { tr("Провайдер", "Provider") },
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = TypeScale.bodyLarge,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = if (isActive) "Активный провайдер" else "Настройка провайдера",
+                            text = if (isActive) {
+                                tr("Активный провайдер", "Active provider")
+                            } else {
+                                tr("Настройка провайдера", "Provider settings")
+                            },
                             color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                             fontSize = TypeScale.caption
                         )
@@ -188,7 +193,7 @@ fun ProviderEditScreen(
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                text = "Активен",
+                                text = tr("Активен", "Active"),
                                 color = StatusSuccess,
                                 fontSize = TypeScale.caption,
                                 fontWeight = FontWeight.Medium
@@ -201,7 +206,7 @@ fun ProviderEditScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
-                    text = "Готовые шаблоны",
+                    text = tr("Готовые шаблоны", "Presets"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
                     fontWeight = FontWeight.Medium
@@ -243,7 +248,7 @@ fun ProviderEditScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                FieldLabel("Название")
+                FieldLabel(tr("Название", "Name"))
                 TextField(
                     value = name,
                     onValueChange = { name = it },
@@ -254,7 +259,7 @@ fun ProviderEditScreen(
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
-                FieldLabel("Base URL (адрес API)")
+                FieldLabel(tr("Base URL (адрес API)", "Base URL"))
                 TextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
@@ -268,7 +273,7 @@ fun ProviderEditScreen(
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
-                FieldLabel("API-ключ")
+                FieldLabel(tr("API-ключ", "API key"))
                 TextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
@@ -281,7 +286,7 @@ fun ProviderEditScreen(
                             provider.id.contains("openrouter", ignoreCase = true) -> "sk-or-…"
                             provider.id.contains("groq", ignoreCase = true) -> "gsk_…"
                             provider.id.contains("openai", ignoreCase = true) -> "sk-…"
-                            else -> "Введите API-ключ…"
+                            else -> tr("Введите API-ключ…", "Enter API key…")
                         }
                         Text(keyPlaceholder, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = TypeScale.label)
                     },
@@ -299,7 +304,11 @@ fun ProviderEditScreen(
                                 } else {
                                     RunnerIcons.Visibility
                                 },
-                                contentDescription = if (keyVisible) "Скрыть ключ" else "Показать ключ",
+                                contentDescription = if (keyVisible) {
+                                    tr("Скрыть ключ", "Hide key")
+                                } else {
+                                    tr("Показать ключ", "Show key")
+                                },
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(17.dp)
                             )
@@ -310,7 +319,10 @@ fun ProviderEditScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Ключ хранится в зашифрованном виде через Android Keystore и не покидает устройство.",
+                    text = tr(
+                        "Ключ хранится в зашифрованном виде через Android Keystore и не покидает устройство.",
+                        "Encrypted with Android Keystore and never leaves your device."
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
                     lineHeight = 15.sp
@@ -325,7 +337,7 @@ fun ProviderEditScreen(
                     Button(
                         onClick = {
                             val (cleanUrl, cleanKey) = persistDraft()
-                            status.value = "Сохранено"
+                            status.value = tr("Сохранено", "Saved")
                             // Подгружаем список моделей только после явного сохранения пары URL+ключ,
                             // чтобы при вводе нового ключа он не уходил на старый Base URL.
                             if (cleanUrl.isNotBlank() && cleanKey.isNotBlank()) {
@@ -345,7 +357,7 @@ fun ProviderEditScreen(
                             disabledContentColor = MaterialTheme.colorScheme.outline
                         )
                     ) {
-                        Text("Сохранить", fontSize = TypeScale.label, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+                        Text(tr("Сохранить", "Save"), fontSize = TypeScale.label, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
                     }
 
                     if (!isActive) {
@@ -355,9 +367,9 @@ fun ProviderEditScreen(
                                 val savedCreds = if (wasDirty) persistDraft() else null
                                 viewModel.selectProvider(provider.id)
                                 status.value = if (wasDirty) {
-                                    "Сохранено и выбрано активным"
+                                    tr("Сохранено и выбрано активным", "Saved and set as active")
                                 } else {
-                                    "Провайдер стал активным"
+                                    tr("Провайдер стал активным", "Set as active provider")
                                 }
                                 if (savedCreds != null) {
                                     val (cleanUrl, cleanKey) = savedCreds
@@ -378,7 +390,7 @@ fun ProviderEditScreen(
                             )
                         ) {
                             Text(
-                                text = "Сделать активным",
+                                text = tr("Сделать активным", "Set as active"),
                                 fontSize = TypeScale.label,
                                 lineHeight = 15.sp,
                                 maxLines = 2,
@@ -401,13 +413,16 @@ fun ProviderEditScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Модели",
+                            text = tr("Модели", "Models"),
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = TypeScale.body,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "${PluralUtils.models(provider.models.size)} в списке",
+                            text = tr(
+                                "${PluralUtils.models(provider.models.size)} в списке",
+                                if (provider.models.size == 1) "1 model available" else "${provider.models.size} models available"
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.caption
                         )
@@ -429,7 +444,7 @@ fun ProviderEditScreen(
                         } else {
                             Icon(
                                 imageVector = RunnerIcons.Refresh,
-                                contentDescription = "Загрузить список",
+                                contentDescription = tr("Загрузить список", "Refresh models"),
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(19.dp)
                             )
@@ -442,10 +457,13 @@ fun ProviderEditScreen(
                 if (provider.models.isEmpty()) {
                     Text(
                         text = if (isLoadingModels) {
-                            "Загружаю список моделей…"
+                            tr("Загружаю список моделей…", "Loading models…")
                         } else {
-                            "Список пуст. Нажмите «Сохранить» или кнопку обновления, " +
-                                    "чтобы загрузить список моделей."
+                            tr(
+                                "Список пуст. Нажмите «Сохранить» или кнопку обновления, " +
+                                        "чтобы загрузить список моделей.",
+                                "No models yet. Tap Save or refresh to fetch the model list."
+                            )
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption,
@@ -467,7 +485,7 @@ fun ProviderEditScreen(
                                         .clickable {
                                             if (isDirty) persistDraft()
                                             viewModel.selectModel(provider.id, model.id)
-                                            status.value = "Модель: ${model.id}"
+                                            status.value = tr("Модель: ${model.id}", "Model: ${model.id}")
                                         }
                                         .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -516,7 +534,7 @@ fun ProviderEditScreen(
                                             copyModelId(context, model.id)
                                             Toast.makeText(
                                                 context,
-                                                "ID скопирован в буфер",
+                                                tr("ID скопирован в буфер", "Model ID copied"),
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         },
@@ -524,7 +542,7 @@ fun ProviderEditScreen(
                                     ) {
                                         Icon(
                                             imageVector = RunnerIcons.ContentCopy,
-                                            contentDescription = "Скопировать ID",
+                                            contentDescription = tr("Скопировать ID", "Copy ID"),
                                             tint = MaterialTheme.colorScheme.outline,
                                             modifier = Modifier.size(14.dp)
                                         )
@@ -533,7 +551,7 @@ fun ProviderEditScreen(
                                     if (isSelected) {
                                         Icon(
                                             imageVector = RunnerIcons.Check,
-                                            contentDescription = "Выбрана",
+                                            contentDescription = tr("Выбрана", "Selected"),
                                             tint = StatusSuccess,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -555,7 +573,7 @@ fun ProviderEditScreen(
                 onClick = { confirmDelete = true },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Удалить провайдера", color = MaterialTheme.colorScheme.error, fontSize = TypeScale.label)
+                Text(tr("Удалить провайдера", "Delete provider"), color = MaterialTheme.colorScheme.error, fontSize = TypeScale.label)
             }
         }
 
@@ -566,10 +584,13 @@ fun ProviderEditScreen(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Удалить провайдера?", color = MaterialTheme.colorScheme.onSurface, fontSize = TypeScale.title) },
+            title = { Text(tr("Удалить провайдера?", "Delete provider?"), color = MaterialTheme.colorScheme.onSurface, fontSize = TypeScale.title) },
             text = {
                 Text(
-                    text = "«${provider.name}» и его ключ будут удалены с устройства.",
+                    text = tr(
+                        "«${provider.name}» и его ключ будут удалены с устройства.",
+                        "\"${provider.name}\" and its API key will be removed from this device."
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.label
                 )
@@ -580,12 +601,12 @@ fun ProviderEditScreen(
                     viewModel.deleteProvider(provider.id)
                     onDeleted()
                 }) {
-                    Text("Удалить", color = MaterialTheme.colorScheme.error, fontSize = TypeScale.body)
+                    Text(tr("Удалить", "Delete"), color = MaterialTheme.colorScheme.error, fontSize = TypeScale.body)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) {
-                    Text("Отмена", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = TypeScale.body)
+                    Text(tr("Отмена", "Cancel"), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = TypeScale.body)
                 }
             }
         )

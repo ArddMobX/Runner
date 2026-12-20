@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.runner.app.util.tr
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -119,10 +120,10 @@ class ScreenCaptureService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Захват экрана",
+                tr("Захват экрана", "Screen capture"),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Используется для снимка экрана"
+                description = tr("Используется для снимка экрана", "Used for capturing the screen")
             }
             val manager = getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(channel)
@@ -132,7 +133,7 @@ class ScreenCaptureService : Service() {
     private fun createNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Runner")
-            .setContentText("Снимок экрана…")
+            .setContentText(tr("Снимок экрана…", "Capturing screen…"))
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()

@@ -51,6 +51,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.runner.app.service.RunnerAccessibilityService
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.ui.theme.StatusWarning
+import com.runner.app.util.tr
 
 /**
  * Шторка настройки разрешений для Live-режима (автопилота):
@@ -123,13 +124,13 @@ fun LivePermissionSheet(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
                     Text(
-                        text = "Live-режим (Автопилот)",
+                        text = tr("Live-режим (Автопилот)", "Live Mode (Autopilot)"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Действия на экране в реальном времени",
+                        text = tr("Действия на экране в реальном времени", "Real-time on-screen actions"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -139,7 +140,10 @@ fun LivePermissionSheet(
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = "В этом режиме Runner сворачивается и по вашей команде работает с экраном: нажимает кнопки, ищет элементы и вводит текст. Для работы нужны два разрешения:",
+                text = tr(
+                    "В этом режиме Runner сворачивается и по вашей команде работает с экраном: нажимает кнопки, ищет элементы и вводит текст. Для работы нужны два разрешения:",
+                    "In this mode, Runner minimizes and operates your screen on command — tapping buttons, finding elements, and typing text. Two permissions are required:"
+                ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -148,8 +152,11 @@ fun LivePermissionSheet(
 
             // Разрешение 1: Специальные возможности
             PermissionCard(
-                title = "1. Специальные возможности",
-                description = "Позволяет агенту видеть элементы на экране и нажимать их.",
+                title = tr("1. Специальные возможности", "1. Accessibility service"),
+                description = tr(
+                    "Позволяет агенту видеть элементы на экране и нажимать их.",
+                    "Lets the agent inspect screen elements and interact with them."
+                ),
                 isGranted = hasAccessibility,
                 onGrantClick = {
                     try {
@@ -165,8 +172,11 @@ fun LivePermissionSheet(
 
             // Разрешение 2: Отображение поверх других приложений
             PermissionCard(
-                title = "2. Отображение поверх других приложений",
-                description = "Требуется для плавающего кружка управления со статусом и визуализации касаний.",
+                title = tr("2. Отображение поверх других приложений", "2. Display over other apps"),
+                description = tr(
+                    "Требуется для плавающего кружка управления со статусом и визуализации касаний.",
+                    "Required for the floating control bubble, live status, and touch indicator."
+                ),
                 isGranted = hasOverlay,
                 onGrantClick = {
                     try {
@@ -204,7 +214,11 @@ fun LivePermissionSheet(
                     .height(44.dp)
             ) {
                 Text(
-                    text = if (hasAccessibility && hasOverlay) "Включить Live-режим" else "Предоставьте оба разрешения",
+                    text = if (hasAccessibility && hasOverlay) {
+                        tr("Включить Live-режим", "Enable Live Mode")
+                    } else {
+                        tr("Предоставьте оба разрешения", "Grant both permissions")
+                    },
                     style = MaterialTheme.typography.labelLarge
                 )
             }
@@ -263,7 +277,7 @@ private fun PermissionCard(
                 if (isGranted) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Включено",
+                        text = tr("Включено", "Enabled"),
                         style = MaterialTheme.typography.labelMedium,
                         color = StatusSuccess,
                         maxLines = 1,
@@ -287,7 +301,7 @@ private fun PermissionCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Настроить в системе",
+                        text = tr("Настроить в системе", "Open settings"),
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
