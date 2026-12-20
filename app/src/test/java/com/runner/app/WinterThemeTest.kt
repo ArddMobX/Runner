@@ -6,6 +6,8 @@ import com.runner.app.data.WinterThemePolicy
 import com.runner.app.ui.components.winterPaletteForSurface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,8 +43,9 @@ class WinterThemeTest {
         val dark = winterPaletteForSurface(isDark = true)
         val light = winterPaletteForSurface(isDark = false)
 
-        assertTrue(dark.cornerGlowAlpha in 0.01f..0.12f)
-        assertTrue(light.cornerGlowAlpha in 0.01f..0.15f)
-        assertTrue(dark.snowCore != light.snowCore)
+        assertNull(dark.moundOutline)
+        assertNotNull(light.moundOutline)
+        assertTrue(dark.crystalColor != light.crystalColor)
+        assertTrue(dark.moundBottom != light.moundBottom)
     }
 }

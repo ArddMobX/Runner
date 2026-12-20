@@ -2272,8 +2272,8 @@ private fun AppearanceSettings(viewModel: MainViewModel) {
                 )
                 Text(
                     text = tr(
-                        "Мягкий снег на фоне, лёгкий иней по углам и снежная кромка на поле ввода. «Авто» включается в декабре–январе.",
-                        "Soft snowfall, subtle corner frost, and a snow rim on the input bar. Auto enables in Dec–Jan."
+                        "Кристальные снежинки по всему экрану и живые сугробики на поле ввода. «Авто» включается в декабре–январе.",
+                        "Crystal snowflakes across the screen and lively snow mounds on the input bar. Auto enables in Dec–Jan."
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,

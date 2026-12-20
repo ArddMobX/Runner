@@ -197,7 +197,6 @@ import com.runner.app.data.WinterThemePolicy
 import com.runner.app.service.MacroRecorder
 import com.runner.app.ui.components.WinterSnowfallBackground
 import com.runner.app.ui.components.rememberChatInputState
-import com.runner.app.ui.components.winterSnowCap
 import androidx.compose.ui.graphics.Brush
 import com.runner.app.ui.components.TerminalAmbientBackground
 import com.runner.app.ui.components.WorkspaceFolderSheet
@@ -1094,6 +1093,19 @@ fun ChatScreen(
         )
     }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        if (winterThemeActive) {
+            WinterSnowfallBackground(
+                enabled = true,
+                isEmptyChat = isEmptyChat,
+                gustSignal = snowGustSignal,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -1130,7 +1142,6 @@ fun ChatScreen(
                         isLoading = modelsLoadingFor != null,
                         effortState = effortState,
                         onSelectEffort = { viewModel.setReasoningEffort(it) },
-                        winterThemeActive = winterThemeActive,
                         onClick = { showModelPicker = true }
                     )
                 },
@@ -1269,26 +1280,22 @@ fun ChatScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = when {
+                        !winterThemeActive -> MaterialTheme.colorScheme.background
+                        isEmptyChat -> Color.Transparent
+                        else -> MaterialTheme.colorScheme.background.copy(alpha = 0.86f)
+                    },
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 )
             )
         },
-        containerColor = MaterialTheme.colorScheme.background
+        containerColor = Color.Transparent
     ) { paddingValues ->
         Box(modifier = Modifier.fillMaxSize()) {
             if (appSettings.terminalAmbientEnabled && isEmptyChat && !appSettings.liveModeEnabled) {
                 TerminalAmbientBackground(
                     enabled = true,
                     isLiveMode = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            if (winterThemeActive) {
-                WinterSnowfallBackground(
-                    enabled = true,
-                    isEmptyChat = isEmptyChat,
-                    gustSignal = snowGustSignal,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1720,6 +1727,7 @@ fun ChatScreen(
                 workingDir = appSettings.defaultWorkingDir,
                 autoApproveInWorkingDir = appSettings.autoApproveInWorkingDir,
                 winterThemeActive = winterThemeActive,
+                winterSendPulse = snowGustSignal,
                 onOpenFolderSheet = { showFolderSheet = true },
                 onQueue = { text, images, files ->
                     if (winterThemeActive) snowGustSignal++
@@ -1804,6 +1812,7 @@ fun ChatScreen(
         }
         }
     }
+    }
 }
 
 /** Человекочитаемое имя модели: отсекает префиксы models/, вендоров и технические суффиксы. */
@@ -1874,8 +1883,7 @@ private fun ModelChip(
     displayName: String = "",
     providerBaseUrl: String = "",
     effortState: ResolvedReasoningEffort = ResolvedReasoningEffort.Unsupported,
-    onSelectEffort: (ReasoningEffort) -> Unit = {},
-    winterThemeActive: Boolean = false
+    onSelectEffort: (ReasoningEffort) -> Unit = {}
 ) {
     val isEnglish = AppLocale.isEnglish
     val cleanModel = remember(displayName, modelName, isEnglish) {
@@ -1912,12 +1920,6 @@ private fun ModelChip(
         modifier = Modifier
             .clip(RunnerShapes.pill)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
-            .winterSnowCap(
-                enabled = winterThemeActive,
-                cornerRadius = 22.dp,
-                maxThickness = 3.2.dp,
-                subtle = true
-            )
             .heightIn(min = accessibleMinHeight())
             .animateContentSize(animationSpec = MotionTokens.spatialFast()),
         verticalAlignment = Alignment.CenterVertically

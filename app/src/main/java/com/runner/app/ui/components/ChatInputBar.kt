@@ -304,8 +304,10 @@ fun ChatInputBar(
     onToggleThinkOverride: (() -> Unit)? = null,
     onLongClickThink: (() -> Unit)? = null,
     thinkMenu: (@Composable () -> Unit)? = null,
-    /** Включает деликатную снежную кромку и морозный блик сверху поля ввода. */
+    /** Включает объёмные живые сугробики на верхнем крае поля ввода. */
     winterThemeActive: Boolean = false,
+    /** Счётчик отправок для мягкого встряхивания сугробиков. */
+    winterSendPulse: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -777,21 +779,18 @@ fun ChatInputBar(
             )
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RunnerShapes.extraLarge)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f))
-                .border(
-                    BorderStroke(0.8.dp, borderColor),
-                    RunnerShapes.extraLarge
-                )
-                .winterSnowCap(
-                    enabled = winterThemeActive,
-                    cornerRadius = 28.dp,
-                    maxThickness = 5.2.dp
-                )
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = if (winterThemeActive) 6.dp else 0.dp)
+                    .clip(RunnerShapes.extraLarge)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f))
+                    .border(
+                        BorderStroke(0.8.dp, borderColor),
+                        RunnerShapes.extraLarge
+                    )
+            ) {
             // Прикреплённые фото, файлы и фрагменты буфера — внутри верхней зоны композера
             AnimatedVisibility(
                 visible = selectedImages.isNotEmpty(),
@@ -1058,6 +1057,19 @@ fun ChatInputBar(
                     onVoiceLock = { lockVoiceSession() },
                     onVoiceCancel = { cancelVoiceSession() },
                     onVoiceFinish = { finishVoiceSession() }
+                )
+            }
+            }
+
+            if (winterThemeActive) {
+                ComposerSnowCapOverlay(
+                    enabled = true,
+                    textLengthProvider = { inputState.textFieldValue.text.length },
+                    sendPulse = winterSendPulse,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp)
+                        .align(Alignment.TopCenter)
                 )
             }
         }
