@@ -195,8 +195,11 @@ import com.runner.app.ui.components.findWebPreviewInToolCall
 import com.runner.app.data.MacroParamResolver
 import com.runner.app.data.WinterThemePolicy
 import com.runner.app.service.MacroRecorder
+import com.runner.app.ui.components.FrostCorners
+import com.runner.app.ui.components.LocalWinterThemeActive
 import com.runner.app.ui.components.WinterSnowfallBackground
 import com.runner.app.ui.components.rememberChatInputState
+import com.runner.app.ui.components.winterFrostCorners
 import androidx.compose.ui.graphics.Brush
 import com.runner.app.ui.components.TerminalAmbientBackground
 import com.runner.app.ui.components.WorkspaceFolderSheet
@@ -1916,10 +1919,17 @@ private fun ModelChip(
         showEffortMenu = false
     }
 
+    val winterThemeActive = LocalWinterThemeActive.current
     Row(
         modifier = Modifier
             .clip(RunnerShapes.pill)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .winterFrostCorners(
+                enabled = winterThemeActive,
+                cornerRadius = 22.dp,
+                corners = FrostCorners.TOP,
+                intensity = 0.85f
+            )
             .heightIn(min = accessibleMinHeight())
             .animateContentSize(animationSpec = MotionTokens.spatialFast()),
         verticalAlignment = Alignment.CenterVertically

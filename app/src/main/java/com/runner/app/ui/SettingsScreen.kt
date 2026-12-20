@@ -121,6 +121,11 @@ import com.runner.app.data.AppSettings
 import com.runner.app.data.AppThemeMode
 import com.runner.app.data.ColorSource
 import com.runner.app.data.WinterThemeMode
+import com.runner.app.data.WinterThemePolicy
+import com.runner.app.ui.components.FrostCorners
+import com.runner.app.ui.components.LocalWinterThemeActive
+import com.runner.app.ui.components.WinterThemePreviewCard
+import com.runner.app.ui.components.winterFrostCorners
 import com.runner.app.service.RunnerAccessibilityService
 import com.runner.app.ui.theme.SecondaryMint
 import com.runner.app.data.ConnectionTestResult
@@ -858,6 +863,12 @@ private fun SettingsRoot(
                 .border(
                     BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                     RunnerShapes.medium
+                )
+                .winterFrostCorners(
+                    enabled = LocalWinterThemeActive.current,
+                    cornerRadius = 16.dp,
+                    corners = FrostCorners.TOP_RIGHT,
+                    intensity = 0.85f
                 ),
             textStyle = TextStyle(
                 fontFamily = GoogleSans,
@@ -2272,12 +2283,15 @@ private fun AppearanceSettings(viewModel: MainViewModel) {
                 )
                 Text(
                     text = tr(
-                        "Кристальные снежинки по всему экрану и живые сугробики на поле ввода. «Авто» включается в декабре–январе.",
-                        "Crystal snowflakes across the screen and lively snow mounds on the input bar. Auto enables in Dec–Jan."
+                        "Кристальные снежинки, морозный иней и живые сугробики на поле ввода. «Авто» включается в декабре–январе.",
+                        "Crystal snowflakes, frost accents, and lively snow mounds on the input bar. Auto enables in Dec–Jan."
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
                     lineHeight = 16.sp
+                )
+                WinterThemePreviewCard(
+                    active = WinterThemePolicy.isActive(appSettings.winterThemeMode)
                 )
                 SegmentedChips(
                     options = listOf(

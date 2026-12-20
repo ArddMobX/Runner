@@ -3,6 +3,7 @@ package com.runner.app
 import com.runner.app.data.AppSettings
 import com.runner.app.data.WinterThemeMode
 import com.runner.app.data.WinterThemePolicy
+import com.runner.app.ui.components.SnowWaveSurface
 import com.runner.app.ui.components.winterPaletteForSurface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,6 +47,32 @@ class WinterThemeTest {
         assertNull(dark.moundOutline)
         assertNotNull(light.moundOutline)
         assertTrue(dark.crystalColor != light.crystalColor)
+        assertTrue(dark.frostCrystal != light.frostCrystal)
         assertTrue(dark.moundBottom != light.moundBottom)
+    }
+
+    @Test
+    fun snowWaveSurface_propagatesWaveSmoothlyAndSettlesToRest() {
+        val wave = SnowWaveSurface(nodeCount = 20)
+        // Импульс скорости НЕ телепортирует высоту в кадре 0!
+        wave.impulse(normalizedCenter = 0.25f, velocityDpPerSec = 45f, spreadNorm = 0.12f)
+        assertEquals(0f, wave.sample(0.25f), 0.0001f)
+
+        // После нескольких кадров гребень плавно поднимается, а волна доходит до соседних точек.
+        var stillActive = false
+        repeat(6) { stillActive = wave.step(0.016f) }
+        assertTrue(stillActive)
+        assertTrue(wave.sample(0.25f) > 0.5f)
+        // Границы всегда приклеены к основанию.
+        assertEquals(0f, wave.heights.first(), 0.0001f)
+        assertEquals(0f, wave.heights.last(), 0.0001f)
+
+        // Через ~2 секунды волна полностью успокаивается (0% CPU в покое).
+        var running = true
+        repeat(150) {
+            if (running) running = wave.step(0.016f)
+        }
+        assertFalse(running)
+        assertEquals(0f, wave.sample(0.25f), 0.001f)
     }
 }

@@ -202,25 +202,42 @@ fun AppDrawerContent(
         restSessions.groupBy { groupOf(it.updatedAt, zone) }
     }
 
+    val winterThemeActive = LocalWinterThemeActive.current
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .winterFrostCorners(
+                enabled = winterThemeActive,
+                cornerRadius = 28.dp,
+                corners = FrostCorners.TOP_RIGHT,
+                intensity = 0.85f
+            )
     ) {
-        // Шапка: «Runner» + круглая кнопка поиска (разворачивает пилюлю поиска по нажатию)
-        DrawerHeader(
-            searchExpanded = searchExpanded,
-            query = query,
-            onExpandSearch = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                searchExpanded = true
-            },
-            onCollapseSearch = {
-                if (query.isNotEmpty()) onQueryChange("")
-                searchExpanded = false
-            },
-            onQueryChange = onQueryChange
-        )
+        // Шапка: «Runner» + круглая кнопка поиска (с тихим снегом зимой)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (winterThemeActive && isDrawerOpen) {
+                WinterSnowfallBackground(
+                    enabled = true,
+                    isEmptyChat = true,
+                    flakeCountOverride = 12,
+                    modifier = Modifier.matchParentSize()
+                )
+            }
+            DrawerHeader(
+                searchExpanded = searchExpanded,
+                query = query,
+                onExpandSearch = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    searchExpanded = true
+                },
+                onCollapseSearch = {
+                    if (query.isNotEmpty()) onQueryChange("")
+                    searchExpanded = false
+                },
+                onQueryChange = onQueryChange
+            )
+        }
 
         // Верхний блок быстрого доступа — скрывается, пока идёт активный поиск по чатам
         AnimatedVisibility(
@@ -432,33 +449,43 @@ fun AppDrawerContent(
                 )
             }
 
-            Row(
-                modifier = Modifier
-                    .height(44.dp)
-                    .clip(RunnerShapes.pill)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .semantics(mergeDescendants = true) { role = Role.Button }
-                    .bounceClick(scaleDown = 0.94f) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onNewChat()
-                    }
-                    .padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = RunnerIcons.Add,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = tr("Новый чат", "New chat"),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    fontSize = TypeScale.body,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
+            Box {
+                Row(
+                    modifier = Modifier
+                        .padding(top = if (winterThemeActive) 5.dp else 0.dp)
+                        .height(44.dp)
+                        .clip(RunnerShapes.pill)
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .semantics(mergeDescendants = true) { role = Role.Button }
+                        .bounceClick(scaleDown = 0.94f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onNewChat()
+                        }
+                        .padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = RunnerIcons.Add,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = tr("Новый чат", "New chat"),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontSize = TypeScale.body,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+                if (winterThemeActive) {
+                    PillSnowMoundOverlay(
+                        enabled = true,
+                        modifier = Modifier
+                            .matchParentSize()
+                    )
+                }
             }
         }
     }

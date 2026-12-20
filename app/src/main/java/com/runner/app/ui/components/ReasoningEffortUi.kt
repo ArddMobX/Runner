@@ -181,8 +181,16 @@ fun ReasoningEffortMenu(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            val winterThemeActive = LocalWinterThemeActive.current
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .winterFrostCorners(
+                        enabled = winterThemeActive,
+                        cornerRadius = 18.dp,
+                        corners = FrostCorners.TOP_RIGHT,
+                        intensity = 0.80f
+                    ),
                 shape = RunnerShapes.large,
                 color = if (isAccentLevel) {
                     MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
@@ -385,12 +393,19 @@ private fun EffortStepperSlider(
         return ((xPx - thumbInsetPx - thumbSizePx / 2f) / usable).coerceIn(0f, 1f)
     }
 
+    val winterThemeActive = LocalWinterThemeActive.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(trackHeight)
                 .clip(RunnerShapes.pill)
+                .winterFrostCorners(
+                    enabled = winterThemeActive,
+                    cornerRadius = 23.dp,
+                    corners = FrostCorners.ALL_SUBTLE,
+                    intensity = 0.80f
+                )
                 .onSizeChanged { size -> trackWidthPx = size.width.toFloat() }
                 .pointerInput(efforts) {
                     detectTapGestures { offset ->

@@ -783,12 +783,18 @@ fun ChatInputBar(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = if (winterThemeActive) 6.dp else 0.dp)
+                    .padding(top = if (winterThemeActive) 7.dp else 0.dp)
                     .clip(RunnerShapes.extraLarge)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f))
                     .border(
                         BorderStroke(0.8.dp, borderColor),
                         RunnerShapes.extraLarge
+                    )
+                    .winterFrostCorners(
+                        enabled = winterThemeActive,
+                        cornerRadius = 28.dp,
+                        corners = FrostCorners.BOTTOM,
+                        intensity = 0.90f
                     )
             ) {
             // Прикреплённые фото, файлы и фрагменты буфера — внутри верхней зоны композера
@@ -1068,7 +1074,7 @@ fun ChatInputBar(
                     sendPulse = winterSendPulse,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(22.dp)
+                        .height(24.dp)
                         .align(Alignment.TopCenter)
                 )
             }

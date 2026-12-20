@@ -38,6 +38,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,8 +55,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import com.runner.app.data.WinterThemePolicy
 import com.runner.app.service.MacroRecorder
 import com.runner.app.ui.ChatScreen
+import com.runner.app.ui.components.LocalWinterThemeActive
 import com.runner.app.ui.MacroReviewAndCompileSheet
 import com.runner.app.ui.LiveAgentManager
 import com.runner.app.ui.LiveFloatingOverlay
@@ -397,6 +400,10 @@ fun AppNavigation(viewModel: MainViewModel) {
 
     // Переход экранов по Material Shared Axis X на тягучей пружине.
     // При выключенных анимациях (или системном флаге) срабатывает мгновенно.
+    val winterThemeActive = remember(appSettings.winterThemeMode) {
+        WinterThemePolicy.isActive(appSettings.winterThemeMode)
+    }
+    CompositionLocalProvider(LocalWinterThemeActive provides winterThemeActive) {
     AnimatedContent(
         targetState = currentScreen,
         transitionSpec = {
@@ -564,6 +571,7 @@ fun AppNavigation(viewModel: MainViewModel) {
             onDismiss = { MacroRecorder.clearPendingReview() },
             onSaved = { MacroRecorder.clearPendingReview() }
         )
+    }
     }
 }
 

@@ -1,13 +1,26 @@
 package com.runner.app.ui.components
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import android.graphics.RuntimeShader
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -16,32 +29,50 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.runner.app.ui.theme.MotionSettings
+import com.runner.app.util.tr
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.random.Random
 
 /**
+ * Активно ли сезонное зимнее оформление в текущем дереве Compose.
+ * Предоставляется в `MainActivity` на основе `WinterThemePolicy.isActive(appSettings.winterThemeMode)`.
+ */
+val LocalWinterThemeActive = compositionLocalOf { false }
+
+/**
  * Чистая контрастная палитра зимнего оформления под тёмную, AMOLED и светлую темы.
- * Без мутных серых градиентов — только чистый снег и хрустальные снежинки.
  */
 internal data class WinterPalette(
     val crystalColor: Color,
@@ -51,6 +82,8 @@ internal data class WinterPalette(
     val moundHighlight: Color,
     val moundShadow: Color,
     val moundOutline: Color?,
+    val frostCrystal: Color,
+    val frostRim: Color,
     val flakeAlphaScale: Float
 )
 
@@ -61,8 +94,10 @@ internal fun winterPaletteForSurface(isDark: Boolean): WinterPalette = if (isDar
         moundTop = Color(0xFFFFFFFF),
         moundBottom = Color(0xFFD6E4F2),
         moundHighlight = Color(0xFFFFFFFF),
-        moundShadow = Color(0x55000000),
+        moundShadow = Color(0x5A000000),
         moundOutline = null,
+        frostCrystal = Color(0xFFD6ECFF),
+        frostRim = Color(0xFFC4E3FF),
         flakeAlphaScale = 1.0f
     )
 } else {
@@ -74,8 +109,104 @@ internal fun winterPaletteForSurface(isDark: Boolean): WinterPalette = if (isDar
         moundHighlight = Color(0xFFFFFFFF),
         moundShadow = Color(0x2A234060),
         moundOutline = Color(0xFFB5CEE8),
+        frostCrystal = Color(0xFF6B9FD0),
+        frostRim = Color(0xFF7CB0DE),
         flakeAlphaScale = 0.85f
     )
+}
+
+/**
+ * 1D пружинно-массовая волна (закон Гука + связывание соседних узлов) для мягкого
+ * живого гребня сугроба.
+ *
+ * В отличие от `snapTo` всей фигуры целиком, основание сугроба остаётся неподвижно
+ * приклеенным к рамке поля ввода, а по верхнему контуру пробегает настоящая упругая
+ * волна с мягким перегибом и естественным затуханием. Pure-Kotlin (покрыто JVM-тестами).
+ */
+internal class SnowWaveSurface(
+    val nodeCount: Int = 20,
+    private val tension: Float = 165f,
+    private val damping: Float = 8.6f,
+    private val neighborSpread: Float = 0.24f
+) {
+    val heights = FloatArray(nodeCount)
+    val velocities = FloatArray(nodeCount)
+    private val leftDeltas = FloatArray(nodeCount)
+    private val rightDeltas = FloatArray(nodeCount)
+
+    /** Передаёт плавный гауссов импульс скорости в область [normalizedCenter] (`0f..1f`). */
+    fun impulse(
+        normalizedCenter: Float,
+        velocityDpPerSec: Float,
+        spreadNorm: Float = 0.14f
+    ) {
+        val center = normalizedCenter.coerceIn(0.05f, 0.95f)
+        val sigmaSq = (spreadNorm.coerceAtLeast(0.04f)).let { it * it }
+        for (i in 1 until nodeCount - 1) {
+            val u = i.toFloat() / (nodeCount - 1).toFloat()
+            val d = u - center
+            val weight = exp(-(d * d) / (2f * sigmaSq))
+            if (weight > 0.02f) {
+                velocities[i] = (velocities[i] + velocityDpPerSec * weight).coerceIn(-120f, 120f)
+            }
+        }
+    }
+
+    /**
+     * Продвигает физику на [dtSec]. Возвращает `true`, пока волна ещё движется,
+     * и `false`, когда сугроб полностью успокоился (позволяет остановить цикл кадров).
+     */
+    fun step(dtSec: Float): Boolean {
+        val clampedDt = dtSec.coerceIn(0.001f, 0.032f)
+        // Разбиваем длинный кадр на 2 подшага для полной стабильности пружин
+        val subSteps = if (clampedDt > 0.017f) 2 else 1
+        val hDt = clampedDt / subSteps
+        var maxEnergy = 0f
+
+        repeat(subSteps) {
+            for (i in 1 until nodeCount - 1) {
+                val acc = -tension * heights[i] - damping * velocities[i]
+                velocities[i] += acc * hDt
+                heights[i] = (heights[i] + velocities[i] * hDt).coerceIn(-4.2f, 5.8f)
+            }
+            // Распространение волны к соседним узлам
+            repeat(2) {
+                for (i in 1 until nodeCount - 1) {
+                    leftDeltas[i] = neighborSpread * (heights[i] - heights[i - 1])
+                    rightDeltas[i] = neighborSpread * (heights[i] - heights[i + 1])
+                }
+                for (i in 1 until nodeCount - 1) {
+                    if (i > 1) velocities[i - 1] += leftDeltas[i] * 28f * hDt
+                    if (i < nodeCount - 2) velocities[i + 1] += rightDeltas[i] * 28f * hDt
+                }
+            }
+            heights[0] = 0f
+            velocities[0] = 0f
+            heights[nodeCount - 1] = 0f
+            velocities[nodeCount - 1] = 0f
+        }
+
+        for (i in 1 until nodeCount - 1) {
+            val e = abs(heights[i]) + abs(velocities[i]) * 0.04f
+            if (e > maxEnergy) maxEnergy = e
+        }
+        if (maxEnergy < 0.018f) {
+            heights.fill(0f)
+            velocities.fill(0f)
+            return false
+        }
+        return true
+    }
+
+    /** Линейная интерполяция смещения гребня в точке `u` (`0f..1f`). */
+    fun sample(u: Float): Float {
+        val clamped = u.coerceIn(0f, 1f)
+        val scaled = clamped * (nodeCount - 1)
+        val i0 = scaled.toInt().coerceIn(0, nodeCount - 1)
+        val i1 = (i0 + 1).coerceIn(0, nodeCount - 1)
+        val t = scaled - i0
+        return heights[i0] * (1f - t) + heights[i1] * t
+    }
 }
 
 private data class SnowFlake(
@@ -94,17 +225,15 @@ private data class SnowFlake(
 
 /**
  * Сквозной снегопад в стиле Telegram (`SnowflakesEffect`):
- * - Идёт от самого верхнего края экрана (включая область шапки) без жёстких границ и серого тумана.
- * - ~28% частиц — аккуратные вращающиеся 6-лучевые кристаллические снежинки,
- *   ~72% — чёткие белые микро-снежинки разного размера без мутных серых ореолов.
- * - При отправке сообщения ([gustSignal]) снег ловит лёгкий порыв ветра.
- * - Полностью замирает в фоне (`ON_PAUSE`) и при выключенных анимациях (`MotionSettings`).
+ * вращающиеся 6-лучевые хрустальные снежинки + чёткие белые микро-снежинки
+ * без мутных серых ореолов и без обрезки под шапкой.
  */
 @Composable
 fun WinterSnowfallBackground(
     enabled: Boolean,
     isEmptyChat: Boolean,
     gustSignal: Int = 0,
+    flakeCountOverride: Int? = null,
     modifier: Modifier = Modifier
 ) {
     if (!enabled) return
@@ -127,14 +256,17 @@ fun WinterSnowfallBackground(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val flakes = remember(density) {
-        val rnd = Random(2027)
-        List(TOTAL_FLAKES) { idx ->
-            val crystal = idx < CRYSTAL_COUNT
+    val totalPool = flakeCountOverride ?: TOTAL_FLAKES
+    val crystalCount = (totalPool * 0.30f).toInt().coerceAtLeast(3)
+
+    val flakes = remember(density, totalPool) {
+        val rnd = Random(2027 + totalPool)
+        List(totalPool) { idx ->
+            val crystal = idx < crystalCount
             val radiusDp = if (crystal) {
-                4.2f + rnd.nextFloat() * 3.4f
+                4.0f + rnd.nextFloat() * 3.4f
             } else {
-                1.05f + rnd.nextFloat() * 1.55f
+                1.05f + rnd.nextFloat() * 1.50f
             }
             SnowFlake(
                 xNorm = rnd.nextFloat(),
@@ -143,7 +275,7 @@ fun WinterSnowfallBackground(
                 fallSpeed = if (crystal) {
                     0.000030f + rnd.nextFloat() * 0.000022f
                 } else {
-                    0.000022f + rnd.nextFloat() * 0.000030f
+                    0.000022f + rnd.nextFloat() * 0.000028f
                 },
                 swayFreq = 0.55f + rnd.nextFloat() * 0.70f,
                 swayAmp = if (crystal) 0.014f else 0.008f,
@@ -210,12 +342,12 @@ fun WinterSnowfallBackground(
                     if (f.isCrystal) {
                         f.rotationRad += f.rotationSpeed * dtSec * (1f + currentGust * 1.4f)
                     }
-                    if (f.yNorm > 1.04f) {
-                        f.yNorm = -0.04f
+                    if (f.yNorm > 1.05f) {
+                        f.yNorm = -0.05f
                         f.xNorm = ((f.xNorm + 0.37f) % 1f + 1f) % 1f
                     }
-                    if (f.xNorm > 1.04f) f.xNorm -= 1.08f
-                    if (f.xNorm < -0.04f) f.xNorm += 1.08f
+                    if (f.xNorm > 1.05f) f.xNorm -= 1.10f
+                    if (f.xNorm < -0.05f) f.xNorm += 1.10f
                 }
                 animTick = frameNanos
             }
@@ -228,9 +360,12 @@ fun WinterSnowfallBackground(
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
 
-        // В активной переписке оставляем меньше частиц и приглушаем их, чтобы текст читался идеально.
-        val visibleCount = if (isEmptyChat) TOTAL_FLAKES else CHAT_FLAKES
-        val chatDim = if (isEmptyChat) 1.0f else 0.42f
+        val visibleCount = if (isEmptyChat || flakeCountOverride != null) {
+            flakes.size
+        } else {
+            minOf(CHAT_FLAKES, flakes.size)
+        }
+        val chatDim = if (isEmptyChat || flakeCountOverride != null) 1.0f else 0.42f
         val time = elapsedSec
         val strokePx = 1.05.dp.toPx()
 
@@ -240,8 +375,8 @@ fun WinterSnowfallBackground(
             val cx = ((f.xNorm + sway) * w).coerceIn(-16f, w + 16f)
             val cy = f.yNorm * h
 
-            val topFade = if (f.yNorm < 0.04f) (f.yNorm / 0.04f).coerceIn(0f, 1f) else 1f
-            val bottomFade = if (f.yNorm > 0.88f) ((1.0f - f.yNorm) / 0.12f).coerceIn(0f, 1f) else 1f
+            val topFade = if (f.yNorm < 0.05f) (f.yNorm / 0.05f).coerceIn(0f, 1f) else 1f
+            val bottomFade = if (f.yNorm > 0.86f) ((1.0f - f.yNorm) / 0.14f).coerceIn(0f, 1f) else 1f
             val alpha = (f.baseAlpha * palette.flakeAlphaScale * chatDim * topFade * bottomFade)
                 .coerceIn(0f, 0.78f)
             if (alpha <= 0.01f) continue
@@ -265,7 +400,6 @@ fun WinterSnowfallBackground(
     }
 }
 
-/** Рисует аккуратную 6-лучевую хрустальную снежинку с тонкими боковыми веточками. */
 private fun DrawScope.drawCrystalSnowflake(
     center: Offset,
     radius: Float,
@@ -314,31 +448,30 @@ private fun DrawScope.drawCrystalSnowflake(
     }
 }
 
-private const val CRYSTAL_COUNT = 14
 private const val TOTAL_FLAKES = 48
 private const val CHAT_FLAKES = 24
 
-private data class SnowDustMote(
+private data class AirySnowPuff(
     var active: Boolean = false,
     var x: Float = 0f,
     var y: Float = 0f,
     var vx: Float = 0f,
     var vy: Float = 0f,
+    var phase: Float = 0f,
     var life: Float = 0f,
-    var maxLife: Float = 0.55f,
+    var maxLife: Float = 0.72f,
     var radiusPx: Float = 2f
 )
 
 /**
- * Объёмные органические сугробики, лежащие **снаружи поверх верхней кромки** поля ввода
- * (`ChatInputBar`), с мягкой нижней тенью и живой реакцией на печать:
+ * Мягкие живые сугробики на верхнем крае поля ввода (`ChatInputBar`) на базе
+ * 1D пружинно-массовой волны ([SnowWaveSurface]):
  *
- * - На каждое нажатие клавиши (наблюдается изолированно через `snapshotFlow`,
- *   не вызывая перекомпозицию поля ввода и чата!) сугробики упруго подпрыгивают
- *   на пружине (`Spring.DampingRatioMediumBouncy`) и с их гребней слетает 2–3 крошечные
- *   искры снежной пыльцы.
- * - При отправке сообщения ([sendPulse]) сугробики мягко встряхиваются сильнее.
- * - При выключенных анимациях ([MotionSettings.enabled]) сугробики лежат спокойно без движения.
+ * - Основание сугробиков **всегда приклеено к рамке** (не прыгает в воздух жёсткой картонкой).
+ * - На каждое нажатие клавиши по верхнему гребню пробегает плавная органическая волна
+ *   (с естественным перегибом и сжатием), а с точки волны вспархивают лёгкие невесомые
+ *   снежные пушинки с сопротивлением воздуха.
+ * - В покое (когда волна и пыльца улеглись) цикл кадров останавливается полностью (0% CPU).
  */
 @Composable
 fun ComposerSnowCapOverlay(
@@ -353,49 +486,39 @@ fun ComposerSnowCapOverlay(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val palette = remember(isDark) { winterPaletteForSurface(isDark) }
 
-    // Упругое вертикальное подпрыгивание (0 = покой, 1 = пик подпрыгивания)
-    val bounceAnim = remember { Animatable(0f) }
-    // Небольшой поперечный сдвиг-покачивание (чередуется влево/вправо на нажатиях)
-    val tiltAnim = remember { Animatable(0f) }
-
-    // Пул крошечных пылинок снега, взлетающих с гребня при печати (0 аллокаций в кадре)
-    val dustPool = remember { Array(MAX_DUST_MOTES) { SnowDustMote() } }
-    var dustCursor by remember { mutableStateOf(0) }
-    var dustActive by remember { mutableStateOf(false) }
-    var dustTick by remember { mutableLongStateOf(0L) }
+    val wave = remember { SnowWaveSurface(nodeCount = 22) }
+    val puffs = remember { Array(MAX_PUFF_MOTES) { AirySnowPuff() } }
+    var puffCursor by remember { mutableStateOf(0) }
+    var simRunning by remember { mutableStateOf(false) }
+    var frameTick by remember { mutableLongStateOf(0L) }
     var lastCanvasWidth by remember { mutableFloatStateOf(0f) }
-    var lastSpawnMs by remember { mutableLongStateOf(0L) }
-    var tiltSign by remember { mutableFloatStateOf(1f) }
+    var lastPuffSpawnMs by remember { mutableLongStateOf(0L) }
+    var waveImpactCursor by remember { mutableFloatStateOf(0.22f) }
     val rnd = remember { Random(991) }
 
-    fun spawnDustBurst(count: Int, strong: Boolean) {
+    fun spawnAiryPuff(normX: Float, count: Int, strong: Boolean) {
         val w = lastCanvasWidth
         if (w <= 40f) return
-        val topBaseY = 6.dp.value * density.density
+        val topBaseY = 7.dp.value * density.density
         repeat(count) {
-            val mote = dustPool[dustCursor % MAX_DUST_MOTES]
-            dustCursor = (dustCursor + 1) % MAX_DUST_MOTES
-            // Спавним пыльцу строго с гребней левого или правого сугробика
-            val fromLeftMound = rnd.nextBoolean()
-            val normX = if (fromLeftMound) {
-                0.14f + rnd.nextFloat() * 0.25f
-            } else {
-                0.65f + rnd.nextFloat() * 0.21f
-            }
-            mote.active = true
-            mote.x = w * normX
-            mote.y = topBaseY - (1.5f + rnd.nextFloat() * 2.5f) * density.density
-            val speedScale = if (strong) 1.45f else 1.0f
-            mote.vx = (rnd.nextFloat() - 0.5f) * 38f * density.density * speedScale
-            mote.vy = -(22f + rnd.nextFloat() * 28f) * density.density * speedScale
-            mote.life = 0f
-            mote.maxLife = if (strong) 0.52f + rnd.nextFloat() * 0.25f else 0.36f + rnd.nextFloat() * 0.20f
-            mote.radiusPx = (0.95f + rnd.nextFloat() * 0.95f) * density.density
+            val p = puffs[puffCursor % MAX_PUFF_MOTES]
+            puffCursor = (puffCursor + 1) % MAX_PUFF_MOTES
+            val jitter = (rnd.nextFloat() - 0.5f) * 0.14f
+            val px = w * (normX + jitter).coerceIn(0.11f, 0.88f)
+            val speedScale = if (strong) 1.35f else 1.0f
+            p.active = true
+            p.x = px
+            p.y = topBaseY - (2.2f + rnd.nextFloat() * 2.5f) * density.density
+            p.vx = (rnd.nextFloat() - 0.5f) * 26f * density.density * speedScale
+            p.vy = -(16f + rnd.nextFloat() * 22f) * density.density * speedScale
+            p.phase = rnd.nextFloat() * 6.28f
+            p.life = 0f
+            p.maxLife = if (strong) 0.72f + rnd.nextFloat() * 0.30f else 0.52f + rnd.nextFloat() * 0.28f
+            p.radiusPx = (0.95f + rnd.nextFloat() * 1.15f) * density.density
         }
-        dustActive = true
     }
 
-    // Изолированно слушаем изменения длины текста без рекомпозиции ChatInputBar
+    // Изолированно наблюдаем ввод текста — ноль перекомпозиций ChatInputBar!
     LaunchedEffect(enabled) {
         var prevLen = textLengthProvider()
         snapshotFlow { textLengthProvider() }
@@ -405,245 +528,648 @@ fun ComposerSnowCapOverlay(
                 prevLen = newLen
                 if (delta == 0 || !MotionSettings.enabled) return@collect
 
+                val strong = abs(delta) > 4
+                // Плавно смещаем точку волны вдоль сугробиков, как ритм пальцев
+                waveImpactCursor = when {
+                    waveImpactCursor < 0.36f -> waveImpactCursor + 0.14f
+                    waveImpactCursor < 0.62f -> 0.70f
+                    waveImpactCursor < 0.80f -> waveImpactCursor + 0.09f
+                    else -> 0.18f
+                }
+                val impactX = waveImpactCursor
+                val vel = if (delta > 0) {
+                    if (strong) 54f else 34f
+                } else {
+                    -26f // при Backspace гребень мягко «приседает» и отпружинивает
+                }
+                wave.impulse(normalizedCenter = impactX, velocityDpPerSec = vel, spreadNorm = if (strong) 0.16f else 0.11f)
                 val nowMs = System.currentTimeMillis()
-                val strong = kotlin.math.abs(delta) > 4
-                val impulse = if (strong) 1.0f else 0.68f
-                tiltSign = -tiltSign
-
-                launch {
-                    bounceAnim.snapTo(impulse)
-                    bounceAnim.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    )
+                if (nowMs - lastPuffSpawnMs >= 65L) {
+                    lastPuffSpawnMs = nowMs
+                    spawnAiryPuff(normX = impactX, count = if (strong) 5 else 3, strong = strong)
                 }
-                launch {
-                    tiltAnim.snapTo(tiltSign * (if (strong) 1f else 0.55f))
-                    tiltAnim.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    )
-                }
-                if (nowMs - lastSpawnMs >= 75L) {
-                    lastSpawnMs = nowMs
-                    spawnDustBurst(count = if (strong) 4 else 2, strong = strong)
-                }
+                simRunning = true
             }
     }
 
-    // Мягкий взмах сугробиков при отправке сообщения
     var lastSendPulse by remember { mutableStateOf(sendPulse) }
     LaunchedEffect(sendPulse) {
         if (sendPulse != lastSendPulse) {
             lastSendPulse = sendPulse
             if (MotionSettings.enabled) {
-                launch {
-                    bounceAnim.snapTo(1.15f)
-                    bounceAnim.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    )
-                }
-                spawnDustBurst(count = 6, strong = true)
+                wave.impulse(normalizedCenter = 0.26f, velocityDpPerSec = 62f, spreadNorm = 0.18f)
+                wave.impulse(normalizedCenter = 0.74f, velocityDpPerSec = 52f, spreadNorm = 0.16f)
+                spawnAiryPuff(normX = 0.28f, count = 4, strong = true)
+                spawnAiryPuff(normX = 0.74f, count = 4, strong = true)
+                simRunning = true
             }
         }
     }
 
-    // Цикл физики снежной пыльцы работает ТОЛЬКО пока в воздухе есть живые пылинки (0% CPU в покое)
-    LaunchedEffect(dustActive, MotionSettings.enabled) {
-        if (!dustActive || !MotionSettings.enabled) return@LaunchedEffect
+    // Физика волны и пушинок работает только пока есть энергия движения (0% CPU в покое)
+    LaunchedEffect(simRunning, MotionSettings.enabled) {
+        if (!simRunning || !MotionSettings.enabled) return@LaunchedEffect
         var prevNanos = 0L
         while (true) {
-            var anyAlive = false
+            var keepAlive = false
             withFrameNanos { frameNanos ->
                 if (prevNanos == 0L) {
                     prevNanos = frameNanos
-                    dustTick = frameNanos
-                    anyAlive = true
+                    frameTick = frameNanos
+                    keepAlive = true
                     return@withFrameNanos
                 }
-                val dtSec = ((frameNanos - prevNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                val dtSec = ((frameNanos - prevNanos) / 1_000_000_000f).coerceIn(0.001f, 0.036f)
                 prevNanos = frameNanos
-                val gravity = 98f * density.density
-                for (m in dustPool) {
-                    if (!m.active) continue
-                    m.life += dtSec
-                    if (m.life >= m.maxLife) {
-                        m.active = false
+
+                val waveAlive = wave.step(dtSec)
+                var puffsAlive = false
+                // Мягкое сопротивление воздуха + очень лёгкая гравитация = невесомая снежная пудра
+                val airDrag = exp(-dtSec * 3.1f)
+                val gentleGravity = 26f * density.density
+                for (p in puffs) {
+                    if (!p.active) continue
+                    p.life += dtSec
+                    if (p.life >= p.maxLife) {
+                        p.active = false
                         continue
                     }
-                    m.vy += gravity * dtSec
-                    m.x += m.vx * dtSec
-                    m.y += m.vy * dtSec
-                    anyAlive = true
+                    p.vx *= airDrag
+                    p.vy = p.vy * airDrag + gentleGravity * dtSec
+                    val flutter = sin(p.life * 9.5f + p.phase) * 9f * density.density
+                    p.x += (p.vx + flutter) * dtSec
+                    p.y += p.vy * dtSec
+                    puffsAlive = true
                 }
-                dustTick = frameNanos
+                keepAlive = waveAlive || puffsAlive
+                frameTick = frameNanos
             }
-            if (!anyAlive) {
-                dustActive = false
+            if (!keepAlive) {
+                simRunning = false
                 break
             }
         }
     }
 
-    val leftMoundPath = remember { Path() }
-    val rightMoundPath = remember { Path() }
-    val miniPatchPath = remember { Path() }
+    val moundPath = remember { Path() }
     val shadowPath = remember { Path() }
 
     Canvas(modifier = modifier) {
-        if (dustTick == Long.MIN_VALUE) return@Canvas
+        if (frameTick == Long.MIN_VALUE) return@Canvas
         val w = size.width
         if (w <= 40f) return@Canvas
         lastCanvasWidth = w
 
-        // Линия верхней границы рамки поля ввода (над ней оставлен запас 6.dp для подъёма сугроба)
-        val borderY = 6.dp.toPx()
-        val bounce = bounceAnim.value
-        val tilt = tiltAnim.value
-        val liftPx = bounce * 3.0.dp.toPx()
-        val shiftX = tilt * 1.4.dp.toPx()
-        val stretchY = 1f + bounce * 0.16f
+        val borderY = 7.dp.toPx()
+        val dpPx = 1.dp.toPx()
 
-        // 1. Левый основной пухлый сугробик (x: 10% .. 43%)
-        drawSnowMound(
-            path = leftMoundPath,
+        // 1. Левый основной пухлый сугробик (x: 9% .. 44%) — основание приклеено к borderY!
+        drawWaveSnowMound(
+            path = moundPath,
             shadowPath = shadowPath,
-            startX = w * 0.10f + shiftX,
-            endX = w * 0.43f + shiftX,
-            borderY = borderY - liftPx,
-            crestHeight = 4.6.dp.toPx() * stretchY,
-            drapeDepth = 4.6.dp.toPx(),
-            asymmetry = 0.44f,
+            totalWidth = w,
+            startNorm = 0.09f,
+            endNorm = 0.44f,
+            borderY = borderY,
+            baseCrestHeightPx = 4.6f * dpPx,
+            drapeDepthPx = 4.6f * dpPx,
+            wave = wave,
+            dpPx = dpPx,
             palette = palette
         )
 
-        // 2. Правый аккуратный сугробик (x: 61% .. 88%)
-        drawSnowMound(
-            path = rightMoundPath,
+        // 2. Правый сугробик (x: 60% .. 89%)
+        drawWaveSnowMound(
+            path = moundPath,
             shadowPath = shadowPath,
-            startX = w * 0.61f + shiftX * 0.85f,
-            endX = w * 0.88f + shiftX * 0.85f,
-            borderY = borderY - liftPx * 0.82f,
-            crestHeight = 3.8.dp.toPx() * stretchY,
-            drapeDepth = 4.0.dp.toPx(),
-            asymmetry = 0.56f,
+            totalWidth = w,
+            startNorm = 0.60f,
+            endNorm = 0.89f,
+            borderY = borderY,
+            baseCrestHeightPx = 3.9f * dpPx,
+            drapeDepthPx = 4.0f * dpPx,
+            wave = wave,
+            dpPx = dpPx,
             palette = palette
         )
 
-        // 3. Крошечная снежная «заплатка» в просвете для естественности (x: 47% .. 55%)
-        drawSnowMound(
-            path = miniPatchPath,
+        // 3. Маленькая живая снежная полоска в просвете (x: 47.5% .. 55.5%)
+        drawWaveSnowMound(
+            path = moundPath,
             shadowPath = shadowPath,
-            startX = w * 0.475f + shiftX * 0.6f,
-            endX = w * 0.555f + shiftX * 0.6f,
-            borderY = borderY - liftPx * 0.55f,
-            crestHeight = 2.1.dp.toPx() * stretchY,
-            drapeDepth = 2.4.dp.toPx(),
-            asymmetry = 0.50f,
+            totalWidth = w,
+            startNorm = 0.475f,
+            endNorm = 0.555f,
+            borderY = borderY,
+            baseCrestHeightPx = 2.2f * dpPx,
+            drapeDepthPx = 2.4f * dpPx,
+            wave = wave,
+            dpPx = dpPx,
             palette = palette
         )
 
-        // 4. Взлетающая снежная пыльца при наборе текста
-        for (m in dustPool) {
-            if (!m.active) continue
-            val progress = (m.life / m.maxLife).coerceIn(0f, 1f)
-            val alpha = ((1f - progress) * (1f - progress) * 0.90f).coerceIn(0f, 0.90f)
+        // 4. Невесомые снежные пушинки в воздухе
+        for (p in puffs) {
+            if (!p.active) continue
+            val t = (p.life / p.maxLife).coerceIn(0f, 1f)
+            val fadeIn = (t / 0.14f).coerceIn(0f, 1f)
+            val fadeOut = (1f - t) * (1f - t)
+            val alpha = (fadeIn * fadeOut * 0.92f).coerceIn(0f, 0.92f)
             if (alpha <= 0.02f) continue
             drawCircle(
                 color = palette.moundTop.copy(alpha = alpha),
-                radius = m.radiusPx * (1f - progress * 0.35f),
-                center = Offset(m.x, m.y)
+                radius = p.radiusPx * (1f - t * 0.25f),
+                center = Offset(p.x, p.y)
             )
         }
     }
 }
 
 /**
- * Рисует один объёмный пухлый сугробик с мягкой тенью снизу, плавной двухволновой
- * формой сверху и чистым светлым гребнем.
+ * Строит мягкий сугробик с **неподвижным приклеенным основанием** и плавно
+ * колеблющимся верхним гребнем, сэмплируемым из 1D пружинной волны [wave].
  */
-private fun DrawScope.drawSnowMound(
+private fun DrawScope.drawWaveSnowMound(
     path: Path,
     shadowPath: Path,
-    startX: Float,
-    endX: Float,
+    totalWidth: Float,
+    startNorm: Float,
+    endNorm: Float,
     borderY: Float,
-    crestHeight: Float,
-    drapeDepth: Float,
-    asymmetry: Float,
+    baseCrestHeightPx: Float,
+    drapeDepthPx: Float,
+    wave: SnowWaveSurface,
+    dpPx: Float,
     palette: WinterPalette
 ) {
+    val startX = totalWidth * startNorm
+    val endX = totalWidth * endNorm
     val span = endX - startX
     if (span <= 8f) return
 
-    val peak1X = startX + span * (asymmetry * 0.72f)
-    val peak2X = startX + span * (asymmetry + (1f - asymmetry) * 0.52f)
-    val dipX = startX + span * (asymmetry + 0.08f)
+    val segments = 10
+    fun crestYAt(stepIdx: Int, baseLineY: Float): Pair<Float, Float> {
+        val t = stepIdx.toFloat() / segments.toFloat() // 0..1 внутри сугроба
+        val u = startNorm + (endNorm - startNorm) * t  // 0..1 по ширине поля ввода
+        val x = startX + span * t
+        // Органическая огибающая с двумя мягкими холмиками, плавно сходящая в 0 на краях
+        val envelope = sin(t * PI.toFloat())
+        val twoLobe = 0.78f + 0.24f * sin(t * PI.toFloat() * 2.15f + 0.35f)
+        val staticHeight = baseCrestHeightPx * envelope * twoLobe
+        // Пружинная волна сильнее действует на гребень и гасится к закреплённым краям
+        val waveDelta = wave.sample(u) * dpPx * envelope
+        val crestLift = (staticHeight + waveDelta).coerceAtLeast(0.4f * dpPx * envelope)
+        return x to (baseLineY - crestLift)
+    }
 
-    fun buildMoundInto(target: Path, yOffset: Float) {
+    fun buildInto(target: Path, yOffset: Float) {
         val base = borderY + yOffset
         target.reset()
-        // Левый мягко скруглённый край, сидящий прямо на верхней рамке
-        target.moveTo(startX, base + drapeDepth * 0.12f)
-        // Верхний пухлый гребень (двойной естественный холмик)
+        target.moveTo(startX, base + drapeDepthPx * 0.10f)
+
+        // Верхний живой гребень: гладкие квадратичные кривые через середины отрезков
+        var prev = crestYAt(0, base)
+        for (i in 1..segments) {
+            val curr = crestYAt(i, base)
+            val midX = (prev.first + curr.first) * 0.5f
+            val midY = (prev.second + curr.second) * 0.5f
+            @Suppress("DEPRECATION")
+            target.quadraticBezierTo(prev.first, prev.second, midX, midY)
+            prev = curr
+        }
+        target.lineTo(endX, base + drapeDepthPx * 0.12f)
+
+        // Нижняя кромка: ВСЕГДА приклеена к borderY (не отрывается при волне!)
         target.cubicTo(
-            startX + span * 0.08f, base - crestHeight * 0.98f,
-            peak1X - span * 0.06f, base - crestHeight * 1.10f,
-            dipX, base - crestHeight * 0.64f
+            endX - span * 0.14f, base + drapeDepthPx * 0.85f,
+            endX - span * 0.30f, base + drapeDepthPx * 0.34f,
+            startX + span * 0.56f, base + drapeDepthPx * 0.90f
         )
         target.cubicTo(
-            peak2X - span * 0.04f, base - crestHeight * 0.92f,
-            endX - span * 0.09f, base - crestHeight * 0.75f,
-            endX, base + drapeDepth * 0.14f
-        )
-        // Мягко «стекающая» нижняя кромка поверх рамки
-        target.cubicTo(
-            endX - span * 0.12f, base + drapeDepth * 0.88f,
-            endX - span * 0.28f, base + drapeDepth * 0.35f,
-            startX + span * 0.56f, base + drapeDepth * 0.92f
-        )
-        target.cubicTo(
-            startX + span * 0.36f, base + drapeDepth * 1.12f,
-            startX + span * 0.16f, base + drapeDepth * 0.32f,
-            startX, base + drapeDepth * 0.12f
+            startX + span * 0.36f, base + drapeDepthPx * 1.08f,
+            startX + span * 0.15f, base + drapeDepthPx * 0.30f,
+            startX, base + drapeDepthPx * 0.10f
         )
         target.close()
     }
 
-    // 1. Тонкая контактная тень под сугробом — даёт ощущение реального объёма на рамке
-    buildMoundInto(shadowPath, yOffset = 1.6.dp.toPx())
+    // Контактная тень под нижней кромкой
+    buildInto(shadowPath, yOffset = 1.6f * dpPx)
     drawPath(path = shadowPath, color = palette.moundShadow)
 
-    // 2. Тело сугроба с чистым снежным градиентом (яркий белый гребень -> прохладный низ)
-    buildMoundInto(path, yOffset = 0f)
+    // Основное тело сугроба
+    buildInto(path, yOffset = 0f)
     val fillBrush = Brush.verticalGradient(
         colors = listOf(
             palette.moundTop.copy(alpha = 0.96f),
             palette.moundBottom.copy(alpha = 0.92f)
         ),
-        startY = borderY - crestHeight,
-        endY = borderY + drapeDepth
+        startY = borderY - baseCrestHeightPx * 1.6f,
+        endY = borderY + drapeDepthPx
     )
     drawPath(path = path, brush = fillBrush)
 
-    // 3. Деликатный контур на светлой теме, чтобы белый снег не сливался с белым фоном
-    palette.moundOutline?.let { outlineColor ->
+    palette.moundOutline?.let { outline ->
         drawPath(
             path = path,
-            color = outlineColor.copy(alpha = 0.72f),
-            style = Stroke(width = 0.7.dp.toPx())
+            color = outline.copy(alpha = 0.72f),
+            style = Stroke(width = 0.7f * dpPx)
         )
     }
 }
 
-private const val MAX_DUST_MOTES = 18
+/**
+ * Компактный статичный пухлый сугробик сверху на кнопке (например, «+ Новый чат» в дравере).
+ */
+@Composable
+fun PillSnowMoundOverlay(
+    enabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (!enabled) return
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val palette = remember(isDark) { winterPaletteForSurface(isDark) }
+    val wave = remember { SnowWaveSurface(nodeCount = 12) }
+    val moundPath = remember { Path() }
+    val shadowPath = remember { Path() }
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        if (w <= 30f) return@Canvas
+        val dpPx = 1.dp.toPx()
+        val borderY = 5.dp.toPx()
+        drawWaveSnowMound(
+            path = moundPath,
+            shadowPath = shadowPath,
+            totalWidth = w,
+            startNorm = 0.16f,
+            endNorm = 0.62f,
+            borderY = borderY,
+            baseCrestHeightPx = 3.5f * dpPx,
+            drapeDepthPx = 3.4f * dpPx,
+            wave = wave,
+            dpPx = dpPx,
+            palette = palette
+        )
+    }
+}
+
+private const val MAX_PUFF_MOTES = 24
+
+/** Какие уголки карточки украшаются кристаллическим инеем. */
+enum class FrostCorners {
+    TOP,
+    BOTTOM,
+    TOP_RIGHT,
+    ALL_SUBTLE
+}
+
+/**
+ * AGSL-шейдер процедурного кристаллического инея для Android 13+ (API 33+):
+ * рисует тонкую искристую зернистую текстуру инея строго по уголкам карточки,
+ * без мутного серого тумана и без захода на центральный текст.
+ */
+private const val WINTER_FROST_AGSL = """
+    uniform float2 resolution;
+    uniform float4 cornerMask; // x=TL, y=TR, z=BL, w=BR (0 or 1)
+    uniform float3 frostColor;
+    uniform float intensity;
+
+    float hash21(float2 p) {
+        p = fract(p * float2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+    }
+
+    float vnoise(float2 p) {
+        float2 i = floor(p);
+        float2 f = fract(p);
+        float2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + float2(1.0, 0.0));
+        float c = hash21(i + float2(0.0, 1.0));
+        float d = hash21(i + float2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    }
+
+    half4 main(float2 fragCoord) {
+        float2 p = fragCoord;
+        float minDim = max(min(resolution.x, resolution.y), 24.0);
+        float reach = min(minDim * 0.72, 110.0);
+
+        float dTL = length(p) / reach;
+        float dTR = length(float2(resolution.x - p.x, p.y)) / reach;
+        float dBL = length(float2(p.x, resolution.y - p.y)) / reach;
+        float dBR = length(float2(resolution.x - p.x, resolution.y - p.y)) / reach;
+
+        float mTL = (1.0 - smoothstep(0.08, 1.0, dTL)) * cornerMask.x;
+        float mTR = (1.0 - smoothstep(0.08, 1.0, dTR)) * cornerMask.y;
+        float mBL = (1.0 - smoothstep(0.08, 1.0, dBL)) * cornerMask.z;
+        float mBR = (1.0 - smoothstep(0.08, 1.0, dBR)) * cornerMask.w;
+        float mask = clamp(max(max(mTL, mTR), max(mBL, mBR)), 0.0, 1.0);
+        if (mask <= 0.005) return half4(0.0);
+
+        // Двухслойный кристаллический шум: крупные ледяные грани + мелкие искры инея
+        float n1 = vnoise(p * 0.11);
+        float n2 = vnoise(p * 0.28 + float2(7.3, 13.1));
+        float crystal = smoothstep(0.42, 0.88, n1 * 0.65 + n2 * 0.35);
+        float alpha = mask * (0.28 + crystal * 0.72) * intensity;
+
+        return half4(half3(frostColor) * half(alpha), half(alpha));
+    }
+"""
+
+/**
+ * Деликатный кристаллический иней по уголкам карточки/пилюли:
+ * - На Android 13+ (API 33+) рисует GPU-текстуру инея через AGSL `RuntimeShader`.
+ * - На всех версиях Android поверх добавляет тонкие векторные морозные веточки-кристаллы
+ *   (0.75–0.95 dp) и еле заметную ледяную грань вдоль угла. Не перекрывает текст.
+ */
+fun Modifier.winterFrostCorners(
+    enabled: Boolean,
+    cornerRadius: Dp = 20.dp,
+    corners: FrostCorners = FrostCorners.TOP,
+    intensity: Float = 1.0f
+): Modifier = if (!enabled) {
+    this
+} else {
+    composed {
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val palette = remember(isDark) { winterPaletteForSurface(isDark) }
+        val clipRoundPath = remember { Path() }
+        val runtimeShader = remember {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                createFrostShaderOrNull()
+            } else {
+                null
+            }
+        }
+
+        val (tl, tr, bl, br) = when (corners) {
+            FrostCorners.TOP -> listOf(1f, 1f, 0f, 0f)
+            FrostCorners.BOTTOM -> listOf(0f, 0f, 1f, 1f)
+            FrostCorners.TOP_RIGHT -> listOf(0f, 1f, 0f, 0f)
+            FrostCorners.ALL_SUBTLE -> listOf(1f, 1f, 1f, 1f)
+        }
+
+        drawWithContent {
+            drawContent()
+
+            val w = size.width
+            val h = size.height
+            if (w <= 12f || h <= 12f) return@drawWithContent
+
+            val rPx = cornerRadius.toPx().coerceAtMost(minOf(w, h) / 2f)
+            val scale = intensity.coerceIn(0.25f, 1.35f) *
+                if (corners == FrostCorners.ALL_SUBTLE) 0.72f else 1.0f
+
+            clipRoundPath.reset()
+            clipRoundPath.addRoundRect(
+                RoundRect(
+                    rect = Rect(0f, 0f, w, h),
+                    cornerRadius = CornerRadius(rPx, rPx)
+                )
+            )
+
+            clipPath(clipRoundPath) {
+                // 1. AGSL GPU кристаллический иней по углам (Android 13+)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtimeShader != null) {
+                    applyFrostShaderUniforms(
+                        shader = runtimeShader,
+                        width = w,
+                        height = h,
+                        tl = tl,
+                        tr = tr,
+                        bl = bl,
+                        br = br,
+                        color = palette.frostCrystal,
+                        intensity = (if (isDark) 0.19f else 0.16f) * scale
+                    )
+                    drawRect(brush = ShaderBrush(runtimeShader))
+                }
+
+                // 2. Тонкие кристаллические веточки инея в выбранных углах (работает на всех Android)
+                val branchMax = minOf(minOf(w, h) * 0.42f, 24.dp.toPx())
+                val branchAlpha = (if (isDark) 0.38f else 0.34f) * scale
+                val crystalColor = palette.frostCrystal.copy(alpha = branchAlpha)
+                val strokePx = 0.85.dp.toPx()
+
+                if (tl > 0.5f) {
+                    drawCornerFrostFerns(
+                        origin = Offset(2.dp.toPx(), 2.dp.toPx()),
+                        baseAngleDeg = 42f,
+                        length = branchMax,
+                        color = crystalColor,
+                        strokeWidth = strokePx
+                    )
+                }
+                if (tr > 0.5f) {
+                    drawCornerFrostFerns(
+                        origin = Offset(w - 2.dp.toPx(), 2.dp.toPx()),
+                        baseAngleDeg = 138f,
+                        length = branchMax,
+                        color = crystalColor,
+                        strokeWidth = strokePx
+                    )
+                }
+                if (bl > 0.5f) {
+                    drawCornerFrostFerns(
+                        origin = Offset(2.dp.toPx(), h - 2.dp.toPx()),
+                        baseAngleDeg = -42f,
+                        length = branchMax * 0.92f,
+                        color = crystalColor,
+                        strokeWidth = strokePx
+                    )
+                }
+                if (br > 0.5f) {
+                    drawCornerFrostFerns(
+                        origin = Offset(w - 2.dp.toPx(), h - 2.dp.toPx()),
+                        baseAngleDeg = -138f,
+                        length = branchMax * 0.92f,
+                        color = crystalColor,
+                        strokeWidth = strokePx
+                    )
+                }
+
+                // 3. Едва заметная морозная окантовка по скруглённой рамке
+                drawRoundRect(
+                    color = palette.frostRim.copy(alpha = (if (isDark) 0.22f else 0.26f) * scale),
+                    cornerRadius = CornerRadius(rPx, rPx),
+                    style = Stroke(width = 0.9.dp.toPx())
+                )
+            }
+        }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun createFrostShaderOrNull(): RuntimeShader? =
+    runCatching { RuntimeShader(WINTER_FROST_AGSL) }.getOrNull()
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun applyFrostShaderUniforms(
+    shader: RuntimeShader,
+    width: Float,
+    height: Float,
+    tl: Float,
+    tr: Float,
+    bl: Float,
+    br: Float,
+    color: Color,
+    intensity: Float
+) {
+    shader.setFloatUniform("resolution", width, height)
+    shader.setFloatUniform("cornerMask", tl, tr, bl, br)
+    shader.setFloatUniform("frostColor", color.red, color.green, color.blue)
+    shader.setFloatUniform("intensity", intensity)
+}
+
+/** Рисует изящный тройной пучок кристаллов инея, растущий из угла рамки внутрь. */
+private fun DrawScope.drawCornerFrostFerns(
+    origin: Offset,
+    baseAngleDeg: Float,
+    length: Float,
+    color: Color,
+    strokeWidth: Float
+) {
+    val rays = floatArrayOf(-24f, 0f, 24f)
+    val lenScales = floatArrayOf(0.68f, 1.0f, 0.64f)
+    val subAngleRad = (38.0 * PI / 180.0).toFloat()
+
+    for (idx in rays.indices) {
+        val rad = ((baseAngleDeg + rays[idx]) * PI / 180.0).toFloat()
+        val l = length * lenScales[idx]
+        val dx = cos(rad)
+        val dy = sin(rad)
+        val end = Offset(origin.x + dx * l, origin.y + dy * l)
+
+        drawLine(
+            color = color.copy(alpha = color.alpha * if (idx == 1) 1.0f else 0.72f),
+            start = origin,
+            end = end,
+            strokeWidth = strokeWidth * if (idx == 1) 1.0f else 0.80f,
+            cap = StrokeCap.Round
+        )
+
+        // Два маленьких боковых ледяных усика на главном и боковых лучах
+        val twigCount = if (idx == 1) 2 else 1
+        for (t in 1..twigCount) {
+            val frac = if (twigCount == 2) 0.42f + t * 0.22f else 0.56f
+            val bx = origin.x + dx * l * frac
+            val by = origin.y + dy * l * frac
+            val bStart = Offset(bx, by)
+            val twigLen = l * (0.28f - t * 0.04f)
+            val twigColor = color.copy(alpha = color.alpha * 0.68f)
+
+            val a1 = rad + subAngleRad
+            val a2 = rad - subAngleRad
+            drawLine(
+                color = twigColor,
+                start = bStart,
+                end = Offset(bx + cos(a1) * twigLen, by + sin(a1) * twigLen),
+                strokeWidth = strokeWidth * 0.72f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = twigColor,
+                start = bStart,
+                end = Offset(bx + cos(a2) * twigLen, by + sin(a2) * twigLen),
+                strokeWidth = strokeWidth * 0.72f,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+/**
+ * Компактная живая превью-карточка для раздела «Зимнее оформление» в Настройках:
+ * показывает реальные снежинки, иней и мини-сугробик (по тапу по превью сугробик
+ * реагирует мягкой волной).
+ */
+@Composable
+fun WinterThemePreviewCard(
+    active: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var tapPulse by remember { mutableStateOf(0) }
+    val shape = RoundedCornerShape(16.dp)
+    val interaction = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(74.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.background)
+            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape)
+            .winterFrostCorners(enabled = active, cornerRadius = 16.dp, corners = FrostCorners.TOP, intensity = 0.9f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = active
+            ) { tapPulse++ }
+    ) {
+        if (active) {
+            WinterSnowfallBackground(
+                enabled = true,
+                isEmptyChat = true,
+                gustSignal = tapPulse,
+                flakeCountOverride = 16,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Мини-имитация поля ввода с живым сугробиком внизу превью
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 10.dp)
+                .width(184.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = if (active) 5.dp else 0.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
+                    .border(
+                        0.6.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        RoundedCornerShape(14.dp)
+                    )
+                    .winterFrostCorners(
+                        enabled = active,
+                        cornerRadius = 14.dp,
+                        corners = FrostCorners.BOTTOM,
+                        intensity = 0.7f
+                    ),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = if (active) {
+                        tr("Нажми для волны…", "Tap to ripple…")
+                    } else {
+                        tr("Оформление выключено", "Theme off")
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+            }
+
+            if (active) {
+                ComposerSnowCapOverlay(
+                    enabled = true,
+                    textLengthProvider = { tapPulse },
+                    sendPulse = 0,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .align(Alignment.TopCenter)
+                )
+            }
+        }
+    }
+}
