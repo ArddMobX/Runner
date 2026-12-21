@@ -66,17 +66,20 @@ class LiveGateInvariantsTest {
     @Test
     fun dangerousSetCoversFilesAndDevice() {
         val dangerous = ToolDispatcher.DANGEROUS_OPERATIONS
-        assertEquals(18, dangerous.size)
+        assertEquals(23, dangerous.size)
         // Файловые операции и shell — на месте: список расширяли, а не заменяли.
         assertTrue(
             dangerous.containsAll(
                 setOf("delete_file", "write_file", "run_shell_command", "termux_run", "shizuku_run")
             )
         )
-        // Действия на экране, меняющие состояние, входят целиком.
+        // Действия на экране и системные изменения, меняющие состояние, входят целиком.
         assertTrue(
             dangerous.containsAll(
-                setOf("ui_click", "ui_long_click", "ui_type", "ui_global_action", "call_phone")
+                setOf(
+                    "ui_click", "ui_long_click", "ui_type", "ui_global_action", "call_phone",
+                    "set_alarm", "set_timer", "calendar_create_event", "media_control", "set_device_setting"
+                )
             )
         )
     }
