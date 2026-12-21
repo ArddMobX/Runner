@@ -113,7 +113,11 @@ sealed class AIResponseResult {
     data class Error(
         val message: String,
         val retryable: Boolean = false,
-        val optionalField: String? = null
+        val optionalField: String? = null,
+        val httpCode: Int? = null,
+        val isNetworkError: Boolean = false,
+        val emittedPartialOutput: Boolean = false,
+        val retryAfterMillis: Long? = null
     ) : AIResponseResult()
 
     /** Пользователь нажал «Стоп». Это не ошибка, показывать красным не нужно. */
@@ -362,7 +366,13 @@ class OpenAIClient {
          * Явный уровень Reasoning Effort для моделей с его поддержкой.
          * null — использовать прежнее поведение (forceThinking / liveMode / дефолт провайдера).
          */
-        reasoningEffort: ReasoningEffort? = null
+        reasoningEffort: ReasoningEffort? = null,
+        /**
+         * Максимальное число повторов на том же провайдере при 429/5xx/сбое сети.
+         * При включённом авто-fallback с доступным резервом передаётся 0, чтобы
+         * переключение происходило сразу без ожидания экспоненциальной паузы.
+         */
+        maxRetries: Int = MAX_RETRIES
     ): AIResponseResult = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext AIResponseResult.Error(
@@ -417,10 +427,11 @@ class OpenAIClient {
         var forceSkipValidator = false
         var signatureFallback = false
         var attempt = 0
+        val effectiveMaxRetries = maxRetries.coerceAtLeast(0)
         val stallTimeoutMs = computeStreamingWatchdogTimeoutMs(responseTimeoutSeconds)
         val rateLimitBaseHost = baseHost.takeIf { it.isNotBlank() }
 
-        while (attempt <= MAX_RETRIES) {
+        while (attempt <= effectiveMaxRetries) {
             if (shouldStop()) return@withContext AIResponseResult.Cancelled
 
             val sanitizedMessages = sanitizeMessages(messages, isGemini, forceSkipValidator, allowTools)
@@ -600,21 +611,25 @@ class OpenAIClient {
                     }
                 }
 
-                if (result is AIResponseResult.Error && result.retryable && attempt < MAX_RETRIES) {
-                    if (result.message.contains("thought_signature", ignoreCase = true)) {
+                if (result is AIResponseResult.Error && result.retryable) {
+                    val isThoughtSig = result.message.contains("thought_signature", ignoreCase = true)
+                    if (isThoughtSig && !signatureFallback) {
                         forceSkipValidator = true
                         signatureFallback = true
+                        continue
                     }
-                    attempt++
-                    val pause = backoffMillis(attempt)
-                    val retryText = if (result.message.contains("429")) {
-                        tr("Лимит запросов, ожидаю снятия ограничения", "Rate limit hit, waiting to retry")
-                    } else {
-                        result.message
+                    if (attempt < effectiveMaxRetries) {
+                        attempt++
+                        val pause = backoffMillis(attempt)
+                        val retryText = if (result.message.contains("429")) {
+                            tr("Лимит запросов, ожидаю снятия ограничения", "Rate limit hit, waiting to retry")
+                        } else {
+                            result.message
+                        }
+                        listener?.onRetry(retryText, pause)
+                        if (waitForRetry(pause, shouldStop)) return@withContext AIResponseResult.Cancelled
+                        continue
                     }
-                    listener?.onRetry(retryText, pause)
-                    if (waitForRetry(pause, shouldStop)) return@withContext AIResponseResult.Cancelled
-                    continue
                 }
                 return@withContext result
             } catch (e: CancellationException) {
@@ -622,7 +637,7 @@ class OpenAIClient {
                 throw e
             } catch (e: IOException) {
                 if (call.isCanceled() || shouldStop()) return@withContext AIResponseResult.Cancelled
-                if (attempt < MAX_RETRIES) {
+                if (attempt < effectiveMaxRetries) {
                     attempt++
                     val pause = backoffMillis(attempt)
                     listener?.onRetry(
@@ -639,7 +654,8 @@ class OpenAIClient {
                     tr(
                         "Сетевая ошибка: ${e.localizedMessage ?: "не удалось подключиться к серверу"}",
                         "Network error: ${e.localizedMessage ?: "could not connect to server"}"
-                    )
+                    ),
+                    isNetworkError = true
                 )
             } catch (e: JSONException) {
                 return@withContext AIResponseResult.Error(
@@ -662,7 +678,8 @@ class OpenAIClient {
         }
 
         AIResponseResult.Error(
-            tr("Превышено количество попыток запроса к API.", "Exceeded maximum API retry attempts.")
+            tr("Превышено количество попыток запроса к API.", "Exceeded maximum API retry attempts."),
+            isNetworkError = true
         )
     }
 
@@ -704,7 +721,9 @@ class OpenAIClient {
                         "Модель не отвечает уже ${stallTimeoutMs / 1000} с.",
                         "Model timeout: no response for ${stallTimeoutMs / 1000}s."
                     ),
-                    retryable = !emitted.get()
+                    retryable = !emitted.get(),
+                    isNetworkError = true,
+                    emittedPartialOutput = emitted.get()
                 )
             }
             CrashReportManager.log("API", "Стрим завершён: ${result::class.simpleName}")
@@ -720,7 +739,9 @@ class OpenAIClient {
                         "Модель не отвечает уже ${stallTimeoutMs / 1000} с.",
                         "Model timeout: no response for ${stallTimeoutMs / 1000}s."
                     ),
-                    retryable = !emitted.get()
+                    retryable = !emitted.get(),
+                    isNetworkError = true,
+                    emittedPartialOutput = emitted.get()
                 )
             }
             throw e
@@ -748,8 +769,10 @@ class OpenAIClient {
             captureRateLimits(response, rateLimitBaseHost)
             if (!response.isSuccessful) {
                 val errorBody = response.body?.string().orEmpty()
+                val retryAfter = response.header("Retry-After")
+                    ?: response.header("x-ratelimit-reset-requests")
                 return withEmitted(
-                    httpError(response.code, errorBody, call, sentOptionalParams),
+                    httpError(response.code, errorBody, call, sentOptionalParams, retryAfter),
                     emitted.get()
                 )
             }
@@ -1021,7 +1044,9 @@ class OpenAIClient {
             captureRateLimits(response, rateLimitBaseHost)
             val responseBody = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                return httpError(response.code, responseBody, call, sentOptionalParams)
+                val retryAfter = response.header("Retry-After")
+                    ?: response.header("x-ratelimit-reset-requests")
+                return httpError(response.code, responseBody, call, sentOptionalParams, retryAfter)
             }
             return parseBlockingJson(
                 responseBody = responseBody,
@@ -1373,7 +1398,8 @@ class OpenAIClient {
         code: Int,
         body: String,
         call: Call,
-        sentOptionalParams: Set<String>
+        sentOptionalParams: Set<String>,
+        retryAfterHeader: String? = null
     ): AIResponseResult {
         if (call.isCanceled()) return AIResponseResult.Cancelled
 
@@ -1433,13 +1459,18 @@ class OpenAIClient {
             code = code,
             details = details,
             host = call.request().url.host,
-            unknownField = unknownField
+            unknownField = unknownField,
+            retryAfterMillis = ProviderFallbackPolicy.parseRetryAfterMillis(retryAfterHeader)
         )
     }
 
     /** Если часть ответа уже показана, повторять запрос нельзя — текст задвоится. */
     private fun withEmitted(result: AIResponseResult, emitted: Boolean): AIResponseResult =
-        if (emitted && result is AIResponseResult.Error) result.copy(retryable = false) else result
+        if (emitted && result is AIResponseResult.Error) {
+            result.copy(retryable = false, emittedPartialOutput = true)
+        } else {
+            result
+        }
 
     /**
      * Достаёт из тела ошибки имя поля, которое провайдер не знает.
@@ -2175,12 +2206,13 @@ class OpenAIClient {
             code: Int,
             details: String?,
             host: String,
-            unknownField: String?
+            unknownField: String?,
+            retryAfterMillis: Long? = null
         ): AIResponseResult.Error {
             val isThoughtSignatureError =
                 details?.contains("thought_signature", ignoreCase = true) == true
 
-            return when {
+            val error = when {
                 unknownField != null -> AIResponseResult.Error(
                     tr(
                         "Провайдер не принял параметр «$unknownField». " +
@@ -2276,6 +2308,7 @@ class OpenAIClient {
                     )
                 )
             }
+            return error.copy(httpCode = code, retryAfterMillis = retryAfterMillis)
         }
     }
 }

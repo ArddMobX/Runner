@@ -131,7 +131,9 @@ import com.runner.app.ui.theme.SecondaryMint
 import com.runner.app.data.ConnectionTestResult
 import com.runner.app.data.ConnectionDiagnosis
 import com.runner.app.data.Provider
+import com.runner.app.data.ProviderFallbackPolicy
 import com.runner.app.data.ProviderStore
+import com.runner.app.data.RateLimitStore
 import com.runner.app.data.ThemeConfig
 import com.runner.app.tools.RootChecker
 import com.runner.app.tools.ShizukuBridge
@@ -462,6 +464,17 @@ private fun SettingsRoot(
                 tr("Выбрать модель", "Select model")
             },
             icon = activeModelLogo ?: RunnerIcons.Layers,
+            route = SettingsRoute.Providers
+        ),
+        SearchableSetting(
+            title = tr("Авто-переключение провайдера", "Auto-fallback provider"),
+            section = tr("Провайдеры", "Providers"),
+            description = if (appSettings.autoFallbackEnabled) {
+                tr("Включено · резерв при 429, 402 и 5xx", "Enabled · backup on 429, 402, and 5xx")
+            } else {
+                tr("Выключено · переключение при сбое", "Off · switch on failure")
+            },
+            icon = RunnerIcons.Refresh,
             route = SettingsRoute.Providers
         ),
         SearchableSetting(
@@ -2860,6 +2873,8 @@ private fun ProvidersList(
             )
         }
 
+        AutoFallbackSettingsCard(viewModel = viewModel)
+
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = tr("Готовые пресеты", "Presets"),
@@ -2909,6 +2924,233 @@ private fun ProvidersList(
                     Text(
                         text = preset.name,
                         color = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                        fontSize = TypeScale.caption,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
+    val appSettings by viewModel.settings.collectAsState()
+    val providers by viewModel.providers.collectAsState()
+    val activeProviderId by viewModel.activeProviderId.collectAsState()
+    val cooldowns by RateLimitStore.cooldowns.collectAsState()
+
+    val normalizedOrder = remember(providers, appSettings.fallbackProviderOrder) {
+        ProviderFallbackPolicy.normalizeOrder(providers, appSettings.fallbackProviderOrder)
+    }
+    val byId = remember(providers) { providers.associateBy { it.id } }
+    val readyBackups = remember(normalizedOrder, byId, activeProviderId) {
+        normalizedOrder.mapNotNull { id ->
+            val p = byId[id]
+            if (p != null && p.id != activeProviderId && p.isReady && p.activeModel.isNotBlank()) p else null
+        }
+    }
+    val nowMs = System.currentTimeMillis()
+    val activeCooldownEntries = cooldowns.values.filter { it.isActive(nowMs) }
+
+    SettingsGroup(tr("Резервное переключение", "Auto-fallback")) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { viewModel.setAutoFallbackEnabled(!appSettings.autoFallbackEnabled) }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = tr("Авто-переключение при сбое", "Auto-fallback on failure"),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = TypeScale.body,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = tr(
+                        "При 429, нехватке баланса (402), 5xx или сбое сети подхватит следующий провайдер из списка.",
+                        "Automatically switches to the next backup provider on 429, 402 balance, 5xx, or network timeout."
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption,
+                    lineHeight = 16.sp
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = appSettings.autoFallbackEnabled,
+                onCheckedChange = { viewModel.setAutoFallbackEnabled(it) },
+                colors = runnerSwitchColors()
+            )
+        }
+
+        if (appSettings.autoFallbackEnabled) {
+            SettingsDivider()
+            if (readyBackups.isEmpty()) {
+                Text(
+                    text = tr(
+                        "Добавьте API-ключ и модель ещё хотя бы одному провайдеру, чтобы резерв мог подхватить задачу.",
+                        "Configure an API key and model on at least one more provider so fallback has a backup target."
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                )
+            } else {
+                var priorityCounter = 0
+                readyBackups.forEachIndexed { index, backup ->
+                    if (index > 0) SettingsDivider()
+                    val included = backup.id !in appSettings.fallbackExcludedProviderIds
+                    if (included) priorityCounter++
+                    val priorityBadge = if (included) "#$priorityCounter" else "—"
+                    val cooldown = cooldowns[backup.id]?.takeIf { it.isActive(nowMs) }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.toggleProviderInFallback(backup.id, !included) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(RunnerShapes.tiny)
+                                .background(
+                                    if (included) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
+                                .border(
+                                    BorderStroke(
+                                        1.dp,
+                                        if (included) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                    ),
+                                    RunnerShapes.tiny
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (included) {
+                                Icon(
+                                    imageVector = RunnerIcons.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RunnerShapes.tiny)
+                                .background(
+                                    if (included) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = priorityBadge,
+                                color = if (included) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = TypeScale.caption,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = backup.name,
+                                color = if (included) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = TypeScale.body,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = formatModelName(backup.activeModel),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = TypeScale.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (cooldown != null) {
+                                val remainingSec = ((cooldown.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                                Text(
+                                    text = tr(
+                                        "Пауза ~${remainingSec} с · ${cooldown.reason}",
+                                        "Cooldown ~${remainingSec}s · ${cooldown.reason}"
+                                    ),
+                                    color = StatusWarning,
+                                    fontSize = TypeScale.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (readyBackups.size > 1) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            IconButton(
+                                onClick = { viewModel.moveFallbackProvider(backup.id, -1) },
+                                enabled = index > 0,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = RunnerIcons.ArrowUpward,
+                                    contentDescription = tr("Выше в приоритете", "Move up"),
+                                    tint = if (index > 0) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.moveFallbackProvider(backup.id, +1) },
+                                enabled = index < readyBackups.lastIndex,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = RunnerIcons.ArrowDownward,
+                                    contentDescription = tr("Ниже в приоритете", "Move down"),
+                                    tint = if (index < readyBackups.lastIndex) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeCooldownEntries.isNotEmpty()) {
+                SettingsDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.clearProviderCooldowns() }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = RunnerIcons.Refresh,
+                        contentDescription = null,
+                        tint = StatusWarning,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = tr(
+                            "Сбросить активные паузы (${activeCooldownEntries.size})",
+                            "Reset active cooldowns (${activeCooldownEntries.size})"
+                        ),
+                        color = StatusWarning,
                         fontSize = TypeScale.caption,
                         fontWeight = FontWeight.Medium
                     )

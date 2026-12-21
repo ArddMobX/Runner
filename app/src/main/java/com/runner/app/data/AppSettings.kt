@@ -283,7 +283,13 @@ data class AppSettings(
      * и тонкий слой снега на верхнем крае поля ввода и плашки модели.
      * `AUTO` активен в декабре–январе, можно выключить или зафиксировать в настройках.
      */
-    val winterThemeMode: WinterThemeMode = WinterThemeMode.AUTO
+    val winterThemeMode: WinterThemeMode = WinterThemeMode.AUTO,
+    /** Автоматически переключаться на резервного провайдера при 429, 402, 5xx или сбое сети. */
+    val autoFallbackEnabled: Boolean = false,
+    /** Приоритетный порядок ID провайдеров для авто-переключения (первый доступный берётся первым). */
+    val fallbackProviderOrder: List<String> = emptyList(),
+    /** ID провайдеров, которые пользователь исключил из авто-переключения. */
+    val fallbackExcludedProviderIds: Set<String> = emptySet()
 ) {
     /** Для обратной совместимости старых вызовов. */
     val timeoutSeconds: Int get() = responseTimeoutSeconds
@@ -760,7 +766,11 @@ class SettingsStore(context: Context) {
                     else -> AppLanguage.RUSSIAN
                 }
             },
-            winterThemeMode = WinterThemeMode.fromCode(prefs.getString(KEY_WINTER_THEME_MODE, null))
+            winterThemeMode = WinterThemeMode.fromCode(prefs.getString(KEY_WINTER_THEME_MODE, null)),
+            autoFallbackEnabled = prefs.getBoolean(KEY_AUTO_FALLBACK_ENABLED, false),
+            fallbackProviderOrder = parseCustomSuggestions(prefs.getString(KEY_FALLBACK_PROVIDER_ORDER, null)),
+            fallbackExcludedProviderIds = prefs.getStringSet(KEY_FALLBACK_EXCLUDED_PROVIDERS, emptySet())
+                ?.toSet() ?: emptySet()
         )
     }
 
@@ -850,6 +860,9 @@ class SettingsStore(context: Context) {
             .putString(KEY_REASONING_EFFORT, settings.reasoningEffort)
             .putString(KEY_APP_LANGUAGE, settings.appLanguage.code)
             .putString(KEY_WINTER_THEME_MODE, settings.winterThemeMode.code)
+            .putBoolean(KEY_AUTO_FALLBACK_ENABLED, settings.autoFallbackEnabled)
+            .putString(KEY_FALLBACK_PROVIDER_ORDER, JSONArray(settings.fallbackProviderOrder).toString())
+            .putStringSet(KEY_FALLBACK_EXCLUDED_PROVIDERS, HashSet(settings.fallbackExcludedProviderIds))
 
         if (encryptedHeaders != null) {
             editor.putString(KEY_CUSTOM_HEADERS_ENCRYPTED, encryptedHeaders)
@@ -969,6 +982,9 @@ class SettingsStore(context: Context) {
         const val KEY_REASONING_EFFORT = "reasoning_effort"
         const val KEY_APP_LANGUAGE = "app_language"
         const val KEY_WINTER_THEME_MODE = "winter_theme_mode"
+        const val KEY_AUTO_FALLBACK_ENABLED = "auto_fallback_enabled"
+        const val KEY_FALLBACK_PROVIDER_ORDER = "fallback_provider_order_json"
+        const val KEY_FALLBACK_EXCLUDED_PROVIDERS = "fallback_excluded_providers"
 
         private fun parseCustomSuggestions(json: String?): List<String> {
             if (json.isNullOrBlank()) return emptyList()
