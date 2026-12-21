@@ -412,7 +412,8 @@ object ToolDispatcher {
         "read_file",
         "clipboard_read",
         "web_search",
-        "web_fetch"
+        "web_fetch",
+        "calendar_list_events"
     )
 
     /**
@@ -854,6 +855,164 @@ object ToolDispatcher {
             required = listOf("query")
         ))
 
+        // 18a. set_alarm
+        tools.put(createToolFunction(
+            name = "set_alarm",
+            description = "Устанавливает будильник напрямую через системное приложение «Часы» (без кликов по экрану). " +
+                    "Поддерживает подпись и повторяющиеся дни недели.",
+            properties = JSONObject().apply {
+                put("hour", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Час в 24-часовом формате (0–23).")
+                })
+                put("minute", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Минуты (0–59, по умолчанию 0).")
+                })
+                put("label", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Необязательная подпись будильника (например, 'Подъём', 'Встреча').")
+                })
+                put("days", JSONObject().apply {
+                    put("type", "array")
+                    put("items", JSONObject().put("type", "string"))
+                    put("description", "Необязательные дни повтора: mon..sun, пн..вс или 1..7.")
+                })
+                put("skip_ui", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "Создать будильник сразу без открытия окна «Часов» (по умолчанию true).")
+                })
+            },
+            required = listOf("hour")
+        ))
+
+        // 18b. set_timer
+        tools.put(createToolFunction(
+            name = "set_timer",
+            description = "Запускает таймер напрямую через системное приложение «Часы» (без кликов по экрану).",
+            properties = JSONObject().apply {
+                put("seconds", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Длительность таймера в секундах (от 1 до 86400).")
+                })
+                put("minutes", JSONObject().apply {
+                    put("type", "number")
+                    put("description", "Удобная альтернатива seconds — длительность в минутах (например, 5 или 1.5).")
+                })
+                put("label", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Необязательная подпись таймера (например, 'Чай', 'Помодоро').")
+                })
+                put("skip_ui", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "Запустить сразу без показа интерфейса «Часов» (по умолчанию true).")
+                })
+            }
+        ))
+
+        // 18c. calendar_list_events
+        tools.put(createToolFunction(
+            name = "calendar_list_events",
+            description = "Читает ближайшие события из системного календаря Android. " +
+                    "Поддерживает фильтр по поисковому запросу и горизонт в днях.",
+            properties = JSONObject().apply {
+                put("days_ahead", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "На сколько дней вперёд смотреть (1–90, по умолчанию 7).")
+                })
+                put("query", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Необязательный фильтр по названию, месту или описанию события.")
+                })
+                put("limit", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Максимум событий в ответе (1–50, по умолчанию 20).")
+                })
+            }
+        ))
+
+        // 18d. calendar_create_event
+        tools.put(createToolFunction(
+            name = "calendar_create_event",
+            description = "Создаёт событие в системном календаре Android (напрямую при выданном разрешении " +
+                    "или открывает предзаполненную карточку календаря).",
+            properties = JSONObject().apply {
+                put("title", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Название события.")
+                })
+                put("start_time", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Начало события в формате YYYY-MM-DD HH:MM (или ISO-8601 / YYYY-MM-DD).")
+                })
+                put("end_time", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Необязательное время окончания в том же формате.")
+                })
+                put("duration_minutes", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Длительность в минутах, если не указан end_time (по умолчанию 60).")
+                })
+                put("location", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Необязательное место проведения.")
+                })
+                put("description", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Необязательное описание или заметка к событию.")
+                })
+                put("all_day", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "Событие на весь день (по умолчанию false).")
+                })
+            },
+            required = listOf("title", "start_time")
+        ))
+
+        // 18e. device_status
+        tools.put(createToolFunction(
+            name = "device_status",
+            description = "Мгновенно возвращает текущее состояние устройства: точное локальное время, заряд и статус батареи, " +
+                    "тип сети, громкость медиа/звонка/будильника, режим звонка, яркость экрана и режим «Не беспокоить» (DND).",
+            properties = JSONObject()
+        ))
+
+        // 18f. media_control
+        tools.put(createToolFunction(
+            name = "media_control",
+            description = "Управляет текущим воспроизведением медиа и громкостью (play, pause, toggle, next, previous, stop, volume_up, volume_down, mute, unmute).",
+            properties = JSONObject().apply {
+                put("action", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Действие: play, pause, toggle, next, previous, stop, volume_up, volume_down, mute, unmute.")
+                })
+                put("steps", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Количество шагов для volume_up / volume_down (1–10, по умолчанию 1).")
+                })
+            },
+            required = listOf("action")
+        ))
+
+        // 18g. set_device_setting
+        tools.put(createToolFunction(
+            name = "set_device_setting",
+            description = "Напрямую меняет системный параметр устройства без кликов по настройкам: " +
+                    "volume_media / volume_ring / volume_alarm / volume_notification (0–100), " +
+                    "ringer_mode (normal/vibrate/silent), brightness (0–100 или auto), dnd (off/priority/alarms/silent).",
+            properties = JSONObject().apply {
+                put("setting", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Имя параметра: volume_media, volume_ring, volume_alarm, volume_notification, ringer_mode, brightness, dnd.")
+                })
+                put("value", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Новое значение: число 0..100, 'auto', 'normal'/'vibrate'/'silent' или 'off'/'priority'/'alarms'/'silent'.")
+                })
+            },
+            required = listOf("setting", "value")
+        ))
+
         // 19. ui_inspect
         tools.put(createToolFunction(
             name = "ui_inspect",
@@ -1091,7 +1250,14 @@ object ToolDispatcher {
         "web_search",
         "web_fetch",
         "termux_run",
-        "shizuku_run"
+        "shizuku_run",
+        "set_alarm",
+        "set_timer",
+        "calendar_list_events",
+        "calendar_create_event",
+        "device_status",
+        "media_control",
+        "set_device_setting"
     )
 
     /**
@@ -1433,6 +1599,15 @@ object ToolDispatcher {
                 "call_phone" -> callPhone(args, context)
 
                 "search_contacts" -> searchContacts(args, context)
+
+                // Системные инструменты (часы, календарь, состояние устройства, медиа, настройки)
+                "set_alarm" -> SystemTools.setAlarm(args, context)
+                "set_timer" -> SystemTools.setTimer(args, context)
+                "calendar_list_events" -> SystemTools.calendarListEvents(args, context)
+                "calendar_create_event" -> SystemTools.calendarCreateEvent(args, context)
+                "device_status" -> SystemTools.deviceStatus(context)
+                "media_control" -> SystemTools.mediaControl(args, context)
+                "set_device_setting" -> SystemTools.setDeviceSetting(args, context, shizukuEnabled)
 
                 // Интернет: поиск и чтение страниц. Текст страниц — недоверенные
                 // данные, поэтому уходит в конверт так же, как read_file.
@@ -4390,6 +4565,12 @@ object ToolDispatcher {
         "open_url",
         // телефонный вызов: исходящий звонок с реальными последствиями
         "call_phone",
+        // системные изменения без Live-кликера (часы, календарь, медиа, параметры устройства)
+        "set_alarm",
+        "set_timer",
+        "calendar_create_event",
+        "media_control",
+        "set_device_setting",
         // действия на чужом экране: тап, долгое нажатие, ввод текста, системные кнопки
         "ui_click",
         "ui_long_click",
@@ -4648,6 +4829,63 @@ object ToolDispatcher {
                     )
                 )
             }
+            "set_alarm" -> {
+                val h = args.optInt("hour", 0)
+                val m = args.optInt("minute", 0)
+                val label = args.optString("label", "").trim()
+                val timeStr = String.format(java.util.Locale.US, "%02d:%02d", h, m)
+                CriticalActionInfo(
+                    title = tr("Установка будильника", "Set alarm"),
+                    details = if (label.isNotBlank()) "$timeStr · $label" else timeStr,
+                    warning = tr("Агент создаст будильник в системном приложении «Часы».", "The agent will create an alarm in the system Clock app.")
+                )
+            }
+            "set_timer" -> {
+                val sec = args.optInt("seconds", 0)
+                val min = args.optDouble("minutes", 0.0)
+                val label = args.optString("label", "").trim()
+                val dur = when {
+                    sec > 0 -> tr("$sec с", "${sec}s")
+                    min > 0.0 -> tr("$min мин", "${min}m")
+                    else -> tr("не указано", "not specified")
+                }
+                CriticalActionInfo(
+                    title = tr("Запуск таймера", "Start timer"),
+                    details = if (label.isNotBlank()) "$dur · $label" else dur,
+                    warning = tr("Агент запустит таймер в системном приложении «Часы».", "The agent will start a timer in the system Clock app.")
+                )
+            }
+            "calendar_create_event" -> {
+                val title = args.optString("title", "").trim()
+                val start = args.optString("start_time", "").trim()
+                val loc = args.optString("location", "").trim()
+                CriticalActionInfo(
+                    title = tr("Создание события в календаре", "Create calendar event"),
+                    details = buildString {
+                        append(title.ifBlank { tr("(без названия)", "(untitled)") })
+                        if (start.isNotBlank()) append(" · ").append(start)
+                        if (loc.isNotBlank()) append(" · ").append(loc)
+                    },
+                    warning = tr("Агент добавит событие в системный календарь.", "The agent will add an event to your system calendar.")
+                )
+            }
+            "media_control" -> {
+                val action = args.optString("action", "").trim()
+                CriticalActionInfo(
+                    title = tr("Управление медиа", "Media control"),
+                    details = tr("Действие: $action", "Action: $action"),
+                    warning = tr("Агент отправит команду управления плеером или громкостью.", "The agent will control media playback or volume.")
+                )
+            }
+            "set_device_setting" -> {
+                val setting = args.optString("setting", "").trim()
+                val value = args.optString("value", "").trim()
+                CriticalActionInfo(
+                    title = tr("Изменение настройки устройства", "Change device setting"),
+                    details = "$setting = $value",
+                    warning = tr("Агент изменит системный параметр устройства.", "The agent will change a system device setting.")
+                )
+            }
             // Действия на чужом экране. Заголовок и детали важны: это
             // единственное, что пользователь видит перед тапом в чужом
             // приложении, где никакой корзины и отмены не существует.
@@ -4860,6 +5098,30 @@ object ToolDispatcher {
             "search_contacts" -> {
                 val q = args.optString("query", "").trim()
                 if (q.isNotBlank()) tr("Ищу контакт «$q»", "Searching contact \"$q\"") else tr("Ищу контакты", "Searching contacts")
+            }
+            "set_alarm" -> {
+                val h = args.optInt("hour", -1)
+                val m = args.optInt("minute", 0)
+                if (h in 0..23) {
+                    val t = String.format(java.util.Locale.US, "%02d:%02d", h, m.coerceIn(0, 59))
+                    tr("Ставлю будильник на $t", "Setting alarm for $t")
+                } else {
+                    tr("Ставлю будильник", "Setting alarm")
+                }
+            }
+            "set_timer" -> tr("Запускаю таймер", "Starting timer")
+            "calendar_list_events" -> tr("Читаю календарь", "Reading calendar")
+            "calendar_create_event" -> {
+                val title = args.optString("title", "").trim()
+                if (title.isNotBlank()) tr("Добавляю событие «${title.take(36)}»", "Adding event \"${title.take(36)}\"")
+                else tr("Создаю событие в календаре", "Creating calendar event")
+            }
+            "device_status" -> tr("Проверяю состояние устройства", "Checking device status")
+            "media_control" -> tr("Управляю медиа", "Controlling media")
+            "set_device_setting" -> {
+                val setting = args.optString("setting", "").trim()
+                if (setting.isNotBlank()) tr("Меняю настройку $setting", "Changing setting $setting")
+                else tr("Меняю настройку устройства", "Changing device setting")
             }
             "run_shell_command" -> {
                 val command = args.optString("command", "").trim()

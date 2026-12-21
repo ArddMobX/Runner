@@ -79,6 +79,7 @@ import com.runner.app.ui.theme.RunnerTheme
 import com.runner.app.ui.theme.closeRespectingMotion
 import com.runner.app.ui.theme.openRespectingMotion
 import com.runner.app.util.ApplyLanguageSetting
+import com.runner.app.util.SharePayload
 import com.runner.app.util.tr
 import kotlinx.coroutines.launch
 
@@ -179,6 +180,10 @@ class MainActivity : ComponentActivity() {
         val sessionId = intent?.getStringExtra("SESSION_ID")
         if (!sessionId.isNullOrBlank()) {
             viewModel.openSession(sessionId)
+        }
+        val shared = SharePayload.extractFromIntent(this, intent)
+        if (shared != null) {
+            viewModel.enqueueSharedIntake(shared)
         }
     }
 
@@ -285,6 +290,13 @@ fun AppNavigation(viewModel: MainViewModel) {
     val trashState by viewModel.trashState.collectAsState()
     val uiMacros by viewModel.uiMacros.collectAsState()
     val recorderState by MacroRecorder.state.collectAsState()
+    val pendingSharedIntake by viewModel.pendingSharedIntake.collectAsState()
+
+    LaunchedEffect(pendingSharedIntake?.id) {
+        if (pendingSharedIntake != null && currentScreen != Screen.CHAT) {
+            currentScreen = Screen.CHAT
+        }
+    }
 
     LaunchedEffect(drawerState.isOpen) {
         if (drawerState.isOpen) {

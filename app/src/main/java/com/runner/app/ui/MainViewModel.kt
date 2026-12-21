@@ -22,6 +22,7 @@ import com.runner.app.util.PrefatoryText
 import com.runner.app.util.SecretRedactor
 import com.runner.app.util.ProjectInstructionsGenerator
 import com.runner.app.util.SetOfMarkOverlay
+import com.runner.app.util.SharedIntakePayload
 import com.runner.app.util.SomVisionPolicy
 import com.runner.app.util.TaskNotificationManager
 import com.runner.app.util.VoiceManager
@@ -490,7 +491,12 @@ private val EXTRA_CRITICAL_ARGS: Map<String, List<String>> = mapOf(
     "ui_click" to listOf("label"),
     "ui_long_click" to listOf("label"),
     "ui_type" to listOf("text"),
-    "ui_global_action" to listOf("action")
+    "ui_global_action" to listOf("action"),
+    "set_alarm" to listOf("label"),
+    "set_timer" to listOf("label"),
+    "calendar_create_event" to listOf("title", "start_time"),
+    "media_control" to listOf("action"),
+    "set_device_setting" to listOf("setting", "value")
 )
 
 /**
@@ -504,7 +510,10 @@ private val PAYLOAD_ARGS: Map<String, List<String>> = mapOf(
     // Текст, который агент печатает в чужое приложение, - такая же нагрузка:
     // он может быть прочитан из файла или буфера и содержать чужую ссылку,
     // сумму или адрес получателя.
-    "ui_type" to listOf("text")
+    "ui_type" to listOf("text"),
+    "calendar_create_event" to listOf("title", "description", "location"),
+    "set_alarm" to listOf("label"),
+    "set_timer" to listOf("label")
 )
 
 /** Все аргументы, которые участвуют в сверке с текстом плана. */
@@ -519,6 +528,9 @@ private val KNOWN_PLAN_TOOLS: Set<String> = setOf(
     "find_largest_files", "find_junk_files", "clipboard_read", "clipboard_write",
     "run_shell_command", "termux_run", "shizuku_run", "open_app", "open_url",
     "call_phone", "search_contacts", "web_search", "web_fetch",
+    // Системные нативные инструменты (часы, календарь, устройство, медиа)
+    "set_alarm", "set_timer", "calendar_list_events", "calendar_create_event",
+    "device_status", "media_control", "set_device_setting",
     // Live-инструменты: план Live-задачи тоже состоит из именованных шагов.
     "ui_inspect", "ui_click", "ui_long_click", "ui_type", "ui_scroll",
     "ui_global_action", "ui_wait", "ui_wait_for", "ui_target", "ui_finish"
@@ -761,7 +773,8 @@ private val UNTRUSTED_OUTPUT_TOOLS: Set<String> = setOf(
     "web_search",
     "web_fetch",
     "termux_run",
-    "shizuku_run"
+    "shizuku_run",
+    "calendar_list_events"
 )
 
 /**
@@ -1696,6 +1709,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Занято/всего для виджета хранилища на пустом экране (null - не удалось прочитать). */
     private val _storageStats = MutableStateFlow<ToolDispatcher.StorageStats?>(null)
     val storageStats: StateFlow<ToolDispatcher.StorageStats?> = _storageStats.asStateFlow()
+
+    /** Ожидающие данные из Android Share-sheet («Поделиться -> Runner»). */
+    private val _pendingSharedIntake = MutableStateFlow<SharedIntakePayload?>(null)
+    val pendingSharedIntake: StateFlow<SharedIntakePayload?> = _pendingSharedIntake.asStateFlow()
+
+    fun enqueueSharedIntake(payload: SharedIntakePayload) {
+        if (payload.isEmpty) return
+        _pendingSharedIntake.value = payload
+    }
+
+    fun consumeSharedIntake(id: Long) {
+        if (_pendingSharedIntake.value?.id == id) {
+            _pendingSharedIntake.value = null
+        }
+    }
 
     /** Версия приложения для нижней панели шторки. */
     val appVersion: String = try {
