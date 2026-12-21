@@ -224,6 +224,7 @@ import com.runner.app.ui.theme.bounceOnPress
 import com.runner.app.ui.theme.scrollToItemRespectingMotion
 import com.runner.app.util.AppLocale
 import com.runner.app.util.PluralUtils
+import com.runner.app.util.SharePayload
 import com.runner.app.util.tr
 import com.runner.app.ui.components.RunnerIcons
 
@@ -286,6 +287,30 @@ fun ChatScreen(
     var undoCandidate by remember { mutableStateOf<TrashStore.TrashEntry?>(null) }
 
     val inputState = rememberChatInputState()
+    val pendingSharedIntake by viewModel.pendingSharedIntake.collectAsState()
+    LaunchedEffect(pendingSharedIntake?.id) {
+        val payload = pendingSharedIntake ?: return@LaunchedEffect
+        if (payload.text.isNotBlank()) {
+            inputState.setText(SharePayload.mergeIntoDraft(inputState.text, payload.text))
+        }
+        if (payload.imageUris.isNotEmpty()) {
+            inputState.addImages(payload.imageUris)
+        }
+        if (payload.files.isNotEmpty()) {
+            inputState.addFiles(payload.files)
+        }
+        if (payload.rejectedCount > 0) {
+            Toast.makeText(
+                context,
+                tr(
+                    "Часть файлов не добавлена (неподдерживаемый формат или > 15 МБ): ${payload.rejectedCount}",
+                    "Some shared files were skipped (unsupported format or > 15 MB): ${payload.rejectedCount}"
+                ),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        viewModel.consumeSharedIntake(payload.id)
+    }
     val isEnglish = AppLocale.isEnglish
     val allCommands = remember(customCommands, isEnglish) {
         // Своя команда не должна перекрывать встроенную, даже если в базе
