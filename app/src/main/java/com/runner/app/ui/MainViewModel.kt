@@ -48,9 +48,12 @@ import com.runner.app.data.ModelRecommendations
 import com.runner.app.data.ProviderBalanceChecker
 import com.runner.app.data.ProviderBalanceResult
 import com.runner.app.data.UsageStore
+import com.runner.app.data.FallbackTrigger
 import com.runner.app.data.OpenAIClient
 import com.runner.app.data.Provider
+import com.runner.app.data.ProviderFallbackPolicy
 import com.runner.app.data.ProviderStore
+import com.runner.app.data.RateLimitStore
 import com.runner.app.data.ReasoningEffort
 import com.runner.app.data.ReasoningEffortPolicy
 import com.runner.app.data.SelectedFile
@@ -3046,6 +3049,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.id != _activeProviderId.value && it.isReady && it.activeModel.isNotBlank()
         }
 
+    fun setAutoFallbackEnabled(enabled: Boolean) {
+        updateAppSettings {
+            val normalizedOrder = ProviderFallbackPolicy.normalizeOrder(_providers.value, fallbackProviderOrder)
+            copy(
+                autoFallbackEnabled = enabled,
+                fallbackProviderOrder = normalizedOrder
+            )
+        }
+    }
+
+    fun toggleProviderInFallback(providerId: String, included: Boolean) {
+        updateAppSettings {
+            val updatedExcluded = if (included) {
+                fallbackExcludedProviderIds - providerId
+            } else {
+                fallbackExcludedProviderIds + providerId
+            }
+            copy(fallbackExcludedProviderIds = updatedExcluded)
+        }
+    }
+
+    fun moveFallbackProvider(providerId: String, delta: Int) {
+        updateAppSettings {
+            val newOrder = ProviderFallbackPolicy.moveInOrder(
+                allProviders = _providers.value,
+                currentOrder = fallbackProviderOrder,
+                providerId = providerId,
+                delta = delta,
+                activeProviderId = _activeProviderId.value
+            )
+            copy(fallbackProviderOrder = newOrder)
+        }
+    }
+
+    fun clearProviderCooldowns() {
+        RateLimitStore.clearAllCooldowns()
+    }
+
+    private fun backupCandidatesFor(
+        triedIds: Set<String>,
+        requiresVision: Boolean
+    ): List<Provider> {
+        val currentSettings = _settings.value
+        return ProviderFallbackPolicy.orderedBackupCandidates(
+            allProviders = _providers.value,
+            fallbackOrder = currentSettings.fallbackProviderOrder,
+            excludedIds = currentSettings.fallbackExcludedProviderIds,
+            triedIds = triedIds,
+            cooldownIds = RateLimitStore.activeCooldownIds(),
+            requiresVision = requiresVision
+        )
+    }
+
     /** Переключает провайдера и повторяет последнее сообщение пользователя без пересоздания промпта. */
     fun retryLastUserOnProvider(
         providerId: String,
@@ -4192,11 +4248,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        var planProvider = provider
+        var planModel = model
+        if (currentSettings.autoFallbackEnabled && RateLimitStore.activeCooldown(planProvider.id) != null) {
+            val backup = backupCandidatesFor(
+                triedIds = setOf(planProvider.id),
+                requiresVision = ProviderFallbackPolicy.conversationHasUserImages(planningMessages)
+            ).firstOrNull()
+            if (backup != null) {
+                planProvider = backup
+                planModel = backup.activeModel
+            }
+        }
+
         val metrics = GenerationMetrics()
         val result = apiClient.sendChatCompletion(
-            baseUrl = provider.baseUrl,
-            apiKey = provider.apiKey,
-            modelName = model,
+            baseUrl = planProvider.baseUrl,
+            apiKey = planProvider.apiKey,
+            modelName = planModel,
             messages = planningMessages,
             reverseProxyUrl = currentSettings.reverseProxyUrl,
             connectTimeoutSeconds = currentSettings.connectTimeoutSeconds,
@@ -4208,20 +4277,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             streaming = false,
             metrics = metrics,
             withTools = false,
-            providerKind = provider.kind,
-            officialDeepSeekHost = provider.isOfficialDeepSeekHost
+            providerKind = planProvider.kind,
+            officialDeepSeekHost = planProvider.isOfficialDeepSeekHost,
+            maxRetries = if (currentSettings.autoFallbackEnabled &&
+                backupCandidatesFor(setOf(planProvider.id), false).isNotEmpty()
+            ) 0 else OpenAIClient.MAX_RETRIES
         )
 
         val planPromptTokens = metrics.promptTokens ?: 0
         val planCompletionTokens = metrics.completionTokens ?: 0
         if (planPromptTokens + planCompletionTokens > 0) {
-            usageStore.record(provider, model, sessionId, planPromptTokens, planCompletionTokens)
+            usageStore.record(planProvider, planModel, sessionId, planPromptTokens, planCompletionTokens)
         }
 
         val planText = when (result) {
-            is AIResponseResult.TextResult -> result.text.trim()
+            is AIResponseResult.TextResult -> {
+                RateLimitStore.clearCooldown(planProvider.id)
+                result.text.trim()
+            }
             is AIResponseResult.Cancelled -> return null
             is AIResponseResult.Error -> {
+                if (currentSettings.autoFallbackEnabled) {
+                    val trigger = ProviderFallbackPolicy.classifyFailure(result)
+                    if (trigger != FallbackTrigger.NOT_FALLBACK_ELIGIBLE) {
+                        val reason = ProviderFallbackPolicy.shortReasonLabel(trigger, result.httpCode)
+                        val cooldownMs = ProviderFallbackPolicy.cooldownMillisFor(trigger, result.retryAfterMillis)
+                        RateLimitStore.markCooldown(planProvider.id, cooldownMs, reason, result.httpCode)
+                    }
+                }
                 // Ошибка планировщика в чат не выводится: молча переходим к прямому выполнению.
                 return null
             }
@@ -4381,91 +4464,179 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             currentSettings.maxSteps
         }
 
+        var activeProvider = provider
+        var activeModel = model
+
+        // Если основной провайдер уже на cooldown после недавнего 429/402/5xx —
+        // сразу начинаем с первого здорового резерва без лишнего провального запроса.
+        if (currentSettings.autoFallbackEnabled) {
+            val primaryCooldown = RateLimitStore.activeCooldown(activeProvider.id)
+            if (primaryCooldown != null) {
+                val requiresVision = ProviderFallbackPolicy.conversationHasUserImages(conversationJson)
+                val initialBackup = backupCandidatesFor(
+                    triedIds = setOf(activeProvider.id),
+                    requiresVision = requiresVision
+                ).firstOrNull()
+                if (initialBackup != null) {
+                    activeProvider = initialBackup
+                    activeModel = initialBackup.activeModel
+                    val secs = ((primaryCooldown.remainingMillis() + 999L) / 1000L).coerceAtLeast(1L)
+                    val note = tr(
+                        "${provider.name} на паузе (${primaryCooldown.reason}, ~${secs} с) → резерв: ${initialBackup.name} (${formatModelName(activeModel)})",
+                        "${provider.name} on cooldown (${primaryCooldown.reason}, ~${secs}s) → backup: ${initialBackup.name} (${formatModelName(activeModel)})"
+                    )
+                    CrashReportManager.log("Fallback", note)
+                    appendSystemInfo(note, null, forceError = false)
+                }
+            }
+        }
+
         while ((stepLimit <= 0 || step < stepLimit) && !stopRequested) {
             step++
-            _currentStatus.value = tr("Шаг $step · $model", "Step $step · $model")
-            _streamingReasoning.value = ""
+            val triedProviderIds = LinkedHashSet<String>()
+            lateinit var metrics: GenerationMetrics
+            lateinit var result: AIResponseResult
 
-            val metrics = GenerationMetrics()
-            val modelStartedAt = System.currentTimeMillis()
+            while (true) {
+                triedProviderIds.add(activeProvider.id)
+                val requiresVision = ProviderFallbackPolicy.conversationHasUserImages(conversationJson)
+                val hasBackupCandidate = currentSettings.autoFallbackEnabled &&
+                        backupCandidatesFor(triedProviderIds, requiresVision).isNotEmpty()
+                val attemptMaxRetries = if (hasBackupCandidate) 0 else OpenAIClient.MAX_RETRIES
 
-            val result = apiClient.sendChatCompletion(
-                baseUrl = provider.baseUrl,
-                apiKey = provider.apiKey,
-                modelName = model,
-                messages = conversationJson,
-                reverseProxyUrl = currentSettings.reverseProxyUrl,
-                connectTimeoutSeconds = currentSettings.connectTimeoutSeconds,
-                responseTimeoutSeconds = currentSettings.responseTimeoutSeconds,
-                customHeaders = currentSettings.customHeaders,
-                temperature = currentSettings.temperature.toDouble(),
-                maxTokens = currentSettings.maxOutputTokens,
-                streaming = true,
-                listener = object : OpenAIClient.StreamListener {
-                    override fun onTextDelta(delta: String) {
-                        _streamingText.value = _streamingText.value + delta
-                    }
+                _currentStatus.value = tr(
+                    "Шаг $step · ${formatModelName(activeModel)}",
+                    "Step $step · ${formatModelName(activeModel)}"
+                )
+                _streamingReasoning.value = ""
 
-                    override fun onReasoningDelta(delta: String) {
-                        // Держим только хвост: блок живой, а память не должна
-                        // расти от многотысячных рассуждений.
-                        _streamingReasoning.value =
-                            (_streamingReasoning.value + delta).takeLast(REASONING_LIVE_LIMIT)
-                    }
+                metrics = GenerationMetrics()
+                val modelStartedAt = System.currentTimeMillis()
 
-                    override fun onToolCallStarted(name: String) {
-                        _currentStatus.value = ToolDispatcher.actionTitle(name, "{}")
-                    }
+                val attemptResult = apiClient.sendChatCompletion(
+                    baseUrl = activeProvider.baseUrl,
+                    apiKey = activeProvider.apiKey,
+                    modelName = activeModel,
+                    messages = conversationJson,
+                    reverseProxyUrl = currentSettings.reverseProxyUrl,
+                    connectTimeoutSeconds = currentSettings.connectTimeoutSeconds,
+                    responseTimeoutSeconds = currentSettings.responseTimeoutSeconds,
+                    customHeaders = currentSettings.customHeaders,
+                    temperature = currentSettings.temperature.toDouble(),
+                    maxTokens = currentSettings.maxOutputTokens,
+                    streaming = true,
+                    listener = object : OpenAIClient.StreamListener {
+                        override fun onTextDelta(delta: String) {
+                            _streamingText.value = _streamingText.value + delta
+                        }
 
-                    override fun onRetry(message: String, delayMillis: Long) {
-                        // Запрос начнётся заново: частичный текст и размышления
-                        // от предыдущей попытки не должны смешиваться с новыми.
-                        _streamingText.value = ""
-                        _streamingReasoning.value = ""
-                        _currentStatus.value = tr(
-                            "Повтор через ${delayMillis / 1000} с · $message",
-                            "Retrying in ${delayMillis / 1000}s · $message"
+                        override fun onReasoningDelta(delta: String) {
+                            // Держим только хвост: блок живой, а память не должна
+                            // расти от многотысячных рассуждений.
+                            _streamingReasoning.value =
+                                (_streamingReasoning.value + delta).takeLast(REASONING_LIVE_LIMIT)
+                        }
+
+                        override fun onToolCallStarted(name: String) {
+                            _currentStatus.value = ToolDispatcher.actionTitle(name, "{}")
+                        }
+
+                        override fun onRetry(message: String, delayMillis: Long) {
+                            // Запрос начнётся заново: частичный текст и размышления
+                            // от предыдущей попытки не должны смешиваться с новыми.
+                            _streamingText.value = ""
+                            _streamingReasoning.value = ""
+                            _currentStatus.value = tr(
+                                "Повтор через ${delayMillis / 1000} с · $message",
+                                "Retrying in ${delayMillis / 1000}s · $message"
+                            )
+                        }
+                    },
+                    metrics = metrics,
+                    contextBudgetChars = currentSettings.contextBudgetChars,
+                    // Тип провайдера и признак официального хоста DeepSeek: от них
+                    // зависит, какие необязательные поля запроса безопасно слать.
+                    providerKind = activeProvider.kind,
+                    officialDeepSeekHost = activeProvider.isOfficialDeepSeekHost,
+                    // Объявляем только нужные инструменты: их схемы уходят в каждом
+                    // запросе и занимают заметную часть лимита токенов. null - все,
+                    // доступные в текущем режиме.
+                    toolNames = activeToolScope,
+                    // Управление экраном вне Live-режима не объявляем вообще.
+                    liveMode = currentSettings.liveModeEnabled,
+                    // Стоп должен работать и во время паузы между ретраями,
+                    // иначе кнопка «висит», а запрос всё равно уходит повторно.
+                    shouldStop = { stopRequested },
+                    forceThinking = forceThinking,
+                    reasoningEffort = resolveTurnReasoningEffort(activeProvider, activeModel, forceThinking),
+                    maxRetries = attemptMaxRetries
+                )
+
+                if (currentSettings.liveModeEnabled) {
+                    CrashReportManager.log(
+                        "Live",
+                        "Модель шаг $step (${activeProvider.name}): ${System.currentTimeMillis() - modelStartedAt} мс"
+                    )
+                }
+
+                metrics.promptTokens?.let { totalPromptTokens += it }
+                metrics.completionTokens?.let { totalCompletionTokens += it }
+                val stepPromptTokens = metrics.promptTokens ?: 0
+                val stepCompletionTokens = metrics.completionTokens ?: 0
+                if (stepPromptTokens + stepCompletionTokens > 0) {
+                    usageStore.record(
+                        provider = activeProvider,
+                        model = activeModel,
+                        sessionId = sessionId,
+                        promptTokens = stepPromptTokens,
+                        completionTokens = stepCompletionTokens
+                    )
+                }
+
+                if (attemptResult is AIResponseResult.TextResult || attemptResult is AIResponseResult.ToolCallsResult) {
+                    RateLimitStore.clearCooldown(activeProvider.id)
+                    result = attemptResult
+                    break
+                }
+
+                if (attemptResult is AIResponseResult.Error && currentSettings.autoFallbackEnabled && !stopRequested) {
+                    val trigger = ProviderFallbackPolicy.classifyFailure(attemptResult)
+                    if (trigger != FallbackTrigger.NOT_FALLBACK_ELIGIBLE) {
+                        val reasonLabel = ProviderFallbackPolicy.shortReasonLabel(trigger, attemptResult.httpCode)
+                        val cooldownMs = ProviderFallbackPolicy.cooldownMillisFor(trigger, attemptResult.retryAfterMillis)
+                        RateLimitStore.markCooldown(
+                            providerId = activeProvider.id,
+                            durationMillis = cooldownMs,
+                            reason = reasonLabel,
+                            httpCode = attemptResult.httpCode
                         )
+                        val nextProvider = backupCandidatesFor(
+                            triedIds = triedProviderIds,
+                            requiresVision = requiresVision
+                        ).firstOrNull()
+                        if (nextProvider != null) {
+                            val failedProvider = activeProvider
+                            activeProvider = nextProvider
+                            activeModel = nextProvider.activeModel
+                            _streamingText.value = ""
+                            _streamingReasoning.value = ""
+                            _currentStatus.value = tr(
+                                "Резерв: ${nextProvider.name} · ${formatModelName(activeModel)}",
+                                "Backup: ${nextProvider.name} · ${formatModelName(activeModel)}"
+                            )
+                            val switchNote = tr(
+                                "${failedProvider.name}: $reasonLabel → переключил на ${nextProvider.name} (${formatModelName(activeModel)})",
+                                "${failedProvider.name}: $reasonLabel → switched to ${nextProvider.name} (${formatModelName(activeModel)})"
+                            )
+                            CrashReportManager.log("Fallback", switchNote)
+                            appendSystemInfo(switchNote, null, forceError = false)
+                            continue
+                        }
                     }
-                },
-                metrics = metrics,
-                contextBudgetChars = currentSettings.contextBudgetChars,
-                // Тип провайдера и признак официального хоста DeepSeek: от них
-                // зависит, какие необязательные поля запроса безопасно слать.
-                providerKind = provider.kind,
-                officialDeepSeekHost = provider.isOfficialDeepSeekHost,
-                // Объявляем только нужные инструменты: их схемы уходят в каждом
-                // запросе и занимают заметную часть лимита токенов. null - все,
-                // доступные в текущем режиме.
-                toolNames = activeToolScope,
-                // Управление экраном вне Live-режима не объявляем вообще.
-                liveMode = currentSettings.liveModeEnabled,
-                // Стоп должен работать и во время паузы между ретраями,
-                // иначе кнопка «висит», а запрос всё равно уходит повторно.
-                shouldStop = { stopRequested },
-                forceThinking = forceThinking,
-                reasoningEffort = resolveTurnReasoningEffort(provider, model, forceThinking)
-            )
+                }
 
-            if (currentSettings.liveModeEnabled) {
-                CrashReportManager.log(
-                    "Live",
-                    "Модель шаг $step: ${System.currentTimeMillis() - modelStartedAt} мс"
-                )
-            }
-
-            metrics.promptTokens?.let { totalPromptTokens += it }
-            metrics.completionTokens?.let { totalCompletionTokens += it }
-            val stepPromptTokens = metrics.promptTokens ?: 0
-            val stepCompletionTokens = metrics.completionTokens ?: 0
-            if (stepPromptTokens + stepCompletionTokens > 0) {
-                usageStore.record(
-                    provider = provider,
-                    model = model,
-                    sessionId = sessionId,
-                    promptTokens = stepPromptTokens,
-                    completionTokens = stepCompletionTokens
-                )
+                result = attemptResult
+                break
             }
 
             val currentTaskTokens = totalPromptTokens + totalCompletionTokens
@@ -4718,7 +4889,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val somAllowed = currentSettings.liveModeEnabled &&
                             currentSettings.liveSetOfMarkEnabled &&
                             !somDisabledForTurn &&
-                            SomVisionPolicy.likelySupportsVision(model)
+                            SomVisionPolicy.likelySupportsVision(activeModel)
 
                     result.toolCalls.forEachIndexed { index, call ->
                         if (stopRequested || loopDetected) return@forEachIndexed
