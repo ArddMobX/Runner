@@ -118,6 +118,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -313,7 +314,13 @@ fun ChatInputBar(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
+
+    fun clearFocusAndHideIme() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
     val selectedImages = inputState.selectedImages
     val selectedFiles = inputState.selectedFiles
     val clipboardSnippets = inputState.clipboardSnippets
@@ -459,6 +466,7 @@ fun ChatInputBar(
             val uri = FileProvider.getUriForFile(context, authority, photoFile)
             currentCameraUriString = uri.toString()
             currentCameraPath = photoFile.absolutePath
+            clearFocusAndHideIme()
             cameraLauncher.launch(uri)
         } catch (e: Exception) {
             photoFile?.delete()
@@ -663,6 +671,7 @@ fun ChatInputBar(
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasPermission) {
+            clearFocusAndHideIme()
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return false
         }
@@ -1085,6 +1094,7 @@ fun ChatInputBar(
         AttachmentPickerSheet(
             onPickGallery = {
                 showAttachMenu = false
+                clearFocusAndHideIme()
                 imagePickerLauncher.launch("image/*")
             },
             onLaunchCamera = {
@@ -1093,6 +1103,7 @@ fun ChatInputBar(
             },
             onPickFile = {
                 showAttachMenu = false
+                clearFocusAndHideIme()
                 filePickerLauncher.launch(arrayOf("*/*"))
             },
             onDismiss = { showAttachMenu = false }

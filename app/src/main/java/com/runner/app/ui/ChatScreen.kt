@@ -128,7 +128,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.SpanStyle
@@ -304,6 +306,27 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val rootView = LocalView.current
+
+    fun dismissIme() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(rootView.windowToken, 0)
+    }
+
+    // Снимаем фокус и закрываем IME до сворачивания Activity в фон (Live-режим):
+    // иначе BasicTextField успевает попасть в onGloballyPositioned с живым hasFocus
+    // в момент обрыва IME-сессии и роняет CursorAnchorInfoController с NPE (b/313010266).
+    fun dismissImeAndMoveToBack() {
+        dismissIme()
+        val activity = context as? android.app.Activity ?: return
+        rootView.post {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                activity.moveTaskToBack(true)
+            }
+        }
+    }
     val dismissImeOnScrollUp = remember(keyboardController, focusManager) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -412,9 +435,9 @@ fun ChatScreen(
 
     fun sendAgentRequest(request: SlashCommandAgentRequest) {
         if (appSettings.liveModeEnabled) {
-            (context as? android.app.Activity)?.moveTaskToBack(true)
+            dismissIme()
         }
-        viewModel.sendMessage(
+        val started = viewModel.sendMessage(
             prompt = request.prompt,
             images = inputState.selectedImages,
             forceSearch = request.forceSearch || inputState.webSearch,
@@ -424,6 +447,9 @@ fun ChatScreen(
         )
         // Вложения уже ушли в запрос, в поле им делать нечего.
         inputState.clear()
+        if (started && appSettings.liveModeEnabled) {
+            dismissImeAndMoveToBack()
+        }
     }
 
     fun shareMarkdown(markdown: String) {
@@ -649,7 +675,10 @@ fun ChatScreen(
                         val hasAccessibility = RunnerAccessibilityService.isEnabled(context)
                         val hasOverlay = android.provider.Settings.canDrawOverlays(context)
                         if (hasAccessibility && hasOverlay) {
-                            MacroRecorder.startRecording(context, goHome = true)
+                            dismissIme()
+                            rootView.post {
+                                MacroRecorder.startRecording(context, goHome = true)
+                            }
                         } else {
                             showLivePermissionSheet = true
                         }
@@ -1752,7 +1781,7 @@ fun ChatScreen(
                         files = files
                     )
                     if (started && appSettings.liveModeEnabled) {
-                        (context as? android.app.Activity)?.moveTaskToBack(true)
+                        dismissImeAndMoveToBack()
                     }
                     started
                 },
@@ -1806,6 +1835,7 @@ fun ChatScreen(
                             }
                         )
                     } else {
+                        dismissIme()
                         micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 },
