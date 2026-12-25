@@ -9,6 +9,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.runner.app.service.AgentExecutionService
+import com.runner.app.service.AutomationRuntime
+import com.runner.app.service.AutomationScheduler
 import com.runner.app.service.MacroPlayResult
 import com.runner.app.service.MacroPlayer
 import com.runner.app.service.RunnerAccessibilityService
@@ -33,6 +35,10 @@ import com.runner.app.data.AIResponseResult
 import com.runner.app.data.ApiKeyPoolPolicy
 import com.runner.app.data.AppSettings
 import com.runner.app.data.AppThemeMode
+import com.runner.app.data.AutomationPolicy
+import com.runner.app.data.AutomationRule
+import com.runner.app.data.AutomationRunLog
+import com.runner.app.data.AutomationStore
 import com.runner.app.data.InstructionProfile
 import com.runner.app.data.ChatAttachment
 import com.runner.app.data.ChatRepository
@@ -1124,10 +1130,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore = SettingsStore(application)
     private val macroStore = MacroStore(application)
     private val mcpServerStore = McpServerStore(application)
+    private val automationStore = AutomationStore.get(application)
     private val usageStore = UsageStore.get(application)
     private val repository = ChatRepository(ChatDatabase.get(application).chatDao())
     val usageEvents = usageStore.events
     val uiMacros: StateFlow<List<UiMacro>> = macroStore.macros
+    val automationRules: StateFlow<List<AutomationRule>> = automationStore.rules
+    val automationLogs: StateFlow<List<AutomationRunLog>> = automationStore.logs
+    private val _automationTestingIds = MutableStateFlow<Set<String>>(emptySet())
+    val automationTestingIds: StateFlow<Set<String>> = _automationTestingIds.asStateFlow()
     private val apiClient = OpenAIClient()
     val voiceManager = VoiceManager(application)
     val hapticManager = HapticManager(application)
@@ -2841,6 +2852,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             ToolDispatcher.wrapUntrusted(outcome.text)
         }
+    }
+
+    // --- Автоматизации (Триггер -> Условия -> Действия) ---
+
+    fun saveAutomationRule(rule: AutomationRule): String? {
+        val error = AutomationPolicy.validateRule(rule)
+        if (error != null) return error
+        val saved = automationStore.upsert(rule)
+        AutomationScheduler.scheduleRule(getApplication(), saved)
+        return null
+    }
+
+    fun toggleAutomationRule(ruleId: String, enabled: Boolean) {
+        val updated = automationStore.setEnabled(ruleId, enabled) ?: return
+        if (updated.enabled) {
+            AutomationScheduler.scheduleRule(getApplication(), updated)
+        } else {
+            AutomationScheduler.cancelRule(getApplication(), ruleId)
+        }
+    }
+
+    fun deleteAutomationRule(ruleId: String) {
+        AutomationScheduler.cancelRule(getApplication(), ruleId)
+        automationStore.delete(ruleId)
+    }
+
+    fun testAutomationRule(
+        ruleId: String,
+        bypassConditions: Boolean = true,
+        onResult: (String) -> Unit = {}
+    ) {
+        if (ruleId in _automationTestingIds.value) return
+        viewModelScope.launch {
+            _automationTestingIds.value = _automationTestingIds.value + ruleId
+            try {
+                val log = AutomationRuntime.runRuleManually(
+                    context = getApplication(),
+                    ruleId = ruleId,
+                    bypassConditions = bypassConditions,
+                    bypassRateLimits = true
+                )
+                if (log != null) {
+                    onResult("${log.ruleName}: ${log.summary}")
+                }
+            } finally {
+                _automationTestingIds.value = _automationTestingIds.value - ruleId
+            }
+        }
+    }
+
+    fun clearAutomationLogs() {
+        automationStore.clearLogs()
     }
 
     // --- Команды истории и контекста ---

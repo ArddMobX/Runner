@@ -178,6 +178,7 @@ enum class SettingsInitialSection {
     MACROS,
     MEMORY,
     MCP,
+    AUTOMATIONS,
     PROFILES,
     TRASH,
     USAGE
@@ -194,6 +195,7 @@ internal sealed interface SettingsRoute {
     data object Macros : SettingsRoute
     data object Memory : SettingsRoute
     data object Mcp : SettingsRoute
+    data object Automations : SettingsRoute
     data object Access : SettingsRoute
     data object Security : SettingsRoute
     data object Appearance : SettingsRoute
@@ -224,6 +226,7 @@ internal fun buildInitialSettingsStack(
     initialSection == SettingsInitialSection.MACROS -> listOf(SettingsRoute.Macros)
     initialSection == SettingsInitialSection.MEMORY -> listOf(SettingsRoute.Memory)
     initialSection == SettingsInitialSection.MCP -> listOf(SettingsRoute.Mcp)
+    initialSection == SettingsInitialSection.AUTOMATIONS -> listOf(SettingsRoute.Automations)
     initialSection == SettingsInitialSection.PROFILES -> listOf(SettingsRoute.AgentBehavior)
     initialSection == SettingsInitialSection.TRASH -> listOf(SettingsRoute.Trash)
     initialSection == SettingsInitialSection.USAGE -> listOf(SettingsRoute.Usage)
@@ -273,6 +276,7 @@ fun SettingsScreen(
         SettingsRoute.Macros -> tr("Макросы", "Macros")
         SettingsRoute.Memory -> tr("Память о пользователе", "User memory")
         SettingsRoute.Mcp -> tr("MCP-серверы", "MCP servers")
+        SettingsRoute.Automations -> tr("Автоматизации", "Automations")
         SettingsRoute.Access -> tr("Доступы", "Permissions")
         SettingsRoute.Security -> tr("Безопасность", "Security")
         SettingsRoute.Appearance -> tr("Внешний вид", "Appearance")
@@ -381,6 +385,7 @@ fun SettingsScreen(
                     )
                     SettingsRoute.Memory -> MemoryScreen(viewModel)
                     SettingsRoute.Mcp -> McpScreen(viewModel)
+                    SettingsRoute.Automations -> AutomationsScreen(viewModel)
 
                     SettingsRoute.Access -> AccessSettings(viewModel, onOpenStorageSettings, onOpenAppSettings)
 
@@ -440,6 +445,10 @@ private fun SettingsRoot(
     val mcpServers by viewModel.mcpServers.collectAsState()
     val mcpActiveToolCount = remember(mcpServers) {
         mcpServers.filter { it.enabled }.sumOf { it.tools.size }
+    }
+    val automationRules by viewModel.automationRules.collectAsState()
+    val activeAutomationCount = remember(automationRules) {
+        automationRules.count { it.enabled }
     }
     val context = LocalContext.current
 
@@ -638,6 +647,21 @@ private fun SettingsRoot(
             keywords = "mcp мцп серверы инструменты tools sse http context7 home assistant n8n",
             icon = RunnerIcons.Functions,
             route = SettingsRoute.Mcp
+        ),
+        SearchableSetting(
+            title = tr("Автоматизации", "Automations"),
+            section = tr("Агент", "Agent"),
+            description = if (automationRules.isEmpty()) {
+                tr("Триггеры, условия и действия", "Triggers, conditions, and actions")
+            } else {
+                tr(
+                    "Активно: $activeAutomationCount из ${automationRules.size}",
+                    "Active: $activeAutomationCount of ${automationRules.size}"
+                )
+            },
+            keywords = "автоматизации правила триггеры расписание macrodroid tasker battery wifi auto",
+            icon = RunnerIcons.Schedule,
+            route = SettingsRoute.Automations
         ),
         SearchableSetting(
             title = tr("Разрешения и доступы", "Permissions & access"),
@@ -1157,6 +1181,20 @@ private fun SettingsRoot(
                 },
                 onClick = { onNavigate(SettingsRoute.Mcp) },
                 icon = RunnerIcons.Functions
+            )
+            SettingsDivider()
+            SettingsRow(
+                label = tr("Автоматизации", "Automations"),
+                value = if (automationRules.isEmpty()) {
+                    tr("Нет правил", "No rules")
+                } else {
+                    tr(
+                        "Активно: $activeAutomationCount из ${automationRules.size}",
+                        "Active: $activeAutomationCount of ${automationRules.size}"
+                    )
+                },
+                onClick = { onNavigate(SettingsRoute.Automations) },
+                icon = RunnerIcons.Schedule
             )
         }
 

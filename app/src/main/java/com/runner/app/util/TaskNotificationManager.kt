@@ -231,4 +231,65 @@ object TaskNotificationManager {
         notificationManager.cancel(NOTIFICATION_ID_CONFIRMATION)
         notificationManager.cancel(NOTIFICATION_ID_FAILED)
     }
+
+    private const val CHANNEL_AUTOMATIONS = "runner_automations"
+
+    fun notifyAutomation(
+        context: Context,
+        ruleId: String,
+        title: String,
+        body: String
+    ): Boolean {
+        if (!canPostNotifications(context)) return false
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_AUTOMATIONS,
+                tr("Автоматизации", "Automations"),
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = tr(
+                    "Уведомления от настроенных правил автоматизации Runner",
+                    "Notifications sent by your Runner automation rules"
+                )
+            }
+            notificationManager.createNotificationChannel(channel)
+        }
+
+        val notifId = 4000 + ((ruleId.hashCode() and 0x7FFFFFFF) % 900)
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val privateMode = hidePreviews(context)
+        val safeTitle = if (privateMode) {
+            tr("Автоматизация Runner", "Runner automation")
+        } else {
+            SecretRedactor.redact(title).trim().ifBlank { tr("Автоматизация Runner", "Runner automation") }
+        }
+        val safeBody = if (privateMode) {
+            tr("Правило выполнено", "Automation rule executed")
+        } else {
+            SecretRedactor.redact(body).trim().ifBlank { tr("Правило выполнено", "Automation rule executed") }
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_AUTOMATIONS)
+            .setSmallIcon(R.drawable.ic_qs_runner)
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody.take(150))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(safeBody.take(1000)))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        notificationManager.notify(notifId, notification)
+        return true
+    }
 }

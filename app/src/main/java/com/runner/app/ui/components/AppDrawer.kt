@@ -167,11 +167,13 @@ fun AppDrawerContent(
     macrosCount: Int = 0,
     memoryCount: Int = 0,
     mcpToolsCount: Int = 0,
+    automationsCount: Int = 0,
     trashCount: Int = 0,
     onOpenCommands: () -> Unit = {},
     onOpenMacros: () -> Unit = {},
     onOpenMemory: () -> Unit = {},
     onOpenMcp: () -> Unit = {},
+    onOpenAutomations: () -> Unit = {},
     onOpenProfiles: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onOpenUsage: () -> Unit = {},
@@ -298,6 +300,15 @@ fun AppDrawerContent(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenMcp()
+                        }
+                    )
+                    DrawerShortcutRow(
+                        icon = RunnerIcons.Schedule,
+                        label = tr("Автоматизации", "Automations"),
+                        badge = if (automationsCount > 0) automationsCount.toString() else null,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenAutomations()
                         }
                     )
                     DrawerShortcutRow(

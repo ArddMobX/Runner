@@ -291,6 +291,7 @@ fun AppNavigation(viewModel: MainViewModel) {
     val uiMacros by viewModel.uiMacros.collectAsState()
     val userMemories by viewModel.userMemories.collectAsState()
     val mcpServers by viewModel.mcpServers.collectAsState()
+    val automationRules by viewModel.automationRules.collectAsState()
     val recorderState by MacroRecorder.state.collectAsState()
     val pendingSharedIntake by viewModel.pendingSharedIntake.collectAsState()
 
@@ -474,6 +475,7 @@ fun AppNavigation(viewModel: MainViewModel) {
                                 it.enabled && (it.profileId.isEmpty() || it.profileId == appSettings.activeInstructionProfileId)
                             },
                             mcpToolsCount = mcpServers.filter { it.enabled }.sumOf { it.tools.size },
+                            automationsCount = automationRules.count { it.enabled },
                             trashCount = trashState.count,
                             onOpenCommands = {
                                 scope.launch { drawerState.closeRespectingMotion() }
@@ -497,6 +499,12 @@ fun AppNavigation(viewModel: MainViewModel) {
                                 scope.launch { drawerState.closeRespectingMotion() }
                                 pendingProviderId = null
                                 pendingSettingsSection = SettingsInitialSection.MCP
+                                currentScreen = Screen.SETTINGS
+                            },
+                            onOpenAutomations = {
+                                scope.launch { drawerState.closeRespectingMotion() }
+                                pendingProviderId = null
+                                pendingSettingsSection = SettingsInitialSection.AUTOMATIONS
                                 currentScreen = Screen.SETTINGS
                             },
                             onOpenProfiles = {
@@ -554,6 +562,11 @@ fun AppNavigation(viewModel: MainViewModel) {
                 onOpenMcp = {
                     pendingProviderId = null
                     pendingSettingsSection = SettingsInitialSection.MCP
+                    currentScreen = Screen.SETTINGS
+                },
+                onOpenAutomations = {
+                    pendingProviderId = null
+                    pendingSettingsSection = SettingsInitialSection.AUTOMATIONS
                     currentScreen = Screen.SETTINGS
                 },
                 onOpenStorageSettings = { openStorageSettings(context) }

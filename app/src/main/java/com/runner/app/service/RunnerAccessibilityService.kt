@@ -94,12 +94,18 @@ class RunnerAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        runCatching { AutomationRuntime.start(this) }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
-        if (pkg.isNotBlank()) lastEventPackage = pkg
+        if (pkg.isNotBlank()) {
+            lastEventPackage = pkg
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                runCatching { AutomationRuntime.onAppForegrounded(this, pkg) }
+            }
+        }
         lastEventAtMs = SystemClock.uptimeMillis()
         if (MacroRecorder.isRecordingActive()) {
             val metrics = resources.displayMetrics

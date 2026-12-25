@@ -244,6 +244,7 @@ fun ChatScreen(
     onOpenMacros: () -> Unit = {},
     onOpenMemory: () -> Unit = {},
     onOpenMcp: () -> Unit = {},
+    onOpenAutomations: () -> Unit = {},
     onOpenStorageSettings: () -> Unit
 ) {
     val messages by viewModel.messages.collectAsState()
@@ -665,6 +666,10 @@ fun ChatScreen(
             }
             "mcp" -> {
                 onOpenMcp()
+                true
+            }
+            "auto" -> {
+                onOpenAutomations()
                 true
             }
             "status" -> {

@@ -39,6 +39,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
@@ -149,6 +150,23 @@
         <receiver
             android:name=".service.TermuxResultReceiver"
             android:exported="false" />
+
+        <!-- Внутренние будильники расписания автоматизаций (неэкспортируемый). -->
+        <receiver
+            android:name=".service.AutomationReceiver"
+            android:exported="false" />
+
+        <!-- Восстановление расписаний автоматизаций после перезагрузки и смены времени. -->
+        <receiver
+            android:name=".service.AutomationBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Служба специальных возможностей для Live-режима агента Runner -->
         <service
