@@ -2973,6 +2973,7 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
     val providers by viewModel.providers.collectAsState()
     val activeProviderId by viewModel.activeProviderId.collectAsState()
     val cooldowns by RateLimitStore.cooldowns.collectAsState()
+    val modelCooldowns by RateLimitStore.modelCooldowns.collectAsState()
 
     val normalizedOrder = remember(providers, appSettings.fallbackProviderOrder) {
         ProviderFallbackPolicy.normalizeOrder(providers, appSettings.fallbackProviderOrder)
@@ -2986,6 +2987,8 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
     }
     val nowMs = System.currentTimeMillis()
     val activeCooldownEntries = cooldowns.values.filter { it.isActive(nowMs) }
+    val activeModelCooldownEntries = modelCooldowns.values.filter { it.isActive(nowMs) }
+    val totalActiveCooldowns = activeCooldownEntries.size + activeModelCooldownEntries.size
 
     SettingsGroup(tr("Резервное переключение", "Auto-fallback")) {
         Row(
@@ -3005,8 +3008,8 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = tr(
-                        "При 429, нехватке баланса (402), 5xx или сбое сети подхватит следующий провайдер из списка.",
-                        "Automatically switches to the next backup provider on 429, 402 balance, 5xx, or network timeout."
+                        "При 429 или 503 сначала подхватит запасную модель на том же провайдере, а затем следующий резервный провайдер.",
+                        "On 429 or 503, tries a backup model on the same provider first, then falls over to the next backup provider."
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
@@ -3026,8 +3029,8 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
             if (readyBackups.isEmpty()) {
                 Text(
                     text = tr(
-                        "Добавьте API-ключ и модель ещё хотя бы одному провайдеру, чтобы резерв мог подхватить задачу.",
-                        "Configure an API key and model on at least one more provider so fallback has a backup target."
+                        "Внутри активного провайдера авто-переключение моделей уже работает (цепочка настраивается в карточке провайдера). Добавьте ещё одного провайдера, чтобы работал резерв между разными API.",
+                        "Intra-provider model fallback is already active (configure its order in the provider screen). Add another provider to also enable cross-provider backup."
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
@@ -3042,6 +3045,7 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                     if (included) priorityCounter++
                     val priorityBadge = if (included) "#$priorityCounter" else "—"
                     val cooldown = cooldowns[backup.id]?.takeIf { it.isActive(nowMs) }
+                    val backupModelCooldowns = activeModelCooldownEntries.filter { it.providerId == backup.id }
 
                     Row(
                         modifier = Modifier
@@ -3127,6 +3131,26 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            } else if (backupModelCooldowns.isNotEmpty()) {
+                                val firstMc = backupModelCooldowns.first()
+                                val remainingSec = ((firstMc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                                Text(
+                                    text = if (backupModelCooldowns.size == 1) {
+                                        tr(
+                                            "Пауза модели ${formatModelName(firstMc.modelId)} (~${remainingSec} с)",
+                                            "Model cooldown: ${formatModelName(firstMc.modelId)} (~${remainingSec}s)"
+                                        )
+                                    } else {
+                                        tr(
+                                            "На паузе моделей: ${backupModelCooldowns.size}",
+                                            "${backupModelCooldowns.size} models on cooldown"
+                                        )
+                                    },
+                                    color = StatusWarning,
+                                    fontSize = TypeScale.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
@@ -3163,8 +3187,34 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                 }
             }
 
-            if (activeCooldownEntries.isNotEmpty()) {
+            if (totalActiveCooldowns > 0) {
                 SettingsDivider()
+                if (activeModelCooldownEntries.isNotEmpty()) {
+                    val summaryRu = activeModelCooldownEntries.take(2).joinToString(", ") { mc ->
+                        val sec = ((mc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                        "${formatModelName(mc.modelId)} (~${sec} с)"
+                    }
+                    val summaryEn = activeModelCooldownEntries.take(2).joinToString(", ") { mc ->
+                        val sec = ((mc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                        "${formatModelName(mc.modelId)} (~${sec}s)"
+                    }
+                    val suffix = if (activeModelCooldownEntries.size > 2) {
+                        " +${activeModelCooldownEntries.size - 2}"
+                    } else {
+                        ""
+                    }
+                    Text(
+                        text = tr(
+                            "Модели на паузе: $summaryRu$suffix",
+                            "Models on cooldown: $summaryEn$suffix"
+                        ),
+                        color = StatusWarning,
+                        fontSize = TypeScale.caption,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp)
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3181,8 +3231,8 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = tr(
-                            "Сбросить активные паузы (${activeCooldownEntries.size})",
-                            "Reset active cooldowns (${activeCooldownEntries.size})"
+                            "Сбросить активные паузы ($totalActiveCooldowns)",
+                            "Reset active cooldowns ($totalActiveCooldowns)"
                         ),
                         color = StatusWarning,
                         fontSize = TypeScale.caption,

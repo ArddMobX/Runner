@@ -3478,6 +3478,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         RateLimitStore.clearAllCooldowns()
     }
 
+    /**
+     * Добавляет или убирает модель из пользовательской цепочки резерва провайдера.
+     * Возвращает false, если список уже достиг лимита [ProviderFallbackPolicy.MAX_CUSTOM_FALLBACK_MODELS].
+     */
+    fun toggleFallbackModel(providerId: String, modelId: String): Boolean {
+        val provider = _providers.value.firstOrNull { it.id == providerId } ?: return false
+        val cleanId = modelId.removePrefix("models/").trim()
+        if (cleanId.isBlank()) return false
+        val norm = RateLimitStore.normalizeModelId(cleanId)
+        if (norm == RateLimitStore.normalizeModelId(provider.activeModel)) return false
+
+        val current = provider.fallbackModels.toMutableList()
+        val existingIdx = current.indexOfFirst { RateLimitStore.normalizeModelId(it) == norm }
+        if (existingIdx >= 0) {
+            current.removeAt(existingIdx)
+        } else {
+            if (current.size >= ProviderFallbackPolicy.MAX_CUSTOM_FALLBACK_MODELS) return false
+            current.add(cleanId)
+        }
+        saveProvider(provider.copy(fallbackModels = current))
+        return true
+    }
+
+    fun moveFallbackModel(providerId: String, modelId: String, delta: Int) {
+        if (delta == 0) return
+        val provider = _providers.value.firstOrNull { it.id == providerId } ?: return
+        val norm = RateLimitStore.normalizeModelId(modelId)
+        val current = provider.fallbackModels.toMutableList()
+        val idx = current.indexOfFirst { RateLimitStore.normalizeModelId(it) == norm }
+        val targetIdx = idx + delta
+        if (idx < 0 || targetIdx !in current.indices) return
+        val moved = current[idx]
+        current[idx] = current[targetIdx]
+        current[targetIdx] = moved
+        saveProvider(provider.copy(fallbackModels = current))
+    }
+
+    fun clearFallbackModels(providerId: String) {
+        val provider = _providers.value.firstOrNull { it.id == providerId } ?: return
+        if (provider.fallbackModels.isEmpty()) return
+        saveProvider(provider.copy(fallbackModels = emptyList()))
+    }
+
+    private fun backupModelsFor(
+        provider: Provider,
+        currentModel: String,
+        triedModels: Set<String>,
+        requiresVision: Boolean
+    ): List<String> = ProviderFallbackPolicy.orderedBackupModelsForProvider(
+        provider = provider,
+        currentModel = currentModel,
+        triedModels = triedModels,
+        cooldownModels = RateLimitStore.activeModelCooldownIds(provider.id),
+        requiresVision = requiresVision
+    )
+
     private fun backupCandidatesFor(
         triedIds: Set<String>,
         requiresVision: Boolean
@@ -3491,6 +3547,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cooldownIds = RateLimitStore.activeCooldownIds(),
             requiresVision = requiresVision
         )
+    }
+
+    /**
+     * Подбирает следующую здоровую пару (провайдер, модель) среди резервных провайдеров.
+     * Если основная модель резервного провайдера сейчас на паузе или не поддерживает Vision,
+     * автоматически выбирает его доступную резервную модель.
+     */
+    private fun nextBackupTarget(
+        triedProviderIds: Set<String>,
+        requiresVision: Boolean
+    ): Pair<Provider, String>? {
+        val candidates = backupCandidatesFor(
+            triedIds = triedProviderIds,
+            requiresVision = false
+        )
+        for (candidate in candidates) {
+            val targetModel = ProviderFallbackPolicy.bestAvailableModelForProvider(
+                provider = candidate,
+                triedModels = emptySet(),
+                cooldownModels = RateLimitStore.activeModelCooldownIds(candidate.id),
+                requiresVision = requiresVision
+            )
+            if (targetModel != null) return candidate to targetModel
+        }
+        return null
     }
 
     /** Переключает провайдера и повторяет последнее сообщение пользователя без пересоздания промпта. */
@@ -3527,9 +3608,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             provider.models + ModelInfo(id = modelId)
         }
+        val selectedNorm = RateLimitStore.normalizeModelId(modelId)
+        val updatedFallbacks = provider.fallbackModels.filterNot {
+            RateLimitStore.normalizeModelId(it) == selectedNorm
+        }
 
         _providers.value = providerStore.upsert(
-            provider.copy(models = models, selectedModel = modelId)
+            provider.copy(
+                models = models,
+                selectedModel = modelId,
+                fallbackModels = updatedFallbacks
+            )
         )
         providerStore.setActiveProviderId(providerId)
         _activeProviderId.value = providerId
@@ -4643,18 +4732,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         var planProvider = provider
         var planModel = model
-        if (currentSettings.autoFallbackEnabled && RateLimitStore.activeCooldown(planProvider.id) != null) {
-            val backup = backupCandidatesFor(
-                triedIds = setOf(planProvider.id),
-                requiresVision = ProviderFallbackPolicy.conversationHasUserImages(planningMessages)
-            ).firstOrNull()
-            if (backup != null) {
-                planProvider = backup
-                planModel = backup.activeModel
+        val planRequiresVision = ProviderFallbackPolicy.conversationHasUserImages(planningMessages)
+        if (currentSettings.autoFallbackEnabled) {
+            if (RateLimitStore.activeCooldown(planProvider.id) != null) {
+                val backupTarget = nextBackupTarget(
+                    triedProviderIds = setOf(planProvider.id),
+                    requiresVision = planRequiresVision
+                )
+                if (backupTarget != null) {
+                    planProvider = backupTarget.first
+                    planModel = backupTarget.second
+                }
+            } else if (RateLimitStore.activeModelCooldown(planProvider.id, planModel) != null) {
+                val backupModel = backupModelsFor(
+                    provider = planProvider,
+                    currentModel = planModel,
+                    triedModels = emptySet(),
+                    requiresVision = planRequiresVision
+                ).firstOrNull()
+                if (backupModel != null) {
+                    planModel = backupModel
+                } else {
+                    val backupTarget = nextBackupTarget(
+                        triedProviderIds = setOf(planProvider.id),
+                        requiresVision = planRequiresVision
+                    )
+                    if (backupTarget != null) {
+                        planProvider = backupTarget.first
+                        planModel = backupTarget.second
+                    }
+                }
             }
         }
 
         val metrics = GenerationMetrics()
+        val hasPlanBackup = currentSettings.autoFallbackEnabled && (
+            backupModelsFor(planProvider, planModel, emptySet(), planRequiresVision).isNotEmpty() ||
+                nextBackupTarget(setOf(planProvider.id), planRequiresVision) != null
+            )
         val result = apiClient.sendChatCompletion(
             baseUrl = planProvider.baseUrl,
             apiKey = planProvider.apiKey,
@@ -4672,9 +4787,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             withTools = false,
             providerKind = planProvider.kind,
             officialDeepSeekHost = planProvider.isOfficialDeepSeekHost,
-            maxRetries = if (currentSettings.autoFallbackEnabled &&
-                backupCandidatesFor(setOf(planProvider.id), false).isNotEmpty()
-            ) 0 else OpenAIClient.MAX_RETRIES
+            maxRetries = if (hasPlanBackup) 0 else OpenAIClient.MAX_RETRIES
         )
 
         val planPromptTokens = metrics.promptTokens ?: 0
@@ -4685,6 +4798,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val planText = when (result) {
             is AIResponseResult.TextResult -> {
+                RateLimitStore.clearModelCooldown(planProvider.id, planModel)
                 RateLimitStore.clearCooldown(planProvider.id)
                 result.text.trim()
             }
@@ -4695,7 +4809,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (trigger != FallbackTrigger.NOT_FALLBACK_ELIGIBLE) {
                         val reason = ProviderFallbackPolicy.shortReasonLabel(trigger, result.httpCode)
                         val cooldownMs = ProviderFallbackPolicy.cooldownMillisFor(trigger, result.retryAfterMillis)
-                        RateLimitStore.markCooldown(planProvider.id, cooldownMs, reason, result.httpCode)
+                        if (ProviderFallbackPolicy.isModelScopedFailure(trigger)) {
+                            RateLimitStore.markModelCooldown(
+                                providerId = planProvider.id,
+                                modelId = planModel,
+                                durationMillis = cooldownMs,
+                                reason = reason,
+                                httpCode = result.httpCode
+                            )
+                        } else {
+                            RateLimitStore.markCooldown(planProvider.id, cooldownMs, reason, result.httpCode)
+                        }
                     }
                 }
                 // Ошибка планировщика в чат не выводится: молча переходим к прямому выполнению.
@@ -4860,26 +4984,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var activeProvider = provider
         var activeModel = model
 
-        // Если основной провайдер уже на cooldown после недавнего 429/402/5xx —
-        // сразу начинаем с первого здорового резерва без лишнего провального запроса.
+        // Если основной провайдер или его текущая модель уже на cooldown после недавнего
+        // 429/402/5xx — сразу начинаем со здоровой запасной модели или резервного провайдера.
         if (currentSettings.autoFallbackEnabled) {
-            val primaryCooldown = RateLimitStore.activeCooldown(activeProvider.id)
-            if (primaryCooldown != null) {
-                val requiresVision = ProviderFallbackPolicy.conversationHasUserImages(conversationJson)
-                val initialBackup = backupCandidatesFor(
-                    triedIds = setOf(activeProvider.id),
+            val requiresVision = ProviderFallbackPolicy.conversationHasUserImages(conversationJson)
+            val providerCooldown = RateLimitStore.activeCooldown(activeProvider.id)
+            if (providerCooldown != null) {
+                val backupTarget = nextBackupTarget(
+                    triedProviderIds = setOf(activeProvider.id),
                     requiresVision = requiresVision
-                ).firstOrNull()
-                if (initialBackup != null) {
-                    activeProvider = initialBackup
-                    activeModel = initialBackup.activeModel
-                    val secs = ((primaryCooldown.remainingMillis() + 999L) / 1000L).coerceAtLeast(1L)
+                )
+                if (backupTarget != null) {
+                    activeProvider = backupTarget.first
+                    activeModel = backupTarget.second
+                    val secs = ((providerCooldown.remainingMillis() + 999L) / 1000L).coerceAtLeast(1L)
                     val note = tr(
-                        "${provider.name} на паузе (${primaryCooldown.reason}, ~${secs} с) → резерв: ${initialBackup.name} (${formatModelName(activeModel)})",
-                        "${provider.name} on cooldown (${primaryCooldown.reason}, ~${secs}s) → backup: ${initialBackup.name} (${formatModelName(activeModel)})"
+                        "${provider.name} на паузе (${providerCooldown.reason}, ~${secs} с) → резерв: ${activeProvider.name} (${formatModelName(activeModel)})",
+                        "${provider.name} on cooldown (${providerCooldown.reason}, ~${secs}s) → backup: ${activeProvider.name} (${formatModelName(activeModel)})"
                     )
                     CrashReportManager.log("Fallback", note)
                     appendSystemInfo(note, null, forceError = false)
+                }
+            } else {
+                val modelCooldown = RateLimitStore.activeModelCooldown(activeProvider.id, activeModel)
+                if (modelCooldown != null) {
+                    val secs = ((modelCooldown.remainingMillis() + 999L) / 1000L).coerceAtLeast(1L)
+                    val backupModel = backupModelsFor(
+                        provider = activeProvider,
+                        currentModel = activeModel,
+                        triedModels = emptySet(),
+                        requiresVision = requiresVision
+                    ).firstOrNull()
+                    if (backupModel != null) {
+                        val pausedModel = activeModel
+                        activeModel = backupModel
+                        val note = tr(
+                            "${formatModelName(pausedModel)} на паузе (${modelCooldown.reason}, ~${secs} с) → ${formatModelName(activeModel)} (${activeProvider.name})",
+                            "${formatModelName(pausedModel)} on cooldown (${modelCooldown.reason}, ~${secs}s) → ${formatModelName(activeModel)} (${activeProvider.name})"
+                        )
+                        CrashReportManager.log("Fallback", note)
+                        appendSystemInfo(note, null, forceError = false)
+                    } else {
+                        val backupTarget = nextBackupTarget(
+                            triedProviderIds = setOf(activeProvider.id),
+                            requiresVision = requiresVision
+                        )
+                        if (backupTarget != null) {
+                            activeProvider = backupTarget.first
+                            activeModel = backupTarget.second
+                            val note = tr(
+                                "${formatModelName(model)} на паузе (${modelCooldown.reason}, ~${secs} с) → резерв: ${activeProvider.name} (${formatModelName(activeModel)})",
+                                "${formatModelName(model)} on cooldown (${modelCooldown.reason}, ~${secs}s) → backup: ${activeProvider.name} (${formatModelName(activeModel)})"
+                            )
+                            CrashReportManager.log("Fallback", note)
+                            appendSystemInfo(note, null, forceError = false)
+                        }
+                    }
                 }
             }
         }
@@ -4887,15 +5047,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         while ((stepLimit <= 0 || step < stepLimit) && !stopRequested) {
             step++
             val triedProviderIds = LinkedHashSet<String>()
+            val triedModelsByProvider = HashMap<String, MutableSet<String>>()
             lateinit var metrics: GenerationMetrics
             lateinit var result: AIResponseResult
 
             while (true) {
-                triedProviderIds.add(activeProvider.id)
+                val triedModelsForCurrent = triedModelsByProvider
+                    .getOrPut(activeProvider.id) { LinkedHashSet() }
+                triedModelsForCurrent.add(activeModel)
                 val requiresVision = ProviderFallbackPolicy.conversationHasUserImages(conversationJson)
-                val hasBackupCandidate = currentSettings.autoFallbackEnabled &&
-                        backupCandidatesFor(triedProviderIds, requiresVision).isNotEmpty()
-                val attemptMaxRetries = if (hasBackupCandidate) 0 else OpenAIClient.MAX_RETRIES
+                val hasBackupModel = currentSettings.autoFallbackEnabled &&
+                    backupModelsFor(
+                        provider = activeProvider,
+                        currentModel = activeModel,
+                        triedModels = triedModelsForCurrent,
+                        requiresVision = requiresVision
+                    ).isNotEmpty()
+                val hasBackupProvider = currentSettings.autoFallbackEnabled &&
+                    nextBackupTarget(
+                        triedProviderIds = triedProviderIds + activeProvider.id,
+                        requiresVision = requiresVision
+                    ) != null
+                val attemptMaxRetries = if (hasBackupModel || hasBackupProvider) 0 else OpenAIClient.MAX_RETRIES
 
                 _currentStatus.value = tr(
                     "Шаг $step · ${formatModelName(activeModel)}",
@@ -4987,6 +5160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if (attemptResult is AIResponseResult.TextResult || attemptResult is AIResponseResult.ToolCallsResult) {
+                    RateLimitStore.clearModelCooldown(activeProvider.id, activeModel)
                     RateLimitStore.clearCooldown(activeProvider.id)
                     result = attemptResult
                     break
@@ -4997,29 +5171,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (trigger != FallbackTrigger.NOT_FALLBACK_ELIGIBLE) {
                         val reasonLabel = ProviderFallbackPolicy.shortReasonLabel(trigger, attemptResult.httpCode)
                         val cooldownMs = ProviderFallbackPolicy.cooldownMillisFor(trigger, attemptResult.retryAfterMillis)
-                        RateLimitStore.markCooldown(
-                            providerId = activeProvider.id,
-                            durationMillis = cooldownMs,
-                            reason = reasonLabel,
-                            httpCode = attemptResult.httpCode
-                        )
-                        val nextProvider = backupCandidatesFor(
-                            triedIds = triedProviderIds,
+                        val modelScoped = ProviderFallbackPolicy.isModelScopedFailure(trigger)
+
+                        if (modelScoped) {
+                            RateLimitStore.markModelCooldown(
+                                providerId = activeProvider.id,
+                                modelId = activeModel,
+                                durationMillis = cooldownMs,
+                                reason = reasonLabel,
+                                httpCode = attemptResult.httpCode
+                            )
+                            val nextModel = backupModelsFor(
+                                provider = activeProvider,
+                                currentModel = activeModel,
+                                triedModels = triedModelsForCurrent,
+                                requiresVision = requiresVision
+                            ).firstOrNull()
+                            if (nextModel != null) {
+                                val failedModel = activeModel
+                                activeModel = nextModel
+                                _streamingText.value = ""
+                                _streamingReasoning.value = ""
+                                _currentStatus.value = tr(
+                                    "Резерв: ${formatModelName(nextModel)} · ${activeProvider.name}",
+                                    "Backup: ${formatModelName(nextModel)} · ${activeProvider.name}"
+                                )
+                                val switchNote = tr(
+                                    "${formatModelName(failedModel)} (${activeProvider.name}): $reasonLabel → переключил на ${formatModelName(nextModel)}",
+                                    "${formatModelName(failedModel)} (${activeProvider.name}): $reasonLabel → switched to ${formatModelName(nextModel)}"
+                                )
+                                CrashReportManager.log("Fallback", switchNote)
+                                appendSystemInfo(switchNote, null, forceError = false)
+                                continue
+                            }
+                        } else {
+                            RateLimitStore.markCooldown(
+                                providerId = activeProvider.id,
+                                durationMillis = cooldownMs,
+                                reason = reasonLabel,
+                                httpCode = attemptResult.httpCode
+                            )
+                        }
+
+                        triedProviderIds.add(activeProvider.id)
+                        val backupTarget = nextBackupTarget(
+                            triedProviderIds = triedProviderIds,
                             requiresVision = requiresVision
-                        ).firstOrNull()
-                        if (nextProvider != null) {
+                        )
+                        if (backupTarget != null) {
                             val failedProvider = activeProvider
-                            activeProvider = nextProvider
-                            activeModel = nextProvider.activeModel
+                            activeProvider = backupTarget.first
+                            activeModel = backupTarget.second
                             _streamingText.value = ""
                             _streamingReasoning.value = ""
                             _currentStatus.value = tr(
-                                "Резерв: ${nextProvider.name} · ${formatModelName(activeModel)}",
-                                "Backup: ${nextProvider.name} · ${formatModelName(activeModel)}"
+                                "Резерв: ${activeProvider.name} · ${formatModelName(activeModel)}",
+                                "Backup: ${activeProvider.name} · ${formatModelName(activeModel)}"
                             )
                             val switchNote = tr(
-                                "${failedProvider.name}: $reasonLabel → переключил на ${nextProvider.name} (${formatModelName(activeModel)})",
-                                "${failedProvider.name}: $reasonLabel → switched to ${nextProvider.name} (${formatModelName(activeModel)})"
+                                "${failedProvider.name}: $reasonLabel → переключил на ${activeProvider.name} (${formatModelName(activeModel)})",
+                                "${failedProvider.name}: $reasonLabel → switched to ${activeProvider.name} (${formatModelName(activeModel)})"
                             )
                             CrashReportManager.log("Fallback", switchNote)
                             appendSystemInfo(switchNote, null, forceError = false)

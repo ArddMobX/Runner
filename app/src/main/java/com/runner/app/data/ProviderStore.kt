@@ -50,7 +50,8 @@ data class Provider(
     val baseUrl: String,
     val apiKey: String = "",
     val models: List<ModelInfo> = emptyList(),
-    val selectedModel: String = ""
+    val selectedModel: String = "",
+    val fallbackModels: List<String> = emptyList()
 ) {
     /** Ключ задан — провайдера можно использовать. */
     val isReady: Boolean get() = apiKey.isNotBlank() && baseUrl.isNotBlank()
@@ -320,6 +321,14 @@ class ProviderStore(context: Context) {
                         }
                     )
                     put("selectedModel", provider.selectedModel)
+                    if (provider.fallbackModels.isNotEmpty()) {
+                        put(
+                            "fallbackModels",
+                            JSONArray().apply {
+                                provider.fallbackModels.forEach { put(it) }
+                            }
+                        )
+                    }
                 }
             )
         }
@@ -332,13 +341,29 @@ class ProviderStore(context: Context) {
             val id = item.optStringOrEmpty("id")
             if (id.isBlank()) return@mapNotNull null
 
+            val fallbackJson = item.optJSONArray("fallbackModels")
+            val fallbackModels = if (fallbackJson != null) {
+                buildList {
+                    for (i in 0 until fallbackJson.length()) {
+                        (fallbackJson.opt(i) as? String)
+                            ?.removePrefix("models/")
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { add(it) }
+                    }
+                }.distinct()
+            } else {
+                emptyList()
+            }
+
             Provider(
                 id = id,
                 name = item.optStringOrEmpty("name").ifBlank { id },
                 baseUrl = item.optStringOrEmpty("baseUrl"),
                 apiKey = item.optStringOrEmpty("apiKey"),
                 models = parseModels(item.optJSONArray("models")),
-                selectedModel = item.optStringOrEmpty("selectedModel")
+                selectedModel = item.optStringOrEmpty("selectedModel"),
+                fallbackModels = fallbackModels
             )
         }
     } catch (_: Exception) {

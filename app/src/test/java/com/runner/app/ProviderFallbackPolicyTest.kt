@@ -266,4 +266,241 @@ class ProviderFallbackPolicyTest {
         assertEquals(42_000L, err429.retryAfterMillis)
         assertEquals(FallbackTrigger.RATE_LIMIT, ProviderFallbackPolicy.classifyFailure(err429))
     }
+
+    @Test
+    fun isModelScopedFailureMatchesOnlyRateLimitAndServerErrors() {
+        assertTrue(ProviderFallbackPolicy.isModelScopedFailure(FallbackTrigger.RATE_LIMIT))
+        assertTrue(ProviderFallbackPolicy.isModelScopedFailure(FallbackTrigger.SERVER_ERROR))
+        assertFalse(ProviderFallbackPolicy.isModelScopedFailure(FallbackTrigger.AUTH_ERROR))
+        assertFalse(ProviderFallbackPolicy.isModelScopedFailure(FallbackTrigger.INSUFFICIENT_BALANCE))
+        assertFalse(ProviderFallbackPolicy.isModelScopedFailure(FallbackTrigger.NETWORK_ERROR))
+        assertFalse(ProviderFallbackPolicy.isModelScopedFailure(FallbackTrigger.NOT_FALLBACK_ELIGIBLE))
+    }
+
+    @Test
+    fun rateLimitStoreModelCooldownIsIsolatedPerModelAndExpiresCleanly() {
+        val t0 = 2_000_000L
+        RateLimitStore.markModelCooldown(
+            providerId = "gemini",
+            modelId = "models/gemini-2.5-pro",
+            durationMillis = 45_000L,
+            reason = "503",
+            httpCode = 503,
+            nowMillis = t0
+        )
+
+        // Пауза действует на указанную модель (с нормализацией префикса models/)
+        val active = RateLimitStore.activeModelCooldown("gemini", "gemini-2.5-pro", nowMillis = t0 + 5_000L)
+        assertNotNull(active)
+        assertEquals(40_000L, active!!.remainingMillis(t0 + 5_000L))
+        assertEquals(setOf("gemini-2.5-pro"), RateLimitStore.activeModelCooldownIds("gemini", nowMillis = t0 + 5_000L))
+
+        // Другие модели того же провайдера и сам провайдер целиком НЕ ставятся на паузу.
+        assertNull(RateLimitStore.activeModelCooldown("gemini", "gemini-2.5-flash", nowMillis = t0 + 5_000L))
+        assertNull(RateLimitStore.activeCooldown("gemini", nowMillis = t0 + 5_000L))
+        assertTrue(RateLimitStore.activeModelCooldownIds("openrouter", nowMillis = t0 + 5_000L).isEmpty())
+
+        // После истечения срока пауза модели исчезает.
+        assertNull(RateLimitStore.activeModelCooldown("gemini", "gemini-2.5-pro", nowMillis = t0 + 45_001L))
+        assertTrue(RateLimitStore.activeModelCooldownIds("gemini", nowMillis = t0 + 45_001L).isEmpty())
+
+        // clearModelCooldown и clearAllCooldowns очищают корректно.
+        RateLimitStore.markModelCooldown("gemini", "gemini-2.5-pro", 30_000L, "503", nowMillis = t0)
+        RateLimitStore.markModelCooldown("gemini", "gemini-2.5-flash", 30_000L, "429", nowMillis = t0)
+        RateLimitStore.clearModelCooldown("gemini", "gemini-2.5-pro")
+        assertNull(RateLimitStore.activeModelCooldown("gemini", "gemini-2.5-pro", nowMillis = t0 + 1_000L))
+        assertNotNull(RateLimitStore.activeModelCooldown("gemini", "gemini-2.5-flash", nowMillis = t0 + 1_000L))
+
+        RateLimitStore.markCooldown("openrouter", 30_000L, "402", nowMillis = t0)
+        RateLimitStore.clearAllCooldowns()
+        assertTrue(RateLimitStore.activeCooldownIds(nowMillis = t0 + 1_000L).isEmpty())
+        assertTrue(RateLimitStore.activeModelCooldownIds("gemini", nowMillis = t0 + 1_000L).isEmpty())
+    }
+
+    @Test
+    fun orderedBackupModelsForProviderRespectsCustomOrderCooldownsCyclesAndVision() {
+        val customProvider = Provider(
+            id = "custom",
+            name = "Gateway",
+            baseUrl = "https://gateway.example.com/v1",
+            apiKey = "sk-test",
+            models = listOf(
+                ModelInfo(id = "gpt-5"),
+                ModelInfo(id = "deepseek-chat"),
+                ModelInfo(id = "gemini-2.5-flash"),
+                ModelInfo(id = "gpt-4o"),
+                ModelInfo(id = "extra-unlisted")
+            ),
+            selectedModel = "gpt-5",
+            fallbackModels = listOf("deepseek-chat", "gemini-2.5-flash", "gpt-4o")
+        )
+
+        // В точном пользовательском порядке (extra-unlisted не добавляется).
+        val normal = ProviderFallbackPolicy.orderedBackupModelsForProvider(
+            provider = customProvider,
+            currentModel = "gpt-5",
+            triedModels = emptySet(),
+            cooldownModels = setOf("gemini-2.5-flash"),
+            requiresVision = false
+        )
+        assertEquals(listOf("deepseek-chat", "gpt-4o"), normal)
+
+        // При наличии фото пользователя текстовая deepseek-chat пропускается.
+        val vision = ProviderFallbackPolicy.orderedBackupModelsForProvider(
+            provider = customProvider,
+            currentModel = "gpt-5",
+            triedModels = emptySet(),
+            cooldownModels = emptySet(),
+            requiresVision = true
+        )
+        assertEquals(listOf("gemini-2.5-flash", "gpt-4o"), vision)
+
+        // Уже опробованная модель не повторяется (защита от циклов).
+        val afterRetry = ProviderFallbackPolicy.orderedBackupModelsForProvider(
+            provider = customProvider,
+            currentModel = "deepseek-chat",
+            triedModels = setOf("gpt-5", "deepseek-chat"),
+            cooldownModels = emptySet(),
+            requiresVision = false
+        )
+        assertEquals(listOf("gemini-2.5-flash", "gpt-4o"), afterRetry)
+    }
+
+    @Test
+    fun geminiAutoFallbackPrioritizesFlashAndFlashLite() {
+        val gemini = Provider(
+            id = "gemini",
+            name = "Google Gemini",
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            apiKey = "AIza-test",
+            models = listOf(
+                ModelInfo(id = "gemini-2.5-pro"),
+                ModelInfo(id = "gemini-1.5-pro"),
+                ModelInfo(id = "gemini-2.5-flash"),
+                ModelInfo(id = "gemini-2.5-flash-lite")
+            ),
+            selectedModel = "gemini-2.5-pro"
+        )
+
+        // Если упал pro/флагман — сначала обычный flash, затем flash-lite.
+        val fromPro = ProviderFallbackPolicy.orderedBackupModelsForProvider(
+            provider = gemini,
+            currentModel = "gemini-2.5-pro"
+        )
+        assertEquals("gemini-2.5-flash", fromPro.first())
+        assertEquals("gemini-2.5-flash-lite", fromPro[1])
+
+        // Если упал обычный flash — сначала flash-lite (отдельная высокая квота RPM).
+        val fromFlash = ProviderFallbackPolicy.orderedBackupModelsForProvider(
+            provider = gemini,
+            currentModel = "gemini-2.5-flash"
+        )
+        assertEquals("gemini-2.5-flash-lite", fromFlash.first())
+    }
+
+    @Test
+    fun openRouterFreeModelNeverAutoFallsBackToPaidModel() {
+        val openRouterMixed = Provider(
+            id = "openrouter",
+            name = "OpenRouter",
+            baseUrl = "https://openrouter.ai/api/v1",
+            apiKey = "sk-or-test",
+            models = listOf(
+                ModelInfo(id = "meta-llama/llama-3.3-70b-instruct:free"),
+                ModelInfo(id = "google/gemma-3-27b-it:free"),
+                ModelInfo(id = "openrouter/free"),
+                ModelInfo(id = "anthropic/claude-sonnet-4.5"),
+                ModelInfo(id = "openai/gpt-4o")
+            ),
+            selectedModel = "meta-llama/llama-3.3-70b-instruct:free"
+        )
+
+        val autoFree = ProviderFallbackPolicy.orderedBackupModelsForProvider(
+            provider = openRouterMixed,
+            currentModel = "meta-llama/llama-3.3-70b-instruct:free"
+        )
+        assertEquals(listOf("openrouter/free", "google/gemma-3-27b-it:free"), autoFree)
+
+        // Если на OpenRouter кроме текущей :free остались только платные модели — авто-подбор пустой.
+        val openRouterOnlyPaidOthers = openRouterMixed.copy(
+            models = listOf(
+                ModelInfo(id = "meta-llama/llama-3.3-70b-instruct:free"),
+                ModelInfo(id = "anthropic/claude-sonnet-4.5"),
+                ModelInfo(id = "openai/gpt-4o")
+            )
+        )
+        assertTrue(
+            ProviderFallbackPolicy.orderedBackupModelsForProvider(
+                provider = openRouterOnlyPaidOthers,
+                currentModel = "meta-llama/llama-3.3-70b-instruct:free"
+            ).isEmpty()
+        )
+
+        // Но если пользователь сам явно прописал платную модель в fallbackModels — уважаем выбор.
+        val openRouterExplicit = openRouterOnlyPaidOthers.copy(
+            fallbackModels = listOf("openai/gpt-4o")
+        )
+        assertEquals(
+            listOf("openai/gpt-4o"),
+            ProviderFallbackPolicy.orderedBackupModelsForProvider(
+                provider = openRouterExplicit,
+                currentModel = "meta-llama/llama-3.3-70b-instruct:free"
+            )
+        )
+    }
+
+    @Test
+    fun bestAvailableModelForProviderSkipsCooledDownOrNonVisionPrimary() {
+        val mixed = Provider(
+            id = "proxy",
+            name = "Proxy",
+            baseUrl = "https://proxy.example.com/v1",
+            apiKey = "sk-test",
+            models = listOf(
+                ModelInfo(id = "deepseek-chat"),
+                ModelInfo(id = "gpt-4o")
+            ),
+            selectedModel = "deepseek-chat",
+            fallbackModels = listOf("gpt-4o")
+        )
+
+        // Основная здорова и Vision не нужен — берём основную.
+        assertEquals(
+            "deepseek-chat",
+            ProviderFallbackPolicy.bestAvailableModelForProvider(
+                provider = mixed,
+                cooldownModels = emptySet(),
+                requiresVision = false
+            )
+        )
+
+        // Основная на cooldown — подбираем здоровую резервную.
+        assertEquals(
+            "gpt-4o",
+            ProviderFallbackPolicy.bestAvailableModelForProvider(
+                provider = mixed,
+                cooldownModels = setOf("deepseek-chat"),
+                requiresVision = false
+            )
+        )
+
+        // Нужен Vision, а основная текстовая — подбираем резервную Vision-модель.
+        assertEquals(
+            "gpt-4o",
+            ProviderFallbackPolicy.bestAvailableModelForProvider(
+                provider = mixed,
+                cooldownModels = emptySet(),
+                requiresVision = true
+            )
+        )
+
+        // Обе модели на cooldown — провайдер временно недоступен.
+        assertNull(
+            ProviderFallbackPolicy.bestAvailableModelForProvider(
+                provider = mixed,
+                cooldownModels = setOf("deepseek-chat", "gpt-4o"),
+                requiresVision = false
+            )
+        )
+    }
 }

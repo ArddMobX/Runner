@@ -61,10 +61,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.runner.app.data.ProviderFallbackPolicy
 import com.runner.app.data.ProviderStore
+import com.runner.app.data.RateLimitStore
 import com.runner.app.ui.components.BrandLogoOrMonogram
 import com.runner.app.ui.components.ProviderLogos
 import com.runner.app.ui.theme.StatusSuccess
+import com.runner.app.ui.theme.StatusWarning
 import com.runner.app.util.PluralUtils
 import com.runner.app.util.UrlSanitizer
 import com.runner.app.util.tr
@@ -83,9 +86,11 @@ fun ProviderEditScreen(
     val providers by viewModel.providers.collectAsState()
     val loadingFor by viewModel.modelsLoadingFor.collectAsState()
     val activeProviderId by viewModel.activeProviderId.collectAsState()
+    val modelCooldowns by RateLimitStore.modelCooldowns.collectAsState()
 
     val provider = providers.firstOrNull { it.id == providerId } ?: return
     val context = LocalContext.current
+    val nowMs = System.currentTimeMillis()
 
     var name by remember(providerId) { mutableStateOf(provider.name) }
     var baseUrl by remember(providerId) { mutableStateOf(provider.baseUrl) }
@@ -470,6 +475,204 @@ fun ProviderEditScreen(
                         lineHeight = 17.sp
                     )
                 } else {
+                    if (provider.models.size > 1 || provider.fallbackModels.isNotEmpty()) {
+                        val isCustomFallback = provider.fallbackModels.isNotEmpty()
+                        val autoPreview = remember(
+                            provider.id,
+                            provider.baseUrl,
+                            provider.models,
+                            provider.selectedModel,
+                            provider.fallbackModels
+                        ) {
+                            if (isCustomFallback) {
+                                emptyList()
+                            } else {
+                                ProviderFallbackPolicy.orderedBackupModelsForProvider(
+                                    provider = provider,
+                                    currentModel = provider.activeModel,
+                                    maxCandidates = 3
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RunnerShapes.small)
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .border(
+                                    BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                    RunnerShapes.small
+                                )
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = tr("Резерв при 429 / 503", "Backup on 429 / 503"),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = TypeScale.caption,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isCustomFallback) {
+                                    Text(
+                                        text = tr("Сбросить в Авто", "Reset to Auto"),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontSize = TypeScale.micro,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clip(RunnerShapes.tiny)
+                                            .clickable {
+                                                if (isDirty) persistDraft()
+                                                viewModel.clearFallbackModels(provider.id)
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RunnerShapes.tiny)
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = tr("Авто", "Auto"),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontSize = TypeScale.micro,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            if (!isCustomFallback) {
+                                if (autoPreview.isNotEmpty()) {
+                                    Text(
+                                        text = autoPreview.joinToString(" → ") { formatModelName(it) },
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = TypeScale.micro,
+                                        fontFamily = FontFamily.Monospace,
+                                        lineHeight = 15.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = tr(
+                                            "Нажмите «+» у модели ниже, чтобы задать свой порядок.",
+                                            "Tap '+' on a model below to set a custom order."
+                                        ),
+                                        color = MaterialTheme.colorScheme.outline,
+                                        fontSize = TypeScale.micro,
+                                        lineHeight = 14.sp
+                                    )
+                                } else {
+                                    Text(
+                                        text = tr(
+                                            "Авто-подбор не нашёл подходящих резервных моделей. Выберите вручную кнопкой «+» ниже.",
+                                            "Auto-selection found no matching backup models. Pick manually with '+' below."
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = TypeScale.micro,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    provider.fallbackModels.forEachIndexed { index, fallbackId ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RunnerShapes.tiny)
+                                                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                                                .padding(start = 7.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RunnerShapes.tiny)
+                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = "#${index + 1}",
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontSize = TypeScale.micro,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = formatModelName(fallbackId),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontSize = TypeScale.micro,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (provider.fallbackModels.size > 1) {
+                                                IconButton(
+                                                    onClick = {
+                                                        if (isDirty) persistDraft()
+                                                        viewModel.moveFallbackModel(provider.id, fallbackId, -1)
+                                                    },
+                                                    enabled = index > 0,
+                                                    modifier = Modifier.size(26.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = RunnerIcons.ArrowUpward,
+                                                        contentDescription = tr("Выше", "Move up"),
+                                                        tint = if (index > 0) MaterialTheme.colorScheme.onSurfaceVariant
+                                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        if (isDirty) persistDraft()
+                                                        viewModel.moveFallbackModel(provider.id, fallbackId, +1)
+                                                    },
+                                                    enabled = index < provider.fallbackModels.lastIndex,
+                                                    modifier = Modifier.size(26.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = RunnerIcons.ArrowDownward,
+                                                        contentDescription = tr("Ниже", "Move down"),
+                                                        tint = if (index < provider.fallbackModels.lastIndex) MaterialTheme.colorScheme.onSurfaceVariant
+                                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (isDirty) persistDraft()
+                                                    viewModel.toggleFallbackModel(provider.id, fallbackId)
+                                                },
+                                                modifier = Modifier.size(26.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = RunnerIcons.Close,
+                                                    contentDescription = tr("Убрать из резерва", "Remove from backup"),
+                                                    tint = MaterialTheme.colorScheme.outline,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -479,6 +682,13 @@ fun ProviderEditScreen(
                         LazyColumn {
                             items(provider.models, key = { it.id }) { model ->
                                 val isSelected = model.id == provider.selectedModel
+                                val modelNorm = RateLimitStore.normalizeModelId(model.id)
+                                val fallbackIndex = provider.fallbackModels.indexOfFirst {
+                                    RateLimitStore.normalizeModelId(it) == modelNorm
+                                }
+                                val activeModelCooldown = modelCooldowns[RateLimitStore.modelKey(provider.id, model.id)]
+                                    ?.takeIf { it.isActive(nowMs) }
+
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -510,6 +720,20 @@ fun ProviderEditScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        if (activeModelCooldown != null) {
+                                            val remainingSec = ((activeModelCooldown.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = tr(
+                                                    "Пауза ~${remainingSec} с · ${activeModelCooldown.reason}",
+                                                    "Cooldown ~${remainingSec}s · ${activeModelCooldown.reason}"
+                                                ),
+                                                color = StatusWarning,
+                                                fontSize = TypeScale.micro,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
 
                                     model.contextBadge?.let { badge ->
@@ -527,6 +751,59 @@ fun ProviderEditScreen(
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(6.dp))
+                                    }
+
+                                    if (!isSelected && provider.models.size > 1) {
+                                        val isBackup = fallbackIndex >= 0
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RunnerShapes.tiny)
+                                                .background(
+                                                    if (isBackup) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                                                )
+                                                .border(
+                                                    BorderStroke(
+                                                        0.5.dp,
+                                                        if (isBackup) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                                    ),
+                                                    RunnerShapes.tiny
+                                                )
+                                                .clickable {
+                                                    if (isDirty) persistDraft()
+                                                    val toggled = viewModel.toggleFallbackModel(provider.id, model.id)
+                                                    if (!toggled) {
+                                                        Toast.makeText(
+                                                            context,
+                                                            tr(
+                                                                "Можно выбрать до ${ProviderFallbackPolicy.MAX_CUSTOM_FALLBACK_MODELS} резервных моделей",
+                                                                "Up to ${ProviderFallbackPolicy.MAX_CUSTOM_FALLBACK_MODELS} backup models allowed"
+                                                            ),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (isBackup) {
+                                                Text(
+                                                    text = "#${fallbackIndex + 1}",
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontSize = TypeScale.micro,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = RunnerIcons.Add,
+                                                    contentDescription = tr("В резерв", "Add to backup"),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(2.dp))
                                     }
 
                                     IconButton(
