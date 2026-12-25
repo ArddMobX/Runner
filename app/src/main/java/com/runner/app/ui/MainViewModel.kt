@@ -29,6 +29,7 @@ import com.runner.app.util.VoiceManager
 import com.runner.app.util.VoiceOption
 import com.runner.app.util.tr
 import com.runner.app.data.AIResponseResult
+import com.runner.app.data.ApiKeyPoolPolicy
 import com.runner.app.data.AppSettings
 import com.runner.app.data.AppThemeMode
 import com.runner.app.data.InstructionProfile
@@ -39,6 +40,7 @@ import com.runner.app.data.ConnectionTestResult
 import com.runner.app.data.FileChange
 import com.runner.app.data.FileChangeKind
 import com.runner.app.data.GenerationMetrics
+import com.runner.app.data.KeyRotationMode
 import com.runner.app.data.MacroCompiler
 import com.runner.app.data.MacroStep
 import com.runner.app.data.MacroStore
@@ -1295,7 +1297,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val polishMetrics = GenerationMetrics()
                 val result = client.sendChatCompletion(
                     baseUrl = activeProv.baseUrl,
-                    apiKey = activeProv.apiKey,
+                    apiKey = pickApiKeyFor(activeProv, model),
                     modelName = model,
                     messages = requestMessages,
                     reverseProxyUrl = settings.reverseProxyUrl,
@@ -1381,7 +1383,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val metrics = GenerationMetrics()
                     val result = apiClient.sendChatCompletion(
                         baseUrl = activeProv.baseUrl,
-                        apiKey = activeProv.apiKey,
+                        apiKey = pickApiKeyFor(activeProv, model),
                         modelName = model,
                         messages = requestMessages,
                         reverseProxyUrl = settings.reverseProxyUrl,
@@ -2896,7 +2898,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val compactionMetrics = GenerationMetrics()
                 val result = apiClient.sendChatCompletion(
                     baseUrl = provider.baseUrl,
-                    apiKey = provider.apiKey,
+                    apiKey = pickApiKeyFor(provider, model),
                     modelName = model,
                     messages = requestMessages,
                     reverseProxyUrl = settings.reverseProxyUrl,
@@ -3095,7 +3097,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val metrics = GenerationMetrics()
                 val result = apiClient.sendChatCompletion(
                     baseUrl = provider.baseUrl,
-                    apiKey = provider.apiKey,
+                    apiKey = pickApiKeyFor(provider, model),
                     modelName = model,
                     messages = requestMessages,
                     reverseProxyUrl = settings.reverseProxyUrl,
@@ -3478,6 +3480,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         RateLimitStore.clearAllCooldowns()
     }
 
+    fun clearCooldownsForProvider(providerId: String) {
+        RateLimitStore.clearProviderCooldowns(providerId)
+    }
+
+    /**
+     * Добавляет один или несколько API-ключей в пул провайдера (поддерживает вставку списком).
+     * Возвращает количество реально добавленных новых ключей.
+     */
+    fun addApiKeys(providerId: String, rawInput: String): Int {
+        val provider = _providers.value.firstOrNull { it.id == providerId } ?: return 0
+        val parsed = ApiKeyPoolPolicy.parseBulkKeys(rawInput)
+        if (parsed.isEmpty()) return 0
+
+        val maxTotal = 1 + ApiKeyPoolPolicy.MAX_EXTRA_KEYS
+        val merged = provider.allApiKeys.toMutableList()
+        val seen = merged.toHashSet()
+        var added = 0
+        for (candidate in parsed) {
+            if (merged.size >= maxTotal) break
+            if (seen.add(candidate)) {
+                merged.add(candidate)
+                added++
+            }
+        }
+        if (added == 0) return 0
+
+        saveProvider(
+            provider.copy(
+                apiKey = merged.first(),
+                extraApiKeys = merged.drop(1)
+            )
+        )
+        return added
+    }
+
+    fun removeApiKey(providerId: String, apiKeyToRemove: String) {
+        val provider = _providers.value.firstOrNull { it.id == providerId } ?: return
+        val target = apiKeyToRemove.trim()
+        if (target.isEmpty()) return
+        val remaining = provider.allApiKeys.filterNot { it == target }
+        RateLimitStore.clearKeyCooldown(providerId, target)
+        saveProvider(
+            provider.copy(
+                apiKey = remaining.firstOrNull().orEmpty(),
+                extraApiKeys = remaining.drop(1)
+            )
+        )
+    }
+
+    fun promoteApiKey(providerId: String, apiKeyToPromote: String) {
+        val provider = _providers.value.firstOrNull { it.id == providerId } ?: return
+        val target = apiKeyToPromote.trim()
+        val keys = provider.allApiKeys
+        if (target.isEmpty() || target !in keys || keys.firstOrNull() == target) return
+        val reordered = listOf(target) + keys.filterNot { it == target }
+        saveProvider(
+            provider.copy(
+                apiKey = reordered.first(),
+                extraApiKeys = reordered.drop(1)
+            )
+        )
+    }
+
+    fun setKeyRotationMode(providerId: String, mode: KeyRotationMode) {
+        val provider = _providers.value.firstOrNull { it.id == providerId } ?: return
+        if (provider.keyRotationMode == mode) return
+        saveProvider(provider.copy(keyRotationMode = mode))
+    }
+
     /**
      * Добавляет или убирает модель из пользовательской цепочки резерва провайдера.
      * Возвращает false, если список уже достиг лимита [ProviderFallbackPolicy.MAX_CUSTOM_FALLBACK_MODELS].
@@ -3521,18 +3592,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         saveProvider(provider.copy(fallbackModels = emptyList()))
     }
 
-    private fun backupModelsFor(
+    private data class ExecutionTarget(
+        val provider: Provider,
+        val model: String,
+        val apiKey: String
+    )
+
+    private fun pickHealthyKey(
+        provider: Provider,
+        model: String,
+        triedKeyFingerprints: Set<String> = emptySet(),
+        advanceRoundRobin: Boolean = true
+    ): String? {
+        val keys = provider.allApiKeys
+        if (keys.isEmpty()) return null
+        if (model.isNotBlank() && RateLimitStore.hasGlobalModelCooldown(provider.id, model)) {
+            return null
+        }
+        val blocked = HashSet<String>().apply {
+            addAll(RateLimitStore.activeKeyCooldownFingerprints(provider.id))
+            if (model.isNotBlank()) {
+                addAll(RateLimitStore.activeModelCooldownKeyFingerprints(provider.id, model))
+            }
+            addAll(triedKeyFingerprints)
+        }
+        val startIndex = if (provider.keyRotationMode == KeyRotationMode.ROUND_ROBIN) {
+            RateLimitStore.peekRoundRobinIndex(provider.id)
+        } else {
+            0
+        }
+        val picked = ApiKeyPoolPolicy.pickHealthyKey(
+            keys = keys,
+            mode = provider.keyRotationMode,
+            startIndex = startIndex,
+            blockedKeyFingerprints = blocked
+        ) ?: return null
+        if (advanceRoundRobin && provider.keyRotationMode == KeyRotationMode.ROUND_ROBIN && keys.size > 1) {
+            RateLimitStore.advanceRoundRobinIndex(provider.id, picked.second, keys.size)
+        }
+        return picked.first
+    }
+
+    private fun pickApiKeyFor(provider: Provider, model: String = provider.activeModel): String =
+        pickHealthyKey(provider, model, advanceRoundRobin = true)
+            ?: provider.allApiKeys.firstOrNull().orEmpty()
+
+    private fun nextBackupModelAndKey(
         provider: Provider,
         currentModel: String,
-        triedModels: Set<String>,
-        requiresVision: Boolean
-    ): List<String> = ProviderFallbackPolicy.orderedBackupModelsForProvider(
-        provider = provider,
-        currentModel = currentModel,
-        triedModels = triedModels,
-        cooldownModels = RateLimitStore.activeModelCooldownIds(provider.id),
-        requiresVision = requiresVision
-    )
+        triedModelsGlobally: Set<String>,
+        triedKeysByModel: Map<String, Set<String>>,
+        triedKeysWide: Set<String>,
+        requiresVision: Boolean,
+        advanceRoundRobin: Boolean = true
+    ): Pair<String, String>? {
+        val candidates = ProviderFallbackPolicy.orderedBackupModelsForProvider(
+            provider = provider,
+            currentModel = currentModel,
+            triedModels = triedModelsGlobally,
+            cooldownModels = RateLimitStore.activeModelCooldownIds(provider.id),
+            requiresVision = requiresVision
+        )
+        for (candidateModel in candidates) {
+            val normModel = RateLimitStore.normalizeModelId(candidateModel)
+            val triedForModel = triedKeysByModel[normModel].orEmpty()
+            val key = pickHealthyKey(
+                provider = provider,
+                model = candidateModel,
+                triedKeyFingerprints = triedKeysWide + triedForModel,
+                advanceRoundRobin = advanceRoundRobin
+            )
+            if (key != null) return candidateModel to key
+        }
+        return null
+    }
 
     private fun backupCandidatesFor(
         triedIds: Set<String>,
@@ -3550,26 +3683,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Подбирает следующую здоровую пару (провайдер, модель) среди резервных провайдеров.
-     * Если основная модель резервного провайдера сейчас на паузе или не поддерживает Vision,
-     * автоматически выбирает его доступную резервную модель.
+     * Подбирает следующую здоровую тройку (провайдер, модель, ключ) среди резервных провайдеров.
+     * Учитывает пер-ключевые и пер-модельные паузы, режим ротации и требования Vision.
      */
     private fun nextBackupTarget(
         triedProviderIds: Set<String>,
-        requiresVision: Boolean
-    ): Pair<Provider, String>? {
+        requiresVision: Boolean,
+        advanceRoundRobin: Boolean = true
+    ): ExecutionTarget? {
         val candidates = backupCandidatesFor(
             triedIds = triedProviderIds,
             requiresVision = false
         )
         for (candidate in candidates) {
-            val targetModel = ProviderFallbackPolicy.bestAvailableModelForProvider(
+            val primary = candidate.activeModel
+            val primaryVisionOk = primary.isNotBlank() &&
+                (!requiresVision || SomVisionPolicy.likelySupportsVision(primary))
+            if (primaryVisionOk) {
+                val key = pickHealthyKey(
+                    provider = candidate,
+                    model = primary,
+                    advanceRoundRobin = advanceRoundRobin
+                )
+                if (key != null) return ExecutionTarget(candidate, primary, key)
+            }
+            val backupPair = nextBackupModelAndKey(
                 provider = candidate,
-                triedModels = emptySet(),
-                cooldownModels = RateLimitStore.activeModelCooldownIds(candidate.id),
-                requiresVision = requiresVision
+                currentModel = primary,
+                triedModelsGlobally = emptySet(),
+                triedKeysByModel = emptyMap(),
+                triedKeysWide = emptySet(),
+                requiresVision = requiresVision,
+                advanceRoundRobin = advanceRoundRobin
             )
-            if (targetModel != null) return candidate to targetModel
+            if (backupPair != null) {
+                return ExecutionTarget(candidate, backupPair.first, backupPair.second)
+            }
         }
         return null
     }
@@ -3640,7 +3789,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Обновление списка по сохранённым ключу и Base URL провайдера. */
     fun refreshModels(providerId: String, onResult: (String) -> Unit = {}) {
         val provider = _providers.value.firstOrNull { it.id == providerId } ?: return
-        fetchModels(providerId, provider.baseUrl, provider.apiKey, onResult)
+        fetchModels(providerId, provider.baseUrl, pickApiKeyFor(provider, provider.activeModel), onResult)
     }
 
     /**
@@ -3834,7 +3983,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             val result = apiClient.sendChatCompletion(
                 baseUrl = provider.baseUrl,
-                apiKey = provider.apiKey,
+                apiKey = pickApiKeyFor(provider, model),
                 modelName = model,
                 messages = messages,
                 reverseProxyUrl = currentSettings.reverseProxyUrl,
@@ -4732,47 +4881,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         var planProvider = provider
         var planModel = model
+        var planKey = provider.allApiKeys.firstOrNull().orEmpty()
         val planRequiresVision = ProviderFallbackPolicy.conversationHasUserImages(planningMessages)
-        if (currentSettings.autoFallbackEnabled) {
-            if (RateLimitStore.activeCooldown(planProvider.id) != null) {
-                val backupTarget = nextBackupTarget(
-                    triedProviderIds = setOf(planProvider.id),
-                    requiresVision = planRequiresVision
-                )
-                if (backupTarget != null) {
-                    planProvider = backupTarget.first
-                    planModel = backupTarget.second
-                }
-            } else if (RateLimitStore.activeModelCooldown(planProvider.id, planModel) != null) {
-                val backupModel = backupModelsFor(
+
+        val planProviderOnCooldown = currentSettings.autoFallbackEnabled &&
+            RateLimitStore.activeCooldown(planProvider.id) != null
+        if (planProviderOnCooldown) {
+            val backupTarget = nextBackupTarget(
+                triedProviderIds = setOf(planProvider.id),
+                requiresVision = planRequiresVision,
+                advanceRoundRobin = true
+            )
+            if (backupTarget != null) {
+                planProvider = backupTarget.provider
+                planModel = backupTarget.model
+                planKey = backupTarget.apiKey
+            }
+        } else {
+            val pickedKey = pickHealthyKey(
+                provider = planProvider,
+                model = planModel,
+                advanceRoundRobin = true
+            )
+            if (pickedKey != null) {
+                planKey = pickedKey
+            } else if (currentSettings.autoFallbackEnabled) {
+                val backupModelAndKey = nextBackupModelAndKey(
                     provider = planProvider,
                     currentModel = planModel,
-                    triedModels = emptySet(),
-                    requiresVision = planRequiresVision
-                ).firstOrNull()
-                if (backupModel != null) {
-                    planModel = backupModel
+                    triedModelsGlobally = emptySet(),
+                    triedKeysByModel = emptyMap(),
+                    triedKeysWide = emptySet(),
+                    requiresVision = planRequiresVision,
+                    advanceRoundRobin = true
+                )
+                if (backupModelAndKey != null) {
+                    planModel = backupModelAndKey.first
+                    planKey = backupModelAndKey.second
                 } else {
                     val backupTarget = nextBackupTarget(
                         triedProviderIds = setOf(planProvider.id),
-                        requiresVision = planRequiresVision
+                        requiresVision = planRequiresVision,
+                        advanceRoundRobin = true
                     )
                     if (backupTarget != null) {
-                        planProvider = backupTarget.first
-                        planModel = backupTarget.second
+                        planProvider = backupTarget.provider
+                        planModel = backupTarget.model
+                        planKey = backupTarget.apiKey
                     }
                 }
             }
         }
 
-        val metrics = GenerationMetrics()
-        val hasPlanBackup = currentSettings.autoFallbackEnabled && (
-            backupModelsFor(planProvider, planModel, emptySet(), planRequiresVision).isNotEmpty() ||
-                nextBackupTarget(setOf(planProvider.id), planRequiresVision) != null
+        val planKeyFp = ApiKeyPoolPolicy.fingerprint(planKey)
+        val hasPlanBackupKey = planProvider.allApiKeys.size > 1 &&
+            pickHealthyKey(
+                provider = planProvider,
+                model = planModel,
+                triedKeyFingerprints = if (planKeyFp.isNotEmpty()) setOf(planKeyFp) else emptySet(),
+                advanceRoundRobin = false
+            ) != null
+        val hasPlanBackup = hasPlanBackupKey || (
+            currentSettings.autoFallbackEnabled && (
+                nextBackupModelAndKey(
+                    provider = planProvider,
+                    currentModel = planModel,
+                    triedModelsGlobally = emptySet(),
+                    triedKeysByModel = emptyMap(),
+                    triedKeysWide = emptySet(),
+                    requiresVision = planRequiresVision,
+                    advanceRoundRobin = false
+                ) != null ||
+                    nextBackupTarget(
+                        triedProviderIds = setOf(planProvider.id),
+                        requiresVision = planRequiresVision,
+                        advanceRoundRobin = false
+                    ) != null
+                )
             )
+        val metrics = GenerationMetrics()
         val result = apiClient.sendChatCompletion(
             baseUrl = planProvider.baseUrl,
-            apiKey = planProvider.apiKey,
+            apiKey = planKey,
             modelName = planModel,
             messages = planningMessages,
             reverseProxyUrl = currentSettings.reverseProxyUrl,
@@ -4798,27 +4988,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val planText = when (result) {
             is AIResponseResult.TextResult -> {
+                if (planKeyFp.isNotEmpty()) {
+                    RateLimitStore.clearModelCooldown(planProvider.id, planModel, keyFingerprint = planKeyFp)
+                }
                 RateLimitStore.clearModelCooldown(planProvider.id, planModel)
+                RateLimitStore.clearKeyCooldown(planProvider.id, planKey)
                 RateLimitStore.clearCooldown(planProvider.id)
                 result.text.trim()
             }
             is AIResponseResult.Cancelled -> return null
             is AIResponseResult.Error -> {
-                if (currentSettings.autoFallbackEnabled) {
+                val hasPool = planProvider.allApiKeys.size > 1
+                if (currentSettings.autoFallbackEnabled || hasPool) {
                     val trigger = ProviderFallbackPolicy.classifyFailure(result)
                     if (trigger != FallbackTrigger.NOT_FALLBACK_ELIGIBLE) {
                         val reason = ProviderFallbackPolicy.shortReasonLabel(trigger, result.httpCode)
                         val cooldownMs = ProviderFallbackPolicy.cooldownMillisFor(trigger, result.retryAfterMillis)
-                        if (ProviderFallbackPolicy.isModelScopedFailure(trigger)) {
-                            RateLimitStore.markModelCooldown(
-                                providerId = planProvider.id,
-                                modelId = planModel,
-                                durationMillis = cooldownMs,
-                                reason = reason,
-                                httpCode = result.httpCode
-                            )
-                        } else {
-                            RateLimitStore.markCooldown(planProvider.id, cooldownMs, reason, result.httpCode)
+                        when {
+                            hasPool && ApiKeyPoolPolicy.isKeyWideFailure(trigger) -> {
+                                RateLimitStore.markKeyCooldown(
+                                    providerId = planProvider.id,
+                                    apiKey = planKey,
+                                    durationMillis = cooldownMs,
+                                    reason = reason,
+                                    httpCode = result.httpCode
+                                )
+                            }
+                            hasPool && trigger == FallbackTrigger.RATE_LIMIT -> {
+                                RateLimitStore.markModelCooldown(
+                                    providerId = planProvider.id,
+                                    modelId = planModel,
+                                    durationMillis = cooldownMs,
+                                    reason = reason,
+                                    httpCode = result.httpCode,
+                                    keyFingerprint = planKeyFp,
+                                    keyMasked = ApiKeyPoolPolicy.maskKey(planKey)
+                                )
+                            }
+                            currentSettings.autoFallbackEnabled && ProviderFallbackPolicy.isModelScopedFailure(trigger) -> {
+                                RateLimitStore.markModelCooldown(
+                                    providerId = planProvider.id,
+                                    modelId = planModel,
+                                    durationMillis = cooldownMs,
+                                    reason = reason,
+                                    httpCode = result.httpCode
+                                )
+                            }
+                            currentSettings.autoFallbackEnabled -> {
+                                RateLimitStore.markCooldown(planProvider.id, cooldownMs, reason, result.httpCode)
+                            }
                         }
                     }
                 }
@@ -4983,62 +5201,105 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         var activeProvider = provider
         var activeModel = model
+        var activeKey = provider.allApiKeys.firstOrNull().orEmpty()
 
-        // Если основной провайдер или его текущая модель уже на cooldown после недавнего
-        // 429/402/5xx — сразу начинаем со здоровой запасной модели или резервного провайдера.
-        if (currentSettings.autoFallbackEnabled) {
-            val requiresVision = ProviderFallbackPolicy.conversationHasUserImages(conversationJson)
-            val providerCooldown = RateLimitStore.activeCooldown(activeProvider.id)
-            if (providerCooldown != null) {
-                val backupTarget = nextBackupTarget(
-                    triedProviderIds = setOf(activeProvider.id),
-                    requiresVision = requiresVision
+        // Подбираем стартовый здоровый ключ (с учётом пула и round-robin),
+        // а при включённом авто-переключении — сразу обходим остывающие модели и провайдеры.
+        val initialRequiresVision = ProviderFallbackPolicy.conversationHasUserImages(conversationJson)
+        val initialProviderCooldown = if (currentSettings.autoFallbackEnabled) {
+            RateLimitStore.activeCooldown(activeProvider.id)
+        } else {
+            null
+        }
+        if (initialProviderCooldown != null) {
+            val backupTarget = nextBackupTarget(
+                triedProviderIds = setOf(activeProvider.id),
+                requiresVision = initialRequiresVision,
+                advanceRoundRobin = true
+            )
+            if (backupTarget != null) {
+                activeProvider = backupTarget.provider
+                activeModel = backupTarget.model
+                activeKey = backupTarget.apiKey
+                val secs = ((initialProviderCooldown.remainingMillis() + 999L) / 1000L).coerceAtLeast(1L)
+                val note = tr(
+                    "${provider.name} на паузе (${initialProviderCooldown.reason}, ~${secs} с) → резерв: ${activeProvider.name} (${formatModelName(activeModel)})",
+                    "${provider.name} on cooldown (${initialProviderCooldown.reason}, ~${secs}s) → backup: ${activeProvider.name} (${formatModelName(activeModel)})"
                 )
-                if (backupTarget != null) {
-                    activeProvider = backupTarget.first
-                    activeModel = backupTarget.second
-                    val secs = ((providerCooldown.remainingMillis() + 999L) / 1000L).coerceAtLeast(1L)
+                CrashReportManager.log("Fallback", note)
+                appendSystemInfo(note, null, forceError = false)
+            }
+        } else {
+            val pickedKey = pickHealthyKey(
+                provider = activeProvider,
+                model = activeModel,
+                advanceRoundRobin = true
+            )
+            if (pickedKey != null) {
+                val primaryKey = activeProvider.allApiKeys.firstOrNull().orEmpty()
+                activeKey = pickedKey
+                if (
+                    activeProvider.allApiKeys.size > 1 &&
+                    activeProvider.keyRotationMode == KeyRotationMode.FAILOVER &&
+                    pickedKey != primaryKey
+                ) {
+                    val slot = ApiKeyPoolPolicy.slotLabel(activeProvider, pickedKey)
                     val note = tr(
-                        "${provider.name} на паузе (${providerCooldown.reason}, ~${secs} с) → резерв: ${activeProvider.name} (${formatModelName(activeModel)})",
-                        "${provider.name} on cooldown (${providerCooldown.reason}, ~${secs}s) → backup: ${activeProvider.name} (${formatModelName(activeModel)})"
+                        "${activeProvider.name}: основной ключ на паузе → ключ $slot",
+                        "${activeProvider.name}: primary key on cooldown → key $slot"
                     )
                     CrashReportManager.log("Fallback", note)
                     appendSystemInfo(note, null, forceError = false)
                 }
-            } else {
-                val modelCooldown = RateLimitStore.activeModelCooldown(activeProvider.id, activeModel)
-                if (modelCooldown != null) {
-                    val secs = ((modelCooldown.remainingMillis() + 999L) / 1000L).coerceAtLeast(1L)
-                    val backupModel = backupModelsFor(
-                        provider = activeProvider,
-                        currentModel = activeModel,
-                        triedModels = emptySet(),
-                        requiresVision = requiresVision
-                    ).firstOrNull()
-                    if (backupModel != null) {
-                        val pausedModel = activeModel
-                        activeModel = backupModel
+            } else if (currentSettings.autoFallbackEnabled) {
+                val primaryKeyFp = ApiKeyPoolPolicy.fingerprint(activeKey)
+                val modelCooldown = RateLimitStore.activeModelCooldown(
+                    providerId = activeProvider.id,
+                    modelId = activeModel,
+                    keyFingerprint = primaryKeyFp
+                )
+                val keyCooldown = RateLimitStore.activeKeyCooldown(activeProvider.id, activeKey)
+                val pauseReason = modelCooldown?.reason ?: keyCooldown?.reason ?: tr("пауза", "cooldown")
+                val pauseRemainingMs = modelCooldown?.remainingMillis()
+                    ?: keyCooldown?.remainingMillis()
+                    ?: 1_000L
+                val secs = ((pauseRemainingMs + 999L) / 1000L).coerceAtLeast(1L)
+
+                val backupModelAndKey = nextBackupModelAndKey(
+                    provider = activeProvider,
+                    currentModel = activeModel,
+                    triedModelsGlobally = emptySet(),
+                    triedKeysByModel = emptyMap(),
+                    triedKeysWide = emptySet(),
+                    requiresVision = initialRequiresVision,
+                    advanceRoundRobin = true
+                )
+                if (backupModelAndKey != null) {
+                    val pausedModel = activeModel
+                    activeModel = backupModelAndKey.first
+                    activeKey = backupModelAndKey.second
+                    val note = tr(
+                        "${formatModelName(pausedModel)} на паузе ($pauseReason, ~${secs} с) → ${formatModelName(activeModel)} (${activeProvider.name})",
+                        "${formatModelName(pausedModel)} on cooldown ($pauseReason, ~${secs}s) → ${formatModelName(activeModel)} (${activeProvider.name})"
+                    )
+                    CrashReportManager.log("Fallback", note)
+                    appendSystemInfo(note, null, forceError = false)
+                } else {
+                    val backupTarget = nextBackupTarget(
+                        triedProviderIds = setOf(activeProvider.id),
+                        requiresVision = initialRequiresVision,
+                        advanceRoundRobin = true
+                    )
+                    if (backupTarget != null) {
+                        activeProvider = backupTarget.provider
+                        activeModel = backupTarget.model
+                        activeKey = backupTarget.apiKey
                         val note = tr(
-                            "${formatModelName(pausedModel)} на паузе (${modelCooldown.reason}, ~${secs} с) → ${formatModelName(activeModel)} (${activeProvider.name})",
-                            "${formatModelName(pausedModel)} on cooldown (${modelCooldown.reason}, ~${secs}s) → ${formatModelName(activeModel)} (${activeProvider.name})"
+                            "${formatModelName(model)} на паузе ($pauseReason, ~${secs} с) → резерв: ${activeProvider.name} (${formatModelName(activeModel)})",
+                            "${formatModelName(model)} on cooldown ($pauseReason, ~${secs}s) → backup: ${activeProvider.name} (${formatModelName(activeModel)})"
                         )
                         CrashReportManager.log("Fallback", note)
                         appendSystemInfo(note, null, forceError = false)
-                    } else {
-                        val backupTarget = nextBackupTarget(
-                            triedProviderIds = setOf(activeProvider.id),
-                            requiresVision = requiresVision
-                        )
-                        if (backupTarget != null) {
-                            activeProvider = backupTarget.first
-                            activeModel = backupTarget.second
-                            val note = tr(
-                                "${formatModelName(model)} на паузе (${modelCooldown.reason}, ~${secs} с) → резерв: ${activeProvider.name} (${formatModelName(activeModel)})",
-                                "${formatModelName(model)} on cooldown (${modelCooldown.reason}, ~${secs}s) → backup: ${activeProvider.name} (${formatModelName(activeModel)})"
-                            )
-                            CrashReportManager.log("Fallback", note)
-                            appendSystemInfo(note, null, forceError = false)
-                        }
                     }
                 }
             }
@@ -5046,33 +5307,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         while ((stepLimit <= 0 || step < stepLimit) && !stopRequested) {
             step++
+            if (step > 1 && activeProvider.keyRotationMode == KeyRotationMode.ROUND_ROBIN && activeProvider.allApiKeys.size > 1) {
+                pickHealthyKey(
+                    provider = activeProvider,
+                    model = activeModel,
+                    advanceRoundRobin = true
+                )?.let { activeKey = it }
+            }
+
             val triedProviderIds = LinkedHashSet<String>()
-            val triedModelsByProvider = HashMap<String, MutableSet<String>>()
+            val triedModelsGloballyByProvider = HashMap<String, MutableSet<String>>()
+            val triedKeysWideByProvider = HashMap<String, MutableSet<String>>()
+            val triedKeysByProviderAndModel = HashMap<String, MutableMap<String, MutableSet<String>>>()
             lateinit var metrics: GenerationMetrics
             lateinit var result: AIResponseResult
 
             while (true) {
-                val triedModelsForCurrent = triedModelsByProvider
+                val currentKeyFp = ApiKeyPoolPolicy.fingerprint(activeKey)
+                val currentModelNorm = RateLimitStore.normalizeModelId(activeModel)
+                val triedModelsGloballyForCurrent = triedModelsGloballyByProvider
                     .getOrPut(activeProvider.id) { LinkedHashSet() }
-                triedModelsForCurrent.add(activeModel)
+                val triedKeysWideForCurrent = triedKeysWideByProvider
+                    .getOrPut(activeProvider.id) { LinkedHashSet() }
+                val triedKeysByModelForCurrent = triedKeysByProviderAndModel
+                    .getOrPut(activeProvider.id) { HashMap() }
+                val triedKeysForCurrentModel = triedKeysByModelForCurrent
+                    .getOrPut(currentModelNorm) { LinkedHashSet() }
+                if (currentKeyFp.isNotEmpty()) triedKeysForCurrentModel.add(currentKeyFp)
+
                 val requiresVision = ProviderFallbackPolicy.conversationHasUserImages(conversationJson)
+                val hasBackupKey = activeProvider.allApiKeys.size > 1 &&
+                    pickHealthyKey(
+                        provider = activeProvider,
+                        model = activeModel,
+                        triedKeyFingerprints = triedKeysWideForCurrent + triedKeysForCurrentModel,
+                        advanceRoundRobin = false
+                    ) != null
                 val hasBackupModel = currentSettings.autoFallbackEnabled &&
-                    backupModelsFor(
+                    nextBackupModelAndKey(
                         provider = activeProvider,
                         currentModel = activeModel,
-                        triedModels = triedModelsForCurrent,
-                        requiresVision = requiresVision
-                    ).isNotEmpty()
+                        triedModelsGlobally = triedModelsGloballyForCurrent,
+                        triedKeysByModel = triedKeysByModelForCurrent,
+                        triedKeysWide = triedKeysWideForCurrent,
+                        requiresVision = requiresVision,
+                        advanceRoundRobin = false
+                    ) != null
                 val hasBackupProvider = currentSettings.autoFallbackEnabled &&
                     nextBackupTarget(
                         triedProviderIds = triedProviderIds + activeProvider.id,
-                        requiresVision = requiresVision
+                        requiresVision = requiresVision,
+                        advanceRoundRobin = false
                     ) != null
-                val attemptMaxRetries = if (hasBackupModel || hasBackupProvider) 0 else OpenAIClient.MAX_RETRIES
+                val attemptMaxRetries = if (hasBackupKey || hasBackupModel || hasBackupProvider) 0 else OpenAIClient.MAX_RETRIES
 
+                val keySlotSuffix = if (activeProvider.allApiKeys.size > 1) {
+                    " · #${activeProvider.keySlotNumber(activeKey)}"
+                } else {
+                    ""
+                }
                 _currentStatus.value = tr(
-                    "Шаг $step · ${formatModelName(activeModel)}",
-                    "Step $step · ${formatModelName(activeModel)}"
+                    "Шаг $step · ${formatModelName(activeModel)}$keySlotSuffix",
+                    "Step $step · ${formatModelName(activeModel)}$keySlotSuffix"
                 )
                 _streamingReasoning.value = ""
 
@@ -5081,7 +5377,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val attemptResult = apiClient.sendChatCompletion(
                     baseUrl = activeProvider.baseUrl,
-                    apiKey = activeProvider.apiKey,
+                    apiKey = activeKey,
                     modelName = activeModel,
                     messages = conversationJson,
                     reverseProxyUrl = currentSettings.reverseProxyUrl,
@@ -5160,51 +5456,184 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if (attemptResult is AIResponseResult.TextResult || attemptResult is AIResponseResult.ToolCallsResult) {
+                    if (currentKeyFp.isNotEmpty()) {
+                        RateLimitStore.clearModelCooldown(activeProvider.id, activeModel, keyFingerprint = currentKeyFp)
+                    }
                     RateLimitStore.clearModelCooldown(activeProvider.id, activeModel)
+                    RateLimitStore.clearKeyCooldown(activeProvider.id, activeKey)
                     RateLimitStore.clearCooldown(activeProvider.id)
                     result = attemptResult
                     break
                 }
 
-                if (attemptResult is AIResponseResult.Error && currentSettings.autoFallbackEnabled && !stopRequested) {
+                val hasKeyPool = activeProvider.allApiKeys.size > 1
+                if (attemptResult is AIResponseResult.Error && (currentSettings.autoFallbackEnabled || hasKeyPool) && !stopRequested) {
                     val trigger = ProviderFallbackPolicy.classifyFailure(attemptResult)
                     if (trigger != FallbackTrigger.NOT_FALLBACK_ELIGIBLE) {
                         val reasonLabel = ProviderFallbackPolicy.shortReasonLabel(trigger, attemptResult.httpCode)
                         val cooldownMs = ProviderFallbackPolicy.cooldownMillisFor(trigger, attemptResult.retryAfterMillis)
-                        val modelScoped = ProviderFallbackPolicy.isModelScopedFailure(trigger)
 
-                        if (modelScoped) {
-                            RateLimitStore.markModelCooldown(
-                                providerId = activeProvider.id,
-                                modelId = activeModel,
-                                durationMillis = cooldownMs,
-                                reason = reasonLabel,
-                                httpCode = attemptResult.httpCode
-                            )
-                            val nextModel = backupModelsFor(
-                                provider = activeProvider,
-                                currentModel = activeModel,
-                                triedModels = triedModelsForCurrent,
-                                requiresVision = requiresVision
-                            ).firstOrNull()
-                            if (nextModel != null) {
-                                val failedModel = activeModel
-                                activeModel = nextModel
-                                _streamingText.value = ""
-                                _streamingReasoning.value = ""
-                                _currentStatus.value = tr(
-                                    "Резерв: ${formatModelName(nextModel)} · ${activeProvider.name}",
-                                    "Backup: ${formatModelName(nextModel)} · ${activeProvider.name}"
+                        // 1. Сбой уровня ключа (401/403/402): сначала ротируем ключ на той же модели.
+                        if (ApiKeyPoolPolicy.isKeyWideFailure(trigger)) {
+                            if (hasKeyPool) {
+                                RateLimitStore.markKeyCooldown(
+                                    providerId = activeProvider.id,
+                                    apiKey = activeKey,
+                                    durationMillis = cooldownMs,
+                                    reason = reasonLabel,
+                                    httpCode = attemptResult.httpCode
                                 )
-                                val switchNote = tr(
-                                    "${formatModelName(failedModel)} (${activeProvider.name}): $reasonLabel → переключил на ${formatModelName(nextModel)}",
-                                    "${formatModelName(failedModel)} (${activeProvider.name}): $reasonLabel → switched to ${formatModelName(nextModel)}"
+                                if (currentKeyFp.isNotEmpty()) triedKeysWideForCurrent.add(currentKeyFp)
+                                val nextKey = pickHealthyKey(
+                                    provider = activeProvider,
+                                    model = activeModel,
+                                    triedKeyFingerprints = triedKeysWideForCurrent + triedKeysForCurrentModel,
+                                    advanceRoundRobin = true
                                 )
-                                CrashReportManager.log("Fallback", switchNote)
-                                appendSystemInfo(switchNote, null, forceError = false)
-                                continue
+                                if (nextKey != null) {
+                                    val failedSlot = ApiKeyPoolPolicy.slotLabel(activeProvider, activeKey)
+                                    val nextSlot = ApiKeyPoolPolicy.slotLabel(activeProvider, nextKey)
+                                    activeKey = nextKey
+                                    _streamingText.value = ""
+                                    _streamingReasoning.value = ""
+                                    _currentStatus.value = tr(
+                                        "Ключ $nextSlot · ${formatModelName(activeModel)}",
+                                        "Key $nextSlot · ${formatModelName(activeModel)}"
+                                    )
+                                    val switchNote = tr(
+                                        "${activeProvider.name} (ключ $failedSlot): $reasonLabel → переключил на ключ $nextSlot",
+                                        "${activeProvider.name} (key $failedSlot): $reasonLabel → switched to key $nextSlot"
+                                    )
+                                    CrashReportManager.log("Fallback", switchNote)
+                                    appendSystemInfo(switchNote, null, forceError = false)
+                                    continue
+                                }
+                            } else if (currentSettings.autoFallbackEnabled) {
+                                RateLimitStore.markCooldown(
+                                    providerId = activeProvider.id,
+                                    durationMillis = cooldownMs,
+                                    reason = reasonLabel,
+                                    httpCode = attemptResult.httpCode
+                                )
                             }
-                        } else {
+                        } else if (trigger == FallbackTrigger.RATE_LIMIT) {
+                            // 2. 429: при наличии пула ключей сначала пробуем другой ключ на ТОЙ ЖЕ модели,
+                            // и только если все ключи упёрлись в лимит — переключаем модель.
+                            if (hasKeyPool) {
+                                RateLimitStore.markModelCooldown(
+                                    providerId = activeProvider.id,
+                                    modelId = activeModel,
+                                    durationMillis = cooldownMs,
+                                    reason = reasonLabel,
+                                    httpCode = attemptResult.httpCode,
+                                    keyFingerprint = currentKeyFp,
+                                    keyMasked = ApiKeyPoolPolicy.maskKey(activeKey)
+                                )
+                                val nextKey = pickHealthyKey(
+                                    provider = activeProvider,
+                                    model = activeModel,
+                                    triedKeyFingerprints = triedKeysWideForCurrent + triedKeysForCurrentModel,
+                                    advanceRoundRobin = true
+                                )
+                                if (nextKey != null) {
+                                    val failedSlot = ApiKeyPoolPolicy.slotLabel(activeProvider, activeKey)
+                                    val nextSlot = ApiKeyPoolPolicy.slotLabel(activeProvider, nextKey)
+                                    activeKey = nextKey
+                                    _streamingText.value = ""
+                                    _streamingReasoning.value = ""
+                                    _currentStatus.value = tr(
+                                        "Ключ $nextSlot · ${formatModelName(activeModel)}",
+                                        "Key $nextSlot · ${formatModelName(activeModel)}"
+                                    )
+                                    val switchNote = tr(
+                                        "${formatModelName(activeModel)} (ключ $failedSlot): $reasonLabel → ключ $nextSlot",
+                                        "${formatModelName(activeModel)} (key $failedSlot): $reasonLabel → key $nextSlot"
+                                    )
+                                    CrashReportManager.log("Fallback", switchNote)
+                                    appendSystemInfo(switchNote, null, forceError = false)
+                                    continue
+                                }
+                            } else if (currentSettings.autoFallbackEnabled) {
+                                RateLimitStore.markModelCooldown(
+                                    providerId = activeProvider.id,
+                                    modelId = activeModel,
+                                    durationMillis = cooldownMs,
+                                    reason = reasonLabel,
+                                    httpCode = attemptResult.httpCode
+                                )
+                                triedModelsGloballyForCurrent.add(activeModel)
+                            }
+
+                            if (currentSettings.autoFallbackEnabled) {
+                                val nextModelAndKey = nextBackupModelAndKey(
+                                    provider = activeProvider,
+                                    currentModel = activeModel,
+                                    triedModelsGlobally = triedModelsGloballyForCurrent,
+                                    triedKeysByModel = triedKeysByModelForCurrent,
+                                    triedKeysWide = triedKeysWideForCurrent,
+                                    requiresVision = requiresVision,
+                                    advanceRoundRobin = true
+                                )
+                                if (nextModelAndKey != null) {
+                                    val failedModel = activeModel
+                                    activeModel = nextModelAndKey.first
+                                    activeKey = nextModelAndKey.second
+                                    _streamingText.value = ""
+                                    _streamingReasoning.value = ""
+                                    _currentStatus.value = tr(
+                                        "Резерв: ${formatModelName(activeModel)} · ${activeProvider.name}",
+                                        "Backup: ${formatModelName(activeModel)} · ${activeProvider.name}"
+                                    )
+                                    val switchNote = tr(
+                                        "${formatModelName(failedModel)} (${activeProvider.name}): $reasonLabel → переключил на ${formatModelName(activeModel)}",
+                                        "${formatModelName(failedModel)} (${activeProvider.name}): $reasonLabel → switched to ${formatModelName(activeModel)}"
+                                    )
+                                    CrashReportManager.log("Fallback", switchNote)
+                                    appendSystemInfo(switchNote, null, forceError = false)
+                                    continue
+                                }
+                            }
+                        } else if (trigger == FallbackTrigger.SERVER_ERROR) {
+                            // 3. 503/5xx: перегрузка модели на сервере — сразу пробуем запасную модель.
+                            if (currentSettings.autoFallbackEnabled) {
+                                RateLimitStore.markModelCooldown(
+                                    providerId = activeProvider.id,
+                                    modelId = activeModel,
+                                    durationMillis = cooldownMs,
+                                    reason = reasonLabel,
+                                    httpCode = attemptResult.httpCode
+                                )
+                                triedModelsGloballyForCurrent.add(activeModel)
+                                val nextModelAndKey = nextBackupModelAndKey(
+                                    provider = activeProvider,
+                                    currentModel = activeModel,
+                                    triedModelsGlobally = triedModelsGloballyForCurrent,
+                                    triedKeysByModel = triedKeysByModelForCurrent,
+                                    triedKeysWide = triedKeysWideForCurrent,
+                                    requiresVision = requiresVision,
+                                    advanceRoundRobin = true
+                                )
+                                if (nextModelAndKey != null) {
+                                    val failedModel = activeModel
+                                    activeModel = nextModelAndKey.first
+                                    activeKey = nextModelAndKey.second
+                                    _streamingText.value = ""
+                                    _streamingReasoning.value = ""
+                                    _currentStatus.value = tr(
+                                        "Резерв: ${formatModelName(activeModel)} · ${activeProvider.name}",
+                                        "Backup: ${formatModelName(activeModel)} · ${activeProvider.name}"
+                                    )
+                                    val switchNote = tr(
+                                        "${formatModelName(failedModel)} (${activeProvider.name}): $reasonLabel → переключил на ${formatModelName(activeModel)}",
+                                        "${formatModelName(failedModel)} (${activeProvider.name}): $reasonLabel → switched to ${formatModelName(activeModel)}"
+                                    )
+                                    CrashReportManager.log("Fallback", switchNote)
+                                    appendSystemInfo(switchNote, null, forceError = false)
+                                    continue
+                                }
+                            }
+                        } else if (currentSettings.autoFallbackEnabled) {
+                            // 4. Сбой сети / таймаут — ставим на паузу провайдера целиком.
                             RateLimitStore.markCooldown(
                                 providerId = activeProvider.id,
                                 durationMillis = cooldownMs,
@@ -5213,28 +5642,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
 
-                        triedProviderIds.add(activeProvider.id)
-                        val backupTarget = nextBackupTarget(
-                            triedProviderIds = triedProviderIds,
-                            requiresVision = requiresVision
-                        )
-                        if (backupTarget != null) {
-                            val failedProvider = activeProvider
-                            activeProvider = backupTarget.first
-                            activeModel = backupTarget.second
-                            _streamingText.value = ""
-                            _streamingReasoning.value = ""
-                            _currentStatus.value = tr(
-                                "Резерв: ${activeProvider.name} · ${formatModelName(activeModel)}",
-                                "Backup: ${activeProvider.name} · ${formatModelName(activeModel)}"
+                        // 5. Если ключи и модели текущего провайдера исчерпаны — идём на резервный провайдер.
+                        if (currentSettings.autoFallbackEnabled) {
+                            triedProviderIds.add(activeProvider.id)
+                            val backupTarget = nextBackupTarget(
+                                triedProviderIds = triedProviderIds,
+                                requiresVision = requiresVision,
+                                advanceRoundRobin = true
                             )
-                            val switchNote = tr(
-                                "${failedProvider.name}: $reasonLabel → переключил на ${activeProvider.name} (${formatModelName(activeModel)})",
-                                "${failedProvider.name}: $reasonLabel → switched to ${activeProvider.name} (${formatModelName(activeModel)})"
-                            )
-                            CrashReportManager.log("Fallback", switchNote)
-                            appendSystemInfo(switchNote, null, forceError = false)
-                            continue
+                            if (backupTarget != null) {
+                                val failedProvider = activeProvider
+                                activeProvider = backupTarget.provider
+                                activeModel = backupTarget.model
+                                activeKey = backupTarget.apiKey
+                                _streamingText.value = ""
+                                _streamingReasoning.value = ""
+                                _currentStatus.value = tr(
+                                    "Резерв: ${activeProvider.name} · ${formatModelName(activeModel)}",
+                                    "Backup: ${activeProvider.name} · ${formatModelName(activeModel)}"
+                                )
+                                val switchNote = tr(
+                                    "${failedProvider.name}: $reasonLabel → переключил на ${activeProvider.name} (${formatModelName(activeModel)})",
+                                    "${failedProvider.name}: $reasonLabel → switched to ${activeProvider.name} (${formatModelName(activeModel)})"
+                                )
+                                CrashReportManager.log("Fallback", switchNote)
+                                appendSystemInfo(switchNote, null, forceError = false)
+                                continue
+                            }
                         }
                     }
                 }

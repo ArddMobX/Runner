@@ -51,10 +51,32 @@ data class Provider(
     val apiKey: String = "",
     val models: List<ModelInfo> = emptyList(),
     val selectedModel: String = "",
-    val fallbackModels: List<String> = emptyList()
+    val fallbackModels: List<String> = emptyList(),
+    val extraApiKeys: List<String> = emptyList(),
+    val keyRotationMode: KeyRotationMode = KeyRotationMode.FAILOVER
 ) {
-    /** Ключ задан — провайдера можно использовать. */
-    val isReady: Boolean get() = apiKey.isNotBlank() && baseUrl.isNotBlank()
+    /** Полный упорядоченный список уникальных непустых API-ключей провайдера (основной + пул). */
+    val allApiKeys: List<String>
+        get() {
+            val result = LinkedHashSet<String>(1 + extraApiKeys.size)
+            val primary = apiKey.trim()
+            if (primary.isNotEmpty()) result.add(primary)
+            for (extra in extraApiKeys) {
+                val clean = extra.trim()
+                if (clean.isNotEmpty()) result.add(clean)
+            }
+            return result.toList()
+        }
+
+    /** Номер ключа в пуле (начиная с 1) для отображения в UI и системных сообщениях. */
+    fun keySlotNumber(key: String): Int {
+        val clean = key.trim()
+        val idx = allApiKeys.indexOf(clean)
+        return if (idx >= 0) idx + 1 else 1
+    }
+
+    /** Хотя бы один ключ и Base URL заданы — провайдера можно использовать. */
+    val isReady: Boolean get() = allApiKeys.isNotEmpty() && baseUrl.isNotBlank()
 
     /** Модель, которая реально уйдёт в запрос (без технического префикса models/). */
     val activeModel: String get() = selectedModel.ifBlank { models.firstOrNull()?.id.orEmpty() }.removePrefix("models/")
@@ -329,6 +351,18 @@ class ProviderStore(context: Context) {
                             }
                         )
                     }
+                    val normalizedExtras = provider.allApiKeys.drop(1)
+                    if (normalizedExtras.isNotEmpty()) {
+                        put(
+                            "extraApiKeys",
+                            JSONArray().apply {
+                                normalizedExtras.forEach { put(it) }
+                            }
+                        )
+                    }
+                    if (provider.keyRotationMode != KeyRotationMode.FAILOVER) {
+                        put("keyRotationMode", provider.keyRotationMode.apiValue)
+                    }
                 }
             )
         }
@@ -356,14 +390,37 @@ class ProviderStore(context: Context) {
                 emptyList()
             }
 
+            val rawPrimaryKey = item.optStringOrEmpty("apiKey").trim()
+            val extraKeysJson = item.optJSONArray("extraApiKeys")
+            val rawExtraKeys = if (extraKeysJson != null) {
+                buildList {
+                    for (i in 0 until extraKeysJson.length()) {
+                        (extraKeysJson.opt(i) as? String)
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { add(it) }
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            val mergedKeys = LinkedHashSet<String>().apply {
+                if (rawPrimaryKey.isNotEmpty()) add(rawPrimaryKey)
+                addAll(rawExtraKeys)
+            }.toList()
+            val primaryKey = mergedKeys.firstOrNull().orEmpty()
+            val extraApiKeys = mergedKeys.drop(1).take(ApiKeyPoolPolicy.MAX_EXTRA_KEYS)
+
             Provider(
                 id = id,
                 name = item.optStringOrEmpty("name").ifBlank { id },
                 baseUrl = item.optStringOrEmpty("baseUrl"),
-                apiKey = item.optStringOrEmpty("apiKey"),
+                apiKey = primaryKey,
                 models = parseModels(item.optJSONArray("models")),
                 selectedModel = item.optStringOrEmpty("selectedModel"),
-                fallbackModels = fallbackModels
+                fallbackModels = fallbackModels,
+                extraApiKeys = extraApiKeys,
+                keyRotationMode = KeyRotationMode.fromApiValue(item.optStringOrEmpty("keyRotationMode"))
             )
         }
     } catch (_: Exception) {

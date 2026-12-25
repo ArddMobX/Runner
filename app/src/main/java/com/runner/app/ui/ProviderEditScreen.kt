@@ -61,6 +61,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.runner.app.data.ApiKeyPoolPolicy
+import com.runner.app.data.KeyRotationMode
 import com.runner.app.data.ProviderFallbackPolicy
 import com.runner.app.data.ProviderStore
 import com.runner.app.data.RateLimitStore
@@ -86,7 +88,9 @@ fun ProviderEditScreen(
     val providers by viewModel.providers.collectAsState()
     val loadingFor by viewModel.modelsLoadingFor.collectAsState()
     val activeProviderId by viewModel.activeProviderId.collectAsState()
+    val providerCooldowns by RateLimitStore.cooldowns.collectAsState()
     val modelCooldowns by RateLimitStore.modelCooldowns.collectAsState()
+    val keyCooldowns by RateLimitStore.keyCooldowns.collectAsState()
 
     val provider = providers.firstOrNull { it.id == providerId } ?: return
     val context = LocalContext.current
@@ -96,6 +100,8 @@ fun ProviderEditScreen(
     var baseUrl by remember(providerId) { mutableStateOf(provider.baseUrl) }
     var apiKey by remember(providerId) { mutableStateOf(provider.apiKey) }
     var keyVisible by remember { mutableStateOf(false) }
+    var showAddKeysBox by remember(providerId) { mutableStateOf(false) }
+    var bulkKeysDraft by remember(providerId) { mutableStateOf("") }
     val status = remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
 
@@ -107,17 +113,27 @@ fun ProviderEditScreen(
         val cleanUrl = UrlSanitizer.sanitizeBaseUrl(baseUrl)
         val cleanKey = apiKey.trim()
         val cleanName = name.trim().ifBlank { tr("Без названия", "Untitled") }
+        val mergedKeys = LinkedHashSet<String>().apply {
+            if (cleanKey.isNotEmpty()) add(cleanKey)
+            provider.extraApiKeys.forEach { extra ->
+                val trimmed = extra.trim()
+                if (trimmed.isNotEmpty()) add(trimmed)
+            }
+        }.toList()
+        val resolvedPrimary = mergedKeys.firstOrNull().orEmpty()
+        val resolvedExtras = mergedKeys.drop(1).take(ApiKeyPoolPolicy.MAX_EXTRA_KEYS)
         viewModel.saveProvider(
             provider.copy(
                 name = cleanName,
                 baseUrl = cleanUrl,
-                apiKey = cleanKey
+                apiKey = resolvedPrimary,
+                extraApiKeys = resolvedExtras
             )
         )
         name = cleanName
         baseUrl = cleanUrl
-        apiKey = cleanKey
-        return cleanUrl to cleanKey
+        apiKey = resolvedPrimary
+        return cleanUrl to resolvedPrimary
     }
 
     val providerLogo = remember(provider.id, name, baseUrl) {
@@ -413,6 +429,375 @@ fun ProviderEditScreen(
             }
         }
 
+        // --- Пул API-ключей провайдера (ротация при 429/401/402 или по кругу) ---
+        SettingsCard {
+            val allKeys = provider.allApiKeys
+            val maxKeys = 1 + ApiKeyPoolPolicy.MAX_EXTRA_KEYS
+            val providerActiveCooldownsCount =
+                (if (providerCooldowns[provider.id]?.isActive(nowMs) == true) 1 else 0) +
+                    keyCooldowns.values.count { it.providerId == provider.id && it.isActive(nowMs) } +
+                    modelCooldowns.values.count { it.providerId == provider.id && it.isActive(nowMs) }
+
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tr("Пул API-ключей", "API key pool"),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = TypeScale.body,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (allKeys.size <= 1) {
+                                tr(
+                                    "Запасные ключи для обхода лимитов 429 и ротации",
+                                    "Backup keys for bypassing 429 limits and rotation"
+                                )
+                            } else {
+                                tr(
+                                    "Ключей в пуле: ${allKeys.size} из $maxKeys",
+                                    "${allKeys.size} of $maxKeys keys in pool"
+                                )
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = TypeScale.caption
+                        )
+                    }
+                    if (allKeys.size > 1) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RunnerShapes.tiny)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "${allKeys.size}×",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = TypeScale.caption,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    if (allKeys.size < maxKeys) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RunnerShapes.small)
+                                .background(
+                                    if (showAddKeysBox) MaterialTheme.colorScheme.surfaceContainerHighest
+                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                )
+                                .clickable { showAddKeysBox = !showAddKeysBox }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (showAddKeysBox) tr("Скрыть", "Hide") else tr("+ Добавить", "+ Add"),
+                                color = if (showAddKeysBox) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.primary,
+                                fontSize = TypeScale.caption,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+
+                if (allKeys.size > 1) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            KeyRotationMode.FAILOVER to tr("При сбое", "On failure"),
+                            KeyRotationMode.ROUND_ROBIN to tr("По кругу", "Round-robin")
+                        ).forEach { (mode, label) ->
+                            val selected = provider.keyRotationMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RunnerShapes.small)
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        else MaterialTheme.colorScheme.surfaceContainer
+                                    )
+                                    .border(
+                                        BorderStroke(
+                                            1.dp,
+                                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        ),
+                                        RunnerShapes.small
+                                    )
+                                    .clickable {
+                                        if (isDirty) persistDraft()
+                                        viewModel.setKeyRotationMode(provider.id, mode)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = TypeScale.caption,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (provider.keyRotationMode == KeyRotationMode.ROUND_ROBIN) {
+                            tr(
+                                "Запросы распределяются по кругу между живыми ключами — суммарный RPM выше.",
+                                "Requests rotate across all healthy keys to multiply effective RPM."
+                            )
+                        } else {
+                            tr(
+                                "Держит ключ #1 (лучше для кэша промпта) и мгновенно переключается при 429/401/402.",
+                                "Keeps key #1 (better for prompt cache) and rotates instantly on 429/401/402."
+                            )
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = TypeScale.micro,
+                        lineHeight = 14.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        allKeys.forEachIndexed { index, keyValue ->
+                            val isPrimaryKey = index == 0
+                            val fp = ApiKeyPoolPolicy.fingerprint(keyValue)
+                            val keyWidePause = keyCooldowns[RateLimitStore.keyCooldownKey(provider.id, fp)]
+                                ?.takeIf { it.isActive(nowMs) }
+                            val keyModelPause = modelCooldowns.values
+                                .filter { it.providerId == provider.id && it.keyFingerprint == fp && it.isActive(nowMs) }
+                                .maxByOrNull { it.untilMillis }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RunnerShapes.small)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                                    .border(
+                                        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                        RunnerShapes.small
+                                    )
+                                    .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RunnerShapes.tiny)
+                                        .background(
+                                            if (isPrimaryKey) StatusSuccess.copy(alpha = 0.14f)
+                                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "#${index + 1}",
+                                        color = if (isPrimaryKey) StatusSuccess else MaterialTheme.colorScheme.primary,
+                                        fontSize = TypeScale.micro,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = ApiKeyPoolPolicy.maskKey(keyValue),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = TypeScale.caption,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    when {
+                                        keyWidePause != null -> {
+                                            val sec = ((keyWidePause.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                                            Text(
+                                                text = tr(
+                                                    "Пауза ~${sec} с · ${keyWidePause.reason}",
+                                                    "Cooldown ~${sec}s · ${keyWidePause.reason}"
+                                                ),
+                                                color = StatusWarning,
+                                                fontSize = TypeScale.micro,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        keyModelPause != null -> {
+                                            val sec = ((keyModelPause.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                                            Text(
+                                                text = tr(
+                                                    "Пауза ~${sec} с · ${formatModelName(keyModelPause.modelId)} (${keyModelPause.reason})",
+                                                    "Cooldown ~${sec}s · ${formatModelName(keyModelPause.modelId)} (${keyModelPause.reason})"
+                                                ),
+                                                color = StatusWarning,
+                                                fontSize = TypeScale.micro,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        isPrimaryKey -> {
+                                            Text(
+                                                text = tr("Основной", "Primary"),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = TypeScale.micro
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (!isPrimaryKey) {
+                                    IconButton(
+                                        onClick = {
+                                            if (isDirty) persistDraft()
+                                            viewModel.promoteApiKey(provider.id, keyValue)
+                                            apiKey = keyValue
+                                            status.value = tr(
+                                                "Основной ключ обновлён (${ApiKeyPoolPolicy.maskKey(keyValue)})",
+                                                "Primary key updated (${ApiKeyPoolPolicy.maskKey(keyValue)})"
+                                            )
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = RunnerIcons.ArrowUpward,
+                                            contentDescription = tr("Сделать основным", "Set as primary"),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (isDirty) persistDraft()
+                                            viewModel.removeApiKey(provider.id, keyValue)
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = RunnerIcons.Close,
+                                            contentDescription = tr("Удалить ключ", "Remove key"),
+                                            tint = MaterialTheme.colorScheme.outline,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showAddKeysBox) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    TextField(
+                        value = bulkKeysDraft,
+                        onValueChange = { bulkKeysDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        maxLines = 4,
+                        placeholder = {
+                            Text(
+                                text = tr(
+                                    "Вставьте один или несколько ключей (по одному на строку)…",
+                                    "Paste one or more keys (one per line)…"
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = TypeScale.caption
+                            )
+                        },
+                        shape = RunnerShapes.small,
+                        colors = providerFieldColors()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (isDirty) persistDraft()
+                                val added = viewModel.addApiKeys(provider.id, bulkKeysDraft)
+                                if (added > 0) {
+                                    val updatedProvider = viewModel.providers.value.firstOrNull { it.id == provider.id }
+                                    if (updatedProvider != null && apiKey != updatedProvider.apiKey) {
+                                        apiKey = updatedProvider.apiKey
+                                    }
+                                    bulkKeysDraft = ""
+                                    showAddKeysBox = false
+                                    Toast.makeText(
+                                        context,
+                                        tr("Добавлено ключей: $added", "Added $added key(s)"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        tr(
+                                            "Новые ключи не добавлены (дубликаты или лимит пула)",
+                                            "No new keys added (duplicates or pool limit reached)"
+                                        ),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            enabled = bulkKeysDraft.isNotBlank(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 40.dp),
+                            shape = RunnerShapes.small,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        ) {
+                            Text(
+                                text = tr("Добавить в пул", "Add to pool"),
+                                fontSize = TypeScale.caption,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+
+                if (providerActiveCooldownsCount > 0) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        thickness = 0.5.dp
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.clearCooldownsForProvider(provider.id) }
+                            .padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = RunnerIcons.Refresh,
+                            contentDescription = null,
+                            tint = StatusWarning,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = tr(
+                                "Сбросить паузы провайдера ($providerActiveCooldownsCount)",
+                                "Reset provider cooldowns ($providerActiveCooldownsCount)"
+                            ),
+                            color = StatusWarning,
+                            fontSize = TypeScale.caption,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
         SettingsCard {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -688,6 +1073,13 @@ fun ProviderEditScreen(
                                 }
                                 val activeModelCooldown = modelCooldowns[RateLimitStore.modelKey(provider.id, model.id)]
                                     ?.takeIf { it.isActive(nowMs) }
+                                    ?: modelCooldowns.values
+                                        .filter {
+                                            it.providerId == provider.id &&
+                                                RateLimitStore.normalizeModelId(it.modelId) == modelNorm &&
+                                                it.isActive(nowMs)
+                                        }
+                                        .maxByOrNull { it.untilMillis }
 
                                 Row(
                                     modifier = Modifier
@@ -722,11 +1114,15 @@ fun ProviderEditScreen(
                                         }
                                         if (activeModelCooldown != null) {
                                             val remainingSec = ((activeModelCooldown.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                                            val keyHint = activeModelCooldown.keyMasked
+                                                .takeIf { it.isNotEmpty() && provider.allApiKeys.size > 1 }
+                                                ?.let { " · $it" }
+                                                .orEmpty()
                                             Spacer(modifier = Modifier.height(2.dp))
                                             Text(
                                                 text = tr(
-                                                    "Пауза ~${remainingSec} с · ${activeModelCooldown.reason}",
-                                                    "Cooldown ~${remainingSec}s · ${activeModelCooldown.reason}"
+                                                    "Пауза ~${remainingSec} с · ${activeModelCooldown.reason}$keyHint",
+                                                    "Cooldown ~${remainingSec}s · ${activeModelCooldown.reason}$keyHint"
                                                 ),
                                                 color = StatusWarning,
                                                 fontSize = TypeScale.micro,

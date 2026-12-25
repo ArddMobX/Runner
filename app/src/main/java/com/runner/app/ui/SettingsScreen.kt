@@ -2814,8 +2814,13 @@ private fun ProvidersList(
                             fontWeight = FontWeight.Medium
                         )
                         Spacer(modifier = Modifier.height(2.dp))
+                        val keyPoolHint = if (provider.allApiKeys.size > 1) {
+                            tr(" · ${provider.allApiKeys.size} кл.", " · ${provider.allApiKeys.size} keys")
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = formatModelName(provider.activeModel),
+                            text = formatModelName(provider.activeModel) + keyPoolHint,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.caption,
                             maxLines = 1,
@@ -2974,6 +2979,7 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
     val activeProviderId by viewModel.activeProviderId.collectAsState()
     val cooldowns by RateLimitStore.cooldowns.collectAsState()
     val modelCooldowns by RateLimitStore.modelCooldowns.collectAsState()
+    val keyCooldowns by RateLimitStore.keyCooldowns.collectAsState()
 
     val normalizedOrder = remember(providers, appSettings.fallbackProviderOrder) {
         ProviderFallbackPolicy.normalizeOrder(providers, appSettings.fallbackProviderOrder)
@@ -2988,7 +2994,9 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
     val nowMs = System.currentTimeMillis()
     val activeCooldownEntries = cooldowns.values.filter { it.isActive(nowMs) }
     val activeModelCooldownEntries = modelCooldowns.values.filter { it.isActive(nowMs) }
-    val totalActiveCooldowns = activeCooldownEntries.size + activeModelCooldownEntries.size
+    val activeKeyCooldownEntries = keyCooldowns.values.filter { it.isActive(nowMs) }
+    val totalActiveCooldowns =
+        activeCooldownEntries.size + activeModelCooldownEntries.size + activeKeyCooldownEntries.size
 
     SettingsGroup(tr("Резервное переключение", "Auto-fallback")) {
         Row(
@@ -3008,8 +3016,8 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = tr(
-                        "При 429 или 503 сначала подхватит запасную модель на том же провайдере, а затем следующий резервный провайдер.",
-                        "On 429 or 503, tries a backup model on the same provider first, then falls over to the next backup provider."
+                        "При 429/401/402/503 сначала переключит ключ из пула, затем запасную модель, а потом следующий резервный провайдер.",
+                        "On 429/401/402/503, rotates API key first, then tries a backup model, then falls over to the next backup provider."
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
@@ -3029,8 +3037,8 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
             if (readyBackups.isEmpty()) {
                 Text(
                     text = tr(
-                        "Внутри активного провайдера авто-переключение моделей уже работает (цепочка настраивается в карточке провайдера). Добавьте ещё одного провайдера, чтобы работал резерв между разными API.",
-                        "Intra-provider model fallback is already active (configure its order in the provider screen). Add another provider to also enable cross-provider backup."
+                        "Внутри активного провайдера авто-переключение моделей уже работает (цепочка и пул ключей настраиваются в карточке провайдера). Добавьте ещё одного провайдера для резерва между разными API.",
+                        "Intra-provider model fallback is already active (configure its order and key pool in the provider screen). Add another provider to also enable cross-provider backup."
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
@@ -3045,6 +3053,7 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                     if (included) priorityCounter++
                     val priorityBadge = if (included) "#$priorityCounter" else "—"
                     val cooldown = cooldowns[backup.id]?.takeIf { it.isActive(nowMs) }
+                    val backupKeyCooldowns = activeKeyCooldownEntries.filter { it.providerId == backup.id }
                     val backupModelCooldowns = activeModelCooldownEntries.filter { it.providerId == backup.id }
 
                     Row(
@@ -3112,45 +3121,65 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val backupKeySuffix = if (backup.allApiKeys.size > 1) {
+                                tr(" · ${backup.allApiKeys.size} кл.", " · ${backup.allApiKeys.size} keys")
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = formatModelName(backup.activeModel),
+                                text = formatModelName(backup.activeModel) + backupKeySuffix,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = TypeScale.caption,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (cooldown != null) {
-                                val remainingSec = ((cooldown.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
-                                Text(
-                                    text = tr(
-                                        "Пауза ~${remainingSec} с · ${cooldown.reason}",
-                                        "Cooldown ~${remainingSec}s · ${cooldown.reason}"
-                                    ),
-                                    color = StatusWarning,
-                                    fontSize = TypeScale.caption,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            } else if (backupModelCooldowns.isNotEmpty()) {
-                                val firstMc = backupModelCooldowns.first()
-                                val remainingSec = ((firstMc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
-                                Text(
-                                    text = if (backupModelCooldowns.size == 1) {
-                                        tr(
-                                            "Пауза модели ${formatModelName(firstMc.modelId)} (~${remainingSec} с)",
-                                            "Model cooldown: ${formatModelName(firstMc.modelId)} (~${remainingSec}s)"
-                                        )
-                                    } else {
-                                        tr(
-                                            "На паузе моделей: ${backupModelCooldowns.size}",
-                                            "${backupModelCooldowns.size} models on cooldown"
-                                        )
-                                    },
-                                    color = StatusWarning,
-                                    fontSize = TypeScale.caption,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            when {
+                                cooldown != null -> {
+                                    val remainingSec = ((cooldown.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                                    Text(
+                                        text = tr(
+                                            "Пауза ~${remainingSec} с · ${cooldown.reason}",
+                                            "Cooldown ~${remainingSec}s · ${cooldown.reason}"
+                                        ),
+                                        color = StatusWarning,
+                                        fontSize = TypeScale.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                backupKeyCooldowns.isNotEmpty() -> {
+                                    Text(
+                                        text = tr(
+                                            "Ключей на паузе: ${backupKeyCooldowns.size} из ${backup.allApiKeys.size}",
+                                            "Keys on cooldown: ${backupKeyCooldowns.size} of ${backup.allApiKeys.size}"
+                                        ),
+                                        color = StatusWarning,
+                                        fontSize = TypeScale.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                backupModelCooldowns.isNotEmpty() -> {
+                                    val firstMc = backupModelCooldowns.first()
+                                    val remainingSec = ((firstMc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                                    Text(
+                                        text = if (backupModelCooldowns.size == 1) {
+                                            tr(
+                                                "Пауза модели ${formatModelName(firstMc.modelId)} (~${remainingSec} с)",
+                                                "Model cooldown: ${formatModelName(firstMc.modelId)} (~${remainingSec}s)"
+                                            )
+                                        } else {
+                                            tr(
+                                                "На паузе моделей: ${backupModelCooldowns.size}",
+                                                "${backupModelCooldowns.size} models on cooldown"
+                                            )
+                                        },
+                                        color = StatusWarning,
+                                        fontSize = TypeScale.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
@@ -3186,59 +3215,81 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                     }
                 }
             }
+        }
 
-            if (totalActiveCooldowns > 0) {
-                SettingsDivider()
-                if (activeModelCooldownEntries.isNotEmpty()) {
-                    val summaryRu = activeModelCooldownEntries.take(2).joinToString(", ") { mc ->
-                        val sec = ((mc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
-                        "${formatModelName(mc.modelId)} (~${sec} с)"
-                    }
-                    val summaryEn = activeModelCooldownEntries.take(2).joinToString(", ") { mc ->
-                        val sec = ((mc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
-                        "${formatModelName(mc.modelId)} (~${sec}s)"
-                    }
-                    val suffix = if (activeModelCooldownEntries.size > 2) {
-                        " +${activeModelCooldownEntries.size - 2}"
-                    } else {
-                        ""
-                    }
-                    Text(
-                        text = tr(
-                            "Модели на паузе: $summaryRu$suffix",
-                            "Models on cooldown: $summaryEn$suffix"
-                        ),
-                        color = StatusWarning,
-                        fontSize = TypeScale.caption,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp)
-                    )
+        if (totalActiveCooldowns > 0) {
+            SettingsDivider()
+            if (activeKeyCooldownEntries.isNotEmpty()) {
+                val keySummaryRu = activeKeyCooldownEntries.take(2).joinToString(", ") { kc ->
+                    val sec = ((kc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                    "${kc.keyMasked.ifEmpty { kc.providerId }} (~${sec} с)"
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.clearProviderCooldowns() }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = RunnerIcons.Refresh,
-                        contentDescription = null,
-                        tint = StatusWarning,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = tr(
-                            "Сбросить активные паузы ($totalActiveCooldowns)",
-                            "Reset active cooldowns ($totalActiveCooldowns)"
-                        ),
-                        color = StatusWarning,
-                        fontSize = TypeScale.caption,
-                        fontWeight = FontWeight.Medium
-                    )
+                val keySummaryEn = activeKeyCooldownEntries.take(2).joinToString(", ") { kc ->
+                    val sec = ((kc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                    "${kc.keyMasked.ifEmpty { kc.providerId }} (~${sec}s)"
                 }
+                val suffix = if (activeKeyCooldownEntries.size > 2) " +${activeKeyCooldownEntries.size - 2}" else ""
+                Text(
+                    text = tr(
+                        "Ключи на паузе: $keySummaryRu$suffix",
+                        "Keys on cooldown: $keySummaryEn$suffix"
+                    ),
+                    color = StatusWarning,
+                    fontSize = TypeScale.caption,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp)
+                )
+            }
+            if (activeModelCooldownEntries.isNotEmpty()) {
+                val summaryRu = activeModelCooldownEntries.take(2).joinToString(", ") { mc ->
+                    val sec = ((mc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                    "${formatModelName(mc.modelId)} (~${sec} с)"
+                }
+                val summaryEn = activeModelCooldownEntries.take(2).joinToString(", ") { mc ->
+                    val sec = ((mc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                    "${formatModelName(mc.modelId)} (~${sec}s)"
+                }
+                val suffix = if (activeModelCooldownEntries.size > 2) {
+                    " +${activeModelCooldownEntries.size - 2}"
+                } else {
+                    ""
+                }
+                Text(
+                    text = tr(
+                        "Модели на паузе: $summaryRu$suffix",
+                        "Models on cooldown: $summaryEn$suffix"
+                    ),
+                    color = StatusWarning,
+                    fontSize = TypeScale.caption,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = if (activeKeyCooldownEntries.isNotEmpty()) 4.dp else 10.dp)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { viewModel.clearProviderCooldowns() }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = RunnerIcons.Refresh,
+                    contentDescription = null,
+                    tint = StatusWarning,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = tr(
+                        "Сбросить активные паузы ($totalActiveCooldowns)",
+                        "Reset active cooldowns ($totalActiveCooldowns)"
+                    ),
+                    color = StatusWarning,
+                    fontSize = TypeScale.caption,
+                    fontWeight = FontWeight.Medium
+                )
             }
         }
     }
