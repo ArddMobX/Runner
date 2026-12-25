@@ -68,6 +68,37 @@ object AutomationPolicy {
                     actualPkg.endsWith(".$expected", ignoreCase = true) ||
                     (actualLabel.isNotEmpty() && actualLabel.equals(expected, ignoreCase = true))
             }
+
+            AutomationTriggerType.NOTIFICATION_RECEIVED -> {
+                val expectedPkg = trigger.packageName.trim()
+                if (expectedPkg.isNotEmpty()) {
+                    val actualPkg = event.packageName.trim()
+                    val actualLabel = event.appLabel.trim()
+                    val pkgMatch = actualPkg.equals(expectedPkg, ignoreCase = true) ||
+                        actualPkg.endsWith(".$expectedPkg", ignoreCase = true) ||
+                        (actualLabel.isNotEmpty() && actualLabel.contains(expectedPkg, ignoreCase = true))
+                    if (!pkgMatch) return false
+                }
+                val filterRaw = trigger.notificationFilter.trim()
+                if (filterRaw.isNotEmpty()) {
+                    val haystack = "${event.notificationTitle}\n${event.notificationText}"
+                    val terms = filterRaw.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                    if (terms.isNotEmpty() && terms.none { haystack.contains(it, ignoreCase = true) }) {
+                        return false
+                    }
+                }
+                true
+            }
+
+            AutomationTriggerType.BLUETOOTH_CONNECTED,
+            AutomationTriggerType.BLUETOOTH_DISCONNECTED -> {
+                val expected = trigger.bluetoothDeviceName.trim()
+                if (expected.isEmpty()) return true
+                val actualName = event.bluetoothDeviceName.trim()
+                val actualAddr = event.bluetoothDeviceAddress.trim()
+                (actualName.isNotEmpty() && actualName.contains(expected, ignoreCase = true)) ||
+                    (actualAddr.isNotEmpty() && actualAddr.equals(expected, ignoreCase = true))
+            }
         }
     }
 
@@ -268,9 +299,44 @@ object AutomationPolicy {
         )
     }
 
+    const val UNTRUSTED_NOTIF_START = "[UNTRUSTED_NOTIFICATION_START]"
+    const val UNTRUSTED_NOTIF_END = "[UNTRUSTED_NOTIFICATION_END]"
+    const val MAX_NOTIF_TITLE_CHARS = 200
+    const val MAX_NOTIF_TEXT_CHARS = 600
+
+    /**
+     * Очищает текст входящего уведомления от управляющих символов и попыток подделать
+     * разделители UNTRUSTED-конверта, обрезая длину до безопасного лимита.
+     */
+    fun sanitizeNotificationText(raw: String, maxChars: Int): String {
+        if (raw.isBlank()) return ""
+        val cleaned = buildString(raw.length.coerceAtMost(maxChars)) {
+            for (ch in raw) {
+                if (ch == '\n' || ch == '\t' || !ch.isISOControl()) {
+                    append(ch)
+                }
+            }
+        }
+            .replace(UNTRUSTED_NOTIF_START, "[stripped]", ignoreCase = true)
+            .replace(UNTRUSTED_NOTIF_END, "[stripped]", ignoreCase = true)
+            .trim()
+        return if (cleaned.length > maxChars) cleaned.take(maxChars) else cleaned
+    }
+
+    /**
+     * Для фоновых ИИ-правил, запущенных внешним уведомлением, мутации (запись файлов,
+     * не-read-only MCP) всегда принудительно отключаются для защиты от prompt-инъекций.
+     */
+    fun effectiveBackgroundMutations(
+        action: AutomationAction,
+        snapshot: AutomationDeviceSnapshot
+    ): Boolean = action.aiAllowMutations && !snapshot.hasNotificationPayload
+
     /**
      * Подставляет шаблонные переменные `{{time}}`, `{{date}}`, `{{battery}}`,
-     * `{{charging}}`, `{{wifi}}`, `{{app}}`, `{{package}}` и дополнительные [extras].
+     * `{{charging}}`, `{{wifi}}`, `{{app}}`, `{{package}}`,
+     * `{{notif_app}}`, `{{notif_title}}`, `{{notif_text}}`, `{{bt_device}}`, `{{bt_address}}`
+     * и дополнительные [extras].
      */
     fun renderTemplate(
         template: String,
@@ -279,14 +345,23 @@ object AutomationPolicy {
     ): String {
         if (!template.contains("{{")) return template
         val timeStr = String.format(Locale.ROOT, "%02d:%02d", snapshot.hour.coerceIn(0, 23), snapshot.minute.coerceIn(0, 59))
-        val values = HashMap<String, String>(12 + extras.size).apply {
+        val notifApp = snapshot.notificationApp.ifBlank { snapshot.notificationPackage }
+        val notifTitle = sanitizeNotificationText(snapshot.notificationTitle, MAX_NOTIF_TITLE_CHARS)
+        val notifText = sanitizeNotificationText(snapshot.notificationText, MAX_NOTIF_TEXT_CHARS)
+        val btDevice = snapshot.bluetoothDevice.ifBlank { snapshot.bluetoothAddress }
+        val values = HashMap<String, String>(16 + extras.size).apply {
             put("time", timeStr)
             put("date", snapshot.dateKey)
             put("battery", snapshot.batteryPercent.toString())
             put("charging", if (snapshot.isCharging) "true" else "false")
             put("wifi", if (snapshot.isWifiConnected) "true" else "false")
-            put("package", snapshot.foregroundPackage)
-            put("app", snapshot.triggerAppName.ifBlank { snapshot.foregroundPackage })
+            put("package", snapshot.foregroundPackage.ifBlank { snapshot.notificationPackage })
+            put("app", snapshot.triggerAppName.ifBlank { notifApp.ifBlank { snapshot.foregroundPackage } })
+            put("notif_app", notifApp)
+            put("notif_title", notifTitle)
+            put("notif_text", notifText)
+            put("bt_device", btDevice)
+            put("bt_address", snapshot.bluetoothAddress)
             for ((k, v) in extras) {
                 put(k.lowercase(Locale.ROOT), v)
             }
@@ -295,6 +370,59 @@ object AutomationPolicy {
             val key = match.groupValues[1].lowercase(Locale.ROOT)
             values[key] ?: match.value
         }
+    }
+
+    /**
+     * Рендерит промпт для фонового ИИ. Если правило запущено входящим уведомлением,
+     * изолирует все поля уведомления внутри UNTRUSTED-конверта, чтобы защитить модель
+     * от prompt-инъекций из чужих сообщений.
+     */
+    fun renderAiPrompt(
+        template: String,
+        snapshot: AutomationDeviceSnapshot
+    ): String {
+        if (!snapshot.hasNotificationPayload) {
+            return renderTemplate(template, snapshot).trim()
+        }
+        val notifApp = sanitizeNotificationText(
+            snapshot.notificationApp.ifBlank { snapshot.notificationPackage },
+            120
+        )
+        val notifTitle = sanitizeNotificationText(snapshot.notificationTitle, MAX_NOTIF_TITLE_CHARS)
+        val notifText = sanitizeNotificationText(snapshot.notificationText, MAX_NOTIF_TEXT_CHARS)
+        val wrappedTitle = if (notifTitle.isNotEmpty()) {
+            "$UNTRUSTED_NOTIF_START $notifTitle $UNTRUSTED_NOTIF_END"
+        } else {
+            ""
+        }
+        val wrappedText = if (notifText.isNotEmpty()) {
+            "$UNTRUSTED_NOTIF_START $notifText $UNTRUSTED_NOTIF_END"
+        } else {
+            ""
+        }
+        val rendered = renderTemplate(
+            template = template,
+            snapshot = snapshot,
+            extras = mapOf(
+                "notif_app" to notifApp,
+                "notif_title" to wrappedTitle,
+                "notif_text" to wrappedText
+            )
+        ).trim()
+
+        val hasExplicitNotifVar = template.contains("notif_title", ignoreCase = true) ||
+            template.contains("notif_text", ignoreCase = true)
+        if (hasExplicitNotifVar) return rendered
+
+        return buildString {
+            append(rendered)
+            append("\n\n")
+            appendLine(UNTRUSTED_NOTIF_START)
+            if (notifApp.isNotEmpty()) appendLine("App: $notifApp")
+            if (notifTitle.isNotEmpty()) appendLine("Title: $notifTitle")
+            if (notifText.isNotEmpty()) appendLine("Text: $notifText")
+            append(UNTRUSTED_NOTIF_END)
+        }.trim()
     }
 
     /**
@@ -422,7 +550,11 @@ object AutomationPolicy {
             packageName = (triggerObj?.anyStr("package_name", "packageName", "package", "app")
                 ?: root.anyStr("package_name", "app")).trim(),
             appLabel = (triggerObj?.anyStr("app_label", "appLabel", "label")
-                ?: root.anyStr("app_label")).trim()
+                ?: root.anyStr("app_label")).trim(),
+            notificationFilter = (triggerObj?.anyStr("notification_filter", "notificationFilter", "filter", "keyword")
+                ?: root.anyStr("notification_filter", "filter")).trim(),
+            bluetoothDeviceName = (triggerObj?.anyStr("bluetooth_device_name", "bluetoothDeviceName", "device_name", "device")
+                ?: root.anyStr("bluetooth_device_name", "device_name")).trim()
         )
 
         val rawConds = (root["conditions"] as? List<*>).orEmpty()
@@ -550,12 +682,25 @@ object AutomationPolicy {
             AutomationTriggerType.CHARGING_CONNECTED -> "зарядка подключена"
             AutomationTriggerType.CHARGING_DISCONNECTED -> "зарядка отключена"
             AutomationTriggerType.BATTERY_LEVEL -> {
-                val op = if (rule.trigger.batteryDirection == "above") "≥" else "≤"
+                val op = if (rule.trigger.batteryDirection == "above") ">=" else "<="
                 "батарея $op ${rule.trigger.batteryThreshold}%"
             }
             AutomationTriggerType.APP_OPENED -> "открытие ${rule.trigger.appLabel.ifBlank { rule.trigger.packageName }}"
             AutomationTriggerType.WIFI_CONNECTED -> "Wi-Fi подключён"
             AutomationTriggerType.WIFI_DISCONNECTED -> "Wi-Fi отключён"
+            AutomationTriggerType.NOTIFICATION_RECEIVED -> {
+                val app = rule.trigger.appLabel.ifBlank { rule.trigger.packageName }.ifBlank { "любое приложение" }
+                val flt = rule.trigger.notificationFilter.takeIf { it.isNotBlank() }?.let { " («$it»)" }.orEmpty()
+                "уведомление: $app$flt"
+            }
+            AutomationTriggerType.BLUETOOTH_CONNECTED -> {
+                val dev = rule.trigger.bluetoothDeviceName.ifBlank { "любое устройство" }
+                "Bluetooth подключён: $dev"
+            }
+            AutomationTriggerType.BLUETOOTH_DISCONNECTED -> {
+                val dev = rule.trigger.bluetoothDeviceName.ifBlank { "любое устройство" }
+                "Bluetooth отключён: $dev"
+            }
         }
         append("Триггер: ").append(trig)
         if (rule.conditions.isNotEmpty()) {
@@ -751,7 +896,9 @@ object AutomationJsonCodec {
         "batteryThreshold" to t.batteryThreshold,
         "batteryDirection" to t.batteryDirection,
         "packageName" to t.packageName,
-        "appLabel" to t.appLabel
+        "appLabel" to t.appLabel,
+        "notificationFilter" to t.notificationFilter,
+        "bluetoothDeviceName" to t.bluetoothDeviceName
     )
 
     private fun decodeTrigger(obj: Map<*, *>?): AutomationTrigger {
@@ -764,7 +911,9 @@ object AutomationJsonCodec {
             batteryThreshold = obj.int("batteryThreshold", 20).coerceIn(1, 100),
             batteryDirection = obj.str("batteryDirection", "below"),
             packageName = obj.str("packageName"),
-            appLabel = obj.str("appLabel")
+            appLabel = obj.str("appLabel"),
+            notificationFilter = obj.str("notificationFilter"),
+            bluetoothDeviceName = obj.str("bluetoothDeviceName")
         )
     }
 

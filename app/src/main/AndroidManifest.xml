@@ -45,6 +45,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- Bluetooth-триггеры автоматизаций (подключение и отключение устройств). -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
     <!-- Termux RUN_COMMAND: команды в окружении Termux (pkg, apt, python, ffmpeg). -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
@@ -167,6 +173,17 @@
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+
+        <!-- Служба чтения входящих уведомлений для триггеров автоматизаций -->
+        <service
+            android:name=".service.RunnerNotificationListenerService"
+            android:label="@string/notification_listener_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <!-- Служба специальных возможностей для Live-режима агента Runner -->
         <service

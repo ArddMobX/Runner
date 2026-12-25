@@ -1,10 +1,15 @@
 package com.runner.app.service
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.KeyguardManager
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -66,13 +71,13 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Рантайм-оркестратор автоматизаций Runner (Этап 1: 0 токенов, нативное выполнение).
+ * Рантайм-оркестратор автоматизаций Runner.
  *
- * Инициализируется идемпотентно из [com.runner.app.RunnerApp.onCreate] и
- * [RunnerAccessibilityService.onServiceConnected]:
- * - регистрирует динамические слушатели зарядки, батареи и Wi-Fi;
+ * Инициализируется идемпотентно из [com.runner.app.RunnerApp.onCreate],
+ * [RunnerAccessibilityService.onServiceConnected] и [RunnerNotificationListenerService.onListenerConnected]:
+ * - регистрирует динамические слушатели зарядки, батареи, Wi-Fi и Bluetooth;
  * - синхронизирует расписания через [AutomationScheduler];
- * - принимает события смены активного приложения от AccessibilityService;
+ * - принимает события смены активного приложения и входящих уведомлений;
  * - оценивает условия, соблюдает cooldown/лимиты и последовательно выполняет цепочку действий.
  */
 object AutomationRuntime {
@@ -80,6 +85,7 @@ object AutomationRuntime {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
     private val runningRuleIds = ConcurrentHashMap.newKeySet<String>()
+    private val recentBtEvents = ConcurrentHashMap<String, Long>()
 
     @Volatile
     private var lastForegroundPackage: String = ""
@@ -120,6 +126,7 @@ object AutomationRuntime {
         AutomationScheduler.syncAll(appCtx)
         registerBatteryAndPowerReceiver(appCtx)
         registerWifiCallback(appCtx)
+        registerBluetoothReceiver(appCtx)
     }
 
     /** Вызывается из [RunnerAccessibilityService] при открытии окна другого приложения. */
@@ -144,6 +151,58 @@ object AutomationRuntime {
                 )
             )
         }
+    }
+
+    /** Вызывается из [RunnerNotificationListenerService] при поступлении внешнего уведомления. */
+    fun onNotificationPosted(
+        context: Context,
+        packageName: String,
+        title: String,
+        text: String
+    ) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty() || cleanPkg == context.packageName) return
+        val appCtx = context.applicationContext
+        scope.launch {
+            val label = resolveAppLabel(appCtx, cleanPkg)
+            dispatchEvent(
+                appCtx,
+                AutomationEvent(
+                    type = AutomationTriggerType.NOTIFICATION_RECEIVED,
+                    packageName = cleanPkg,
+                    appLabel = label,
+                    notificationTitle = title,
+                    notificationText = text
+                )
+            )
+        }
+    }
+
+    /** Проверяет наличие разрешения на чтение подключённых Bluetooth-устройств. */
+    fun hasBluetoothConnectPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.BLUETOOTH_CONNECT
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Возвращает список сопряжённых Bluetooth-устройств (имя -> MAC-адрес) для выбора в редакторе. */
+    @SuppressLint("MissingPermission")
+    fun listPairedBluetoothDevices(context: Context): List<Pair<String, String>> {
+        if (!hasBluetoothConnectPermission(context)) return emptyList()
+        return runCatching {
+            val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                ?: return emptyList()
+            val bonded = manager.adapter?.bondedDevices.orEmpty()
+            bonded.mapNotNull { dev ->
+                val addr = dev.address?.trim().orEmpty()
+                val name = runCatching { dev.name?.trim().orEmpty() }.getOrDefault("")
+                if (name.isEmpty() && addr.isEmpty()) null
+                else (name.ifBlank { addr }) to addr
+            }.distinctBy { it.second.ifBlank { it.first } }
+                .sortedBy { it.first.lowercase(Locale.getDefault()) }
+        }.getOrDefault(emptyList())
     }
 
     /** Вызывается из [AutomationReceiver] по срабатыванию будильника расписания. */
@@ -207,8 +266,7 @@ object AutomationRuntime {
 
         val snapshot = captureDeviceSnapshot(
             context = context,
-            overridePkg = event.packageName,
-            overrideAppLabel = event.appLabel
+            event = event
         )
         val triggerLabel = triggerSummary(event)
         for (rule in matching) {
@@ -431,10 +489,65 @@ object AutomationRuntime {
         runCatching { cm.registerNetworkCallback(request, callback) }
     }
 
+    @SuppressLint("MissingPermission")
+    private fun registerBluetoothReceiver(context: Context) {
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent?) {
+                val action = intent?.action ?: return
+                val triggerType = when (action) {
+                    BluetoothDevice.ACTION_ACL_CONNECTED -> AutomationTriggerType.BLUETOOTH_CONNECTED
+                    BluetoothDevice.ACTION_ACL_DISCONNECTED -> AutomationTriggerType.BLUETOOTH_DISCONNECTED
+                    else -> return
+                }
+                val hasBtRules = AutomationStore.get(context).allRules().any {
+                    it.enabled && it.trigger.type == triggerType
+                }
+                if (!hasBtRules) return
+
+                val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                }
+                val address = runCatching { device?.address?.trim().orEmpty() }.getOrDefault("")
+                val name = if (hasBluetoothConnectPermission(context)) {
+                    runCatching { device?.name?.trim().orEmpty() }.getOrDefault("")
+                } else {
+                    ""
+                }
+
+                val now = System.currentTimeMillis()
+                val key = "${triggerType.code}:${address.ifBlank { name }}"
+                val prevAt = recentBtEvents[key]
+                if (prevAt != null && (now - prevAt) < 3_000L) return
+                recentBtEvents[key] = now
+
+                scope.launch {
+                    dispatchEvent(
+                        context,
+                        AutomationEvent(
+                            type = triggerType,
+                            bluetoothDeviceName = name.ifBlank { address },
+                            bluetoothDeviceAddress = address
+                        )
+                    )
+                }
+            }
+        }
+        runCatching {
+            // Защищённые системные broadcast-события стека Bluetooth приходят из процесса com.android.bluetooth.
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        }
+    }
+
     fun captureDeviceSnapshot(
         context: Context,
-        overridePkg: String = "",
-        overrideAppLabel: String = ""
+        event: AutomationEvent? = null
     ): AutomationDeviceSnapshot {
         val nowMs = System.currentTimeMillis()
         val zdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), ZoneId.systemDefault())
@@ -457,9 +570,25 @@ object AutomationRuntime {
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val isUnlocked = km?.let { !it.isKeyguardLocked } ?: true
 
-        val fgPkg = overridePkg.ifBlank { lastForegroundPackage }
-        val fgLabel = overrideAppLabel.ifBlank {
-            if (fgPkg.isNotBlank()) resolveAppLabel(context, fgPkg) else ""
+        val isNotifEvent = event?.type == AutomationTriggerType.NOTIFICATION_RECEIVED
+        val fgPkg = if (!isNotifEvent && !event?.packageName.isNullOrBlank()) {
+            event!!.packageName
+        } else {
+            lastForegroundPackage
+        }
+        val fgLabel = if (!isNotifEvent && !event?.appLabel.isNullOrBlank()) {
+            event!!.appLabel
+        } else if (fgPkg.isNotBlank()) {
+            resolveAppLabel(context, fgPkg)
+        } else {
+            ""
+        }
+
+        val notifPkg = if (isNotifEvent) event?.packageName.orEmpty() else ""
+        val notifApp = if (isNotifEvent) {
+            event?.appLabel.orEmpty().ifBlank { if (notifPkg.isNotBlank()) resolveAppLabel(context, notifPkg) else "" }
+        } else {
+            ""
         }
 
         return AutomationDeviceSnapshot(
@@ -473,7 +602,13 @@ object AutomationRuntime {
             isWifiConnected = isWifi,
             isScreenUnlocked = isUnlocked,
             foregroundPackage = fgPkg,
-            triggerAppName = fgLabel
+            triggerAppName = fgLabel,
+            notificationPackage = notifPkg,
+            notificationApp = notifApp,
+            notificationTitle = if (isNotifEvent) event?.notificationTitle.orEmpty() else "",
+            notificationText = if (isNotifEvent) event?.notificationText.orEmpty() else "",
+            bluetoothDevice = event?.bluetoothDeviceName.orEmpty(),
+            bluetoothAddress = event?.bluetoothDeviceAddress.orEmpty()
         )
     }
 
@@ -509,6 +644,18 @@ object AutomationRuntime {
         )
         AutomationTriggerType.WIFI_CONNECTED -> tr("Wi-Fi подключён", "Wi-Fi connected")
         AutomationTriggerType.WIFI_DISCONNECTED -> tr("Wi-Fi отключён", "Wi-Fi disconnected")
+        AutomationTriggerType.NOTIFICATION_RECEIVED -> tr(
+            "Уведомление: ${event.appLabel.ifBlank { event.packageName }}",
+            "Notification: ${event.appLabel.ifBlank { event.packageName }}"
+        )
+        AutomationTriggerType.BLUETOOTH_CONNECTED -> tr(
+            "BT подключён: ${event.bluetoothDeviceName.ifBlank { event.bluetoothDeviceAddress }}",
+            "BT connected: ${event.bluetoothDeviceName.ifBlank { event.bluetoothDeviceAddress }}"
+        )
+        AutomationTriggerType.BLUETOOTH_DISCONNECTED -> tr(
+            "BT отключён: ${event.bluetoothDeviceName.ifBlank { event.bluetoothDeviceAddress }}",
+            "BT disconnected: ${event.bluetoothDeviceName.ifBlank { event.bluetoothDeviceAddress }}"
+        )
     }
 
     private fun describeConditionShort(cond: AutomationCondition): String = when (cond.type) {

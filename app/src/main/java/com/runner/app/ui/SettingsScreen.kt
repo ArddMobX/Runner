@@ -7638,6 +7638,128 @@ private fun AccessSettings(
             )
             Spacer(modifier = Modifier.height(12.dp))
         }
+
+        // 6. Автоматизации: уведомления и Bluetooth
+        var hasNotificationListener by remember {
+            mutableStateOf(com.runner.app.service.RunnerNotificationListenerService.isEnabled(context))
+        }
+        var hasBluetoothConnect by remember {
+            mutableStateOf(com.runner.app.service.AutomationRuntime.hasBluetoothConnectPermission(context))
+        }
+        val btPermissionLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) {
+            hasBluetoothConnect = com.runner.app.service.AutomationRuntime.hasBluetoothConnectPermission(context)
+        }
+        DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    hasNotificationListener = com.runner.app.service.RunnerNotificationListenerService.isEnabled(context)
+                    hasBluetoothConnect = com.runner.app.service.AutomationRuntime.hasBluetoothConnectPermission(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        SettingsGroup(title = tr("Автоматизации: триггеры", "Automations: triggers")) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (hasNotificationListener) RunnerIcons.CheckCircle else RunnerIcons.Error,
+                        contentDescription = null,
+                        tint = if (hasNotificationListener) StatusSuccess else StatusWarning,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = if (hasNotificationListener) {
+                            tr("Доступ к уведомлениям включён", "Notification access enabled")
+                        } else {
+                            tr("Доступ к уведомлениям отключён", "Notification access disabled")
+                        },
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = TypeScale.body,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = tr(
+                        "Нужен только для правил по входящим уведомлениям. Текст для фонового ИИ изолируется в UNTRUSTED-блок (только чтение).",
+                        "Needed only for incoming notification rules. Text passed to background AI is isolated in an UNTRUSTED read-only block."
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption,
+                    lineHeight = 16.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { com.runner.app.service.RunnerNotificationListenerService.openSettings(context) },
+                    shape = RunnerShapes.pill,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (hasNotificationListener) {
+                            tr("Настройки доступа к уведомлениям", "Notification access settings")
+                        } else {
+                            tr("Включить доступ к уведомлениям", "Enable notification access")
+                        },
+                        fontSize = TypeScale.label,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    SettingsDivider()
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (hasBluetoothConnect) RunnerIcons.CheckCircle else RunnerIcons.Error,
+                            contentDescription = null,
+                            tint = if (hasBluetoothConnect) StatusSuccess else StatusWarning,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = if (hasBluetoothConnect) {
+                                tr("Доступ к Bluetooth-устройствам разрешён", "Bluetooth devices access allowed")
+                            } else {
+                                tr("Доступ к Bluetooth-устройствам не выдан", "Bluetooth devices access not granted")
+                            },
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = TypeScale.body,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = tr(
+                            "Позволяет определять имя подключённых наушников, часов или авто в правилах автоматизации.",
+                            "Lets automations read connected headset, watch, or car Bluetooth device names."
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = TypeScale.caption,
+                        lineHeight = 16.sp
+                    )
+                    if (!hasBluetoothConnect) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = { btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) },
+                            shape = RunnerShapes.pill,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = tr("Разрешить доступ к Bluetooth", "Allow Bluetooth access"),
+                                fontSize = TypeScale.label,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

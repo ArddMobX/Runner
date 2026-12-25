@@ -1097,10 +1097,12 @@ object ToolDispatcher {
                     put("type", "object")
                     put(
                         "description",
-                        "Триггер запуска. Поля: type ('manual', 'schedule', 'charging_connected', 'charging_disconnected', 'battery_level', 'app_opened', 'wifi_connected', 'wifi_disconnected'); " +
+                        "Триггер запуска. Поля: type ('manual', 'schedule', 'charging_connected', 'charging_disconnected', 'battery_level', 'app_opened', 'wifi_connected', 'wifi_disconnected', 'notification_received', 'bluetooth_connected', 'bluetooth_disconnected'); " +
                             "для schedule: hour (0-23), minute (0-59), days_of_week ([1..7] где 1=Пн..7=Вс, пусто=ежедневно); " +
                             "для battery_level: battery_threshold (1-100), battery_direction ('below'|'above'); " +
-                            "для app_opened: package_name (или название приложения), app_label."
+                            "для app_opened: package_name (или название приложения), app_label; " +
+                            "для notification_received: package_name (пусто=любое приложение), notification_filter (подстрока или слова через |); " +
+                            "для bluetooth_connected / bluetooth_disconnected: bluetooth_device_name (пусто=любое устройство)."
                     )
                     put("properties", JSONObject().apply {
                         put("type", JSONObject().apply { put("type", "string") })
@@ -1114,6 +1116,8 @@ object ToolDispatcher {
                         put("battery_direction", JSONObject().apply { put("type", "string") })
                         put("package_name", JSONObject().apply { put("type", "string") })
                         put("app_label", JSONObject().apply { put("type", "string") })
+                        put("notification_filter", JSONObject().apply { put("type", "string") })
+                        put("bluetooth_device_name", JSONObject().apply { put("type", "string") })
                     })
                     put("required", JSONArray(listOf("type")))
                 })
@@ -1137,7 +1141,7 @@ object ToolDispatcher {
                             "'wait_delay' (delay_seconds), 'append_file' (file_path, text), 'http_request' (http_method, url, http_body), " +
                             "'run_macro' (macro_name), 'call_mcp_tool' (mcp_tool_name, mcp_args_json), " +
                             "'ai_prompt' (ai_prompt, ai_delivery: 'notify'|'chat'|'notify_and_chat'|'speak', ai_allow_tools: true/false, опционально ai_provider_id, ai_model_id). " +
-                            "В текстах и промптах поддерживаются переменные {{time}}, {{date}}, {{battery}}, {{app}}."
+                            "В текстах и промптах поддерживаются переменные {{time}}, {{date}}, {{battery}}, {{app}}, {{notif_app}}, {{notif_title}}, {{notif_text}}, {{bt_device}}."
                     )
                     put("items", JSONObject().apply { put("type", "object") })
                 })

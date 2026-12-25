@@ -1,10 +1,14 @@
 package com.runner.app.ui
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -48,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,12 +66,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.runner.app.data.AutomationAction
 import com.runner.app.data.AutomationActionType
 import com.runner.app.data.AutomationCondition
@@ -81,7 +89,9 @@ import com.runner.app.data.AutomationTriggerType
 import com.runner.app.data.McpToolRegistry
 import com.runner.app.data.Provider
 import com.runner.app.data.UiMacro
+import com.runner.app.service.AutomationRuntime
 import com.runner.app.service.RunnerAccessibilityService
+import com.runner.app.service.RunnerNotificationListenerService
 import com.runner.app.ui.components.RunnerIcons
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
@@ -107,16 +117,50 @@ fun AutomationsScreen(viewModel: MainViewModel) {
     val mcpServers by viewModel.mcpServers.collectAsState()
     val providers by viewModel.providers.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = правила, 1 = журнал
     var showEditor by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<AutomationRule?>(null) }
     var deleteTarget by remember { mutableStateOf<AutomationRule?>(null) }
 
+    var hasAccessibility by remember { mutableStateOf(RunnerAccessibilityService.isEnabled(context)) }
+    var hasNotificationAccess by remember { mutableStateOf(RunnerNotificationListenerService.isEnabled(context)) }
+    var hasBluetoothConnect by remember { mutableStateOf(AutomationRuntime.hasBluetoothConnectPermission(context)) }
+
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        hasBluetoothConnect = AutomationRuntime.hasBluetoothConnectPermission(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAccessibility = RunnerAccessibilityService.isEnabled(context)
+                hasNotificationAccess = RunnerNotificationListenerService.isEnabled(context)
+                hasBluetoothConnect = AutomationRuntime.hasBluetoothConnectPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val activeCount = remember(rules) { rules.count { it.enabled } }
-    val needsAccessibilityHint = remember(rules) {
-        rules.any { it.enabled && it.trigger.type == AutomationTriggerType.APP_OPENED } &&
-            !RunnerAccessibilityService.isEnabled(context)
+    val needsAccessibilityHint = remember(rules, hasAccessibility) {
+        rules.any { it.enabled && it.trigger.type == AutomationTriggerType.APP_OPENED } && !hasAccessibility
+    }
+    val needsNotificationHint = remember(rules, hasNotificationAccess) {
+        rules.any { it.enabled && it.trigger.type == AutomationTriggerType.NOTIFICATION_RECEIVED } && !hasNotificationAccess
+    }
+    val needsBluetoothHint = remember(rules, hasBluetoothConnect) {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            rules.any {
+                it.enabled && (
+                    it.trigger.type == AutomationTriggerType.BLUETOOTH_CONNECTED ||
+                        it.trigger.type == AutomationTriggerType.BLUETOOTH_DISCONNECTED
+                    )
+            } && !hasBluetoothConnect
     }
 
     Column(
@@ -137,8 +181,8 @@ fun AutomationsScreen(viewModel: MainViewModel) {
         )
         Text(
             text = tr(
-                "Активно: $activeCount из ${rules.size} · Вход: /auto · Переменные: {{time}}, {{battery}}, {{app}}",
-                "Active: $activeCount of ${rules.size} · Open: /auto · Vars: {{time}}, {{battery}}, {{app}}"
+                "Активно: $activeCount из ${rules.size} · Вход: /auto · Переменные: {{time}}, {{battery}}, {{app}}, {{notif_text}}, {{bt_device}}",
+                "Active: $activeCount of ${rules.size} · Open: /auto · Vars: {{time}}, {{battery}}, {{app}}, {{notif_text}}, {{bt_device}}"
             ),
             color = MaterialTheme.colorScheme.outline,
             fontSize = TypeScale.caption,
@@ -175,34 +219,46 @@ fun AutomationsScreen(viewModel: MainViewModel) {
 
         if (selectedTab == 0) {
             if (needsAccessibilityHint) {
-                Surface(
-                    shape = RunnerShapes.medium,
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = RunnerIcons.Warning,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = tr(
-                                "Для триггера «Открытие приложения» включите Спецвозможности Runner в разделе Доступы.",
-                                "Enable Runner Accessibility Service in Permissions for \"App opened\" triggers."
-                            ),
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            fontSize = TypeScale.caption,
-                            lineHeight = 16.sp
-                        )
+                PermissionWarningBanner(
+                    text = tr(
+                        "Для триггера «Открытие приложения» включите Спецвозможности Runner.",
+                        "Enable Runner Accessibility Service for \"App opened\" triggers."
+                    ),
+                    actionLabel = tr("Открыть", "Open"),
+                    onAction = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
+                        }
                     }
-                }
+                )
+            }
+            if (needsNotificationHint) {
+                PermissionWarningBanner(
+                    text = tr(
+                        "Для триггера «Уведомление» включите доступ к уведомлениям для Runner.",
+                        "Enable Notification Access for Runner to use \"Notification\" triggers."
+                    ),
+                    actionLabel = tr("Включить", "Enable"),
+                    onAction = { RunnerNotificationListenerService.openSettings(context) }
+                )
+            }
+            if (needsBluetoothHint) {
+                PermissionWarningBanner(
+                    text = tr(
+                        "Для определения имени Bluetooth-устройства выдайте разрешение Bluetooth.",
+                        "Grant Bluetooth permission so rules can read connected device names."
+                    ),
+                    actionLabel = tr("Разрешить", "Allow"),
+                    onAction = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        }
+                    }
+                )
             }
 
             Button(
@@ -743,6 +799,20 @@ private fun AutomationRuleEditorSheet(
         )
     }
     var showAppPicker by remember { mutableStateOf(false) }
+    var showBtPicker by remember { mutableStateOf(false) }
+    val btPickerPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showBtPicker = true
+        } else {
+            Toast.makeText(
+                context,
+                tr("Нет разрешения на чтение Bluetooth-устройств", "Bluetooth devices permission denied"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     val draft = remember(initial, name, cooldownText, maxPerDayText, trigger, conditions, actions) {
         (initial ?: AutomationRule(
@@ -954,6 +1024,82 @@ private fun AutomationRuleEditorSheet(
                     }
                 }
 
+                AutomationTriggerType.NOTIFICATION_RECEIVED -> {
+                    OutlinedTextField(
+                        value = trigger.packageName,
+                        onValueChange = { trigger = trigger.copy(packageName = it, appLabel = "") },
+                        label = { Text(tr("Приложение (пусто = любое)", "App package or name (empty = any)")) },
+                        placeholder = { Text("org.telegram.messenger") },
+                        shape = RunnerShapes.small,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = { showAppPicker = true },
+                        shape = RunnerShapes.pill,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(RunnerIcons.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(tr("Выбрать приложение", "Pick app"))
+                    }
+                    OutlinedTextField(
+                        value = trigger.notificationFilter,
+                        onValueChange = { trigger = trigger.copy(notificationFilter = it) },
+                        label = { Text(tr("Фильтр по тексту (через | для ИЛИ)", "Text filter (use | for OR)")) },
+                        placeholder = { Text(tr("срочно|важно|код", "urgent|code|otp")) },
+                        shape = RunnerShapes.small,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = tr(
+                            "Переменные: {{notif_app}}, {{notif_title}}, {{notif_text}}. Для ИИ текст уведомления всегда изолируется в UNTRUSTED-блок (только чтение).",
+                            "Vars: {{notif_app}}, {{notif_title}}, {{notif_text}}. Notification text passed to AI is always isolated in a read-only UNTRUSTED block."
+                        ),
+                        color = MaterialTheme.colorScheme.outline,
+                        fontSize = TypeScale.micro,
+                        lineHeight = 15.sp
+                    )
+                }
+
+                AutomationTriggerType.BLUETOOTH_CONNECTED,
+                AutomationTriggerType.BLUETOOTH_DISCONNECTED -> {
+                    OutlinedTextField(
+                        value = trigger.bluetoothDeviceName,
+                        onValueChange = { trigger = trigger.copy(bluetoothDeviceName = it) },
+                        label = { Text(tr("Имя или MAC устройства (пусто = любое)", "Device name or MAC (empty = any)")) },
+                        placeholder = { Text("AirPods / Sony WH-1000XM5") },
+                        shape = RunnerShapes.small,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (AutomationRuntime.hasBluetoothConnectPermission(context)) {
+                                showBtPicker = true
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                btPickerPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                            }
+                        },
+                        shape = RunnerShapes.pill,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(RunnerIcons.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(tr("Выбрать из сопряжённых устройств", "Pick paired Bluetooth device"))
+                    }
+                    Text(
+                        text = tr(
+                            "В действиях доступны переменные {{bt_device}} и {{bt_address}}.",
+                            "Actions can use {{bt_device}} and {{bt_address}} variables."
+                        ),
+                        color = MaterialTheme.colorScheme.outline,
+                        fontSize = TypeScale.micro,
+                        lineHeight = 15.sp
+                    )
+                }
+
                 else -> Unit
             }
 
@@ -1100,6 +1246,17 @@ private fun AutomationRuleEditorSheet(
             onSelect = { pkg, label ->
                 trigger = trigger.copy(packageName = pkg, appLabel = label)
                 showAppPicker = false
+            }
+        )
+    }
+
+    if (showBtPicker) {
+        PairedBluetoothPickerDialog(
+            context = context,
+            onDismiss = { showBtPicker = false },
+            onSelect = { deviceName ->
+                trigger = trigger.copy(bluetoothDeviceName = deviceName)
+                showBtPicker = false
             }
         )
     }
@@ -1855,6 +2012,124 @@ private fun defaultActionFor(
 }
 
 @Composable
+private fun PermissionWarningBanner(
+    text: String,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Surface(
+        shape = RunnerShapes.medium,
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = RunnerIcons.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = text,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                fontSize = TypeScale.caption,
+                lineHeight = 16.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RunnerShapes.pill,
+                color = MaterialTheme.colorScheme.error,
+                onClick = onAction
+            ) {
+                Text(
+                    text = actionLabel,
+                    color = MaterialTheme.colorScheme.onError,
+                    fontSize = TypeScale.micro,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairedBluetoothPickerDialog(
+    context: Context,
+    onDismiss: () -> Unit,
+    onSelect: (deviceName: String) -> Unit
+) {
+    val devices = remember(context) { AutomationRuntime.listPairedBluetoothDevices(context) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RunnerShapes.extraLarge,
+        title = { Text(tr("Сопряжённые устройства", "Paired devices")) },
+        text = {
+            if (devices.isEmpty()) {
+                Text(
+                    text = tr(
+                        "Нет сопряжённых Bluetooth-устройств или Bluetooth выключен. Можно ввести имя вручную.",
+                        "No paired Bluetooth devices found or Bluetooth is off. You can type a name manually."
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption,
+                    lineHeight = 17.sp
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xxs)
+                ) {
+                    devices.forEach { (name, addr) ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RunnerShapes.small)
+                                .clickable { onSelect(name) }
+                                .padding(vertical = 8.dp, horizontal = 6.dp)
+                        ) {
+                            Text(
+                                text = name,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = TypeScale.label,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (addr.isNotBlank() && addr != name) {
+                                Text(
+                                    text = addr,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    fontSize = TypeScale.micro,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(tr("Закрыть", "Close"))
+            }
+        }
+    )
+}
+
+@Composable
 private fun triggerIcon(type: AutomationTriggerType): ImageVector = when (type) {
     AutomationTriggerType.MANUAL -> RunnerIcons.PlayCircle
     AutomationTriggerType.SCHEDULE -> RunnerIcons.Schedule
@@ -1864,6 +2139,9 @@ private fun triggerIcon(type: AutomationTriggerType): ImageVector = when (type) 
     AutomationTriggerType.APP_OPENED -> RunnerIcons.TouchApp
     AutomationTriggerType.WIFI_CONNECTED,
     AutomationTriggerType.WIFI_DISCONNECTED -> RunnerIcons.NetworkCheck
+    AutomationTriggerType.NOTIFICATION_RECEIVED -> RunnerIcons.ChatBubble
+    AutomationTriggerType.BLUETOOTH_CONNECTED,
+    AutomationTriggerType.BLUETOOTH_DISCONNECTED -> RunnerIcons.GraphicEq
 }
 
 private fun triggerTypeLabel(type: AutomationTriggerType): String = when (type) {
@@ -1875,6 +2153,9 @@ private fun triggerTypeLabel(type: AutomationTriggerType): String = when (type) 
     AutomationTriggerType.APP_OPENED -> tr("Приложение", "App opened")
     AutomationTriggerType.WIFI_CONNECTED -> tr("Wi-Fi вкл", "Wi-Fi on")
     AutomationTriggerType.WIFI_DISCONNECTED -> tr("Wi-Fi выкл", "Wi-Fi off")
+    AutomationTriggerType.NOTIFICATION_RECEIVED -> tr("Уведомление", "Notification")
+    AutomationTriggerType.BLUETOOTH_CONNECTED -> tr("BT вкл", "BT connected")
+    AutomationTriggerType.BLUETOOTH_DISCONNECTED -> tr("BT выкл", "BT disconnected")
 }
 
 private fun conditionTypeLabel(type: AutomationConditionType): String = when (type) {
@@ -1920,6 +2201,19 @@ private fun formatTriggerBadge(t: AutomationTrigger): String = when (t.type) {
     }
     AutomationTriggerType.WIFI_CONNECTED -> tr("Когда подключён Wi-Fi", "When Wi-Fi connected")
     AutomationTriggerType.WIFI_DISCONNECTED -> tr("Когда отключён Wi-Fi", "When Wi-Fi disconnected")
+    AutomationTriggerType.NOTIFICATION_RECEIVED -> {
+        val app = t.appLabel.ifBlank { t.packageName }.ifBlank { tr("любое приложение", "any app") }
+        val flt = t.notificationFilter.takeIf { it.isNotBlank() }?.let { " · «$it»" }.orEmpty()
+        tr("Уведомление: $app$flt", "Notification: $app$flt")
+    }
+    AutomationTriggerType.BLUETOOTH_CONNECTED -> {
+        val dev = t.bluetoothDeviceName.ifBlank { tr("любое устройство", "any device") }
+        tr("Bluetooth подключён: $dev", "Bluetooth connected: $dev")
+    }
+    AutomationTriggerType.BLUETOOTH_DISCONNECTED -> {
+        val dev = t.bluetoothDeviceName.ifBlank { tr("любое устройство", "any device") }
+        tr("Bluetooth отключён: $dev", "Bluetooth disconnected: $dev")
+    }
 }
 
 private fun formatConditionShort(c: AutomationCondition): String = when (c.type) {

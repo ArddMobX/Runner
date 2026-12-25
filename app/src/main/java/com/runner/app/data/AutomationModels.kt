@@ -1,7 +1,7 @@
 package com.runner.app.data
 
 /**
- * Тип триггера автоматизации (Этап 1: базовые локальные события без доп. тяжёлых разрешений).
+ * Тип триггера автоматизации.
  */
 enum class AutomationTriggerType(val code: String) {
     MANUAL("manual"),
@@ -11,7 +11,10 @@ enum class AutomationTriggerType(val code: String) {
     BATTERY_LEVEL("battery_level"),
     APP_OPENED("app_opened"),
     WIFI_CONNECTED("wifi_connected"),
-    WIFI_DISCONNECTED("wifi_disconnected");
+    WIFI_DISCONNECTED("wifi_disconnected"),
+    NOTIFICATION_RECEIVED("notification_received"),
+    BLUETOOTH_CONNECTED("bluetooth_connected"),
+    BLUETOOTH_DISCONNECTED("bluetooth_disconnected");
 
     companion object {
         fun fromCode(code: String?): AutomationTriggerType =
@@ -35,10 +38,14 @@ data class AutomationTrigger(
     val batteryThreshold: Int = 20,
     /** Направление пересечения порога: `"below"` (<=) или `"above"` (>=). */
     val batteryDirection: String = "below",
-    /** Имя пакета (или часть имени) для [AutomationTriggerType.APP_OPENED]. */
+    /** Имя пакета (или часть имени) для [AutomationTriggerType.APP_OPENED] и [AutomationTriggerType.NOTIFICATION_RECEIVED]. */
     val packageName: String = "",
     /** Читаемое название приложения для UI. */
-    val appLabel: String = ""
+    val appLabel: String = "",
+    /** Фильтр по тексту уведомления (регистронезависимо, можно через `|` для ИЛИ) для [AutomationTriggerType.NOTIFICATION_RECEIVED]. */
+    val notificationFilter: String = "",
+    /** Имя или MAC-адрес Bluetooth-устройства (пусто = любое устройство) для Bluetooth-триггеров. */
+    val bluetoothDeviceName: String = ""
 )
 
 /**
@@ -124,7 +131,7 @@ data class AutomationAction(
     /** Квалифицированное имя (`mcp__...`) и JSON-аргументы для [AutomationActionType.CALL_MCP_TOOL]. */
     val mcpToolName: String = "",
     val mcpArgsJson: String = "{}",
-    /** Промпт для [AutomationActionType.AI_PROMPT] (поддерживает `{{time}}`, `{{battery}}`, `{{app}}`). */
+    /** Промпт для [AutomationActionType.AI_PROMPT] (поддерживает `{{time}}`, `{{battery}}`, `{{app}}`, `{{notif_title}}`, `{{notif_text}}`, `{{bt_device}}`). */
     val aiPrompt: String = "",
     /** ID провайдера для фонового ИИ (пусто = активный провайдер). */
     val aiProviderId: String = "",
@@ -139,7 +146,7 @@ data class AutomationAction(
 )
 
 /**
- * Правило автоматизации «Триггер → Условия → Действия».
+ * Правило автоматизации: триггер, условия и действия.
  */
 data class AutomationRule(
     val id: String,
@@ -215,8 +222,19 @@ data class AutomationDeviceSnapshot(
     val isWifiConnected: Boolean = false,
     val isScreenUnlocked: Boolean = true,
     val foregroundPackage: String = "",
-    val triggerAppName: String = ""
-)
+    val triggerAppName: String = "",
+    val notificationPackage: String = "",
+    val notificationApp: String = "",
+    val notificationTitle: String = "",
+    val notificationText: String = "",
+    val bluetoothDevice: String = "",
+    val bluetoothAddress: String = ""
+) {
+    val hasNotificationPayload: Boolean
+        get() = notificationPackage.isNotBlank() ||
+            notificationTitle.isNotBlank() ||
+            notificationText.isNotBlank()
+}
 
 /**
  * Событие, поступившее в движок автоматизаций.
@@ -227,7 +245,11 @@ data class AutomationEvent(
     val packageName: String = "",
     val appLabel: String = "",
     val batteryPercent: Int? = null,
-    val previousBatteryPercent: Int? = null
+    val previousBatteryPercent: Int? = null,
+    val notificationTitle: String = "",
+    val notificationText: String = "",
+    val bluetoothDeviceName: String = "",
+    val bluetoothDeviceAddress: String = ""
 )
 
 /**

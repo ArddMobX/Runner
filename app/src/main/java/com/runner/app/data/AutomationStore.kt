@@ -402,6 +402,76 @@ class AutomationStore private constructor(context: Context) {
                         createdAt = nowMs
                     )
                 }
+            ),
+            AutomationTemplate(
+                id = "bt_headphones_volume",
+                titleRu = "Bluetooth-наушники: громкость 65%",
+                titleEn = "Bluetooth headphones: volume 65%",
+                subtitleRu = "Подключение Bluetooth: выставить громкость медиа 65%",
+                subtitleEn = "Bluetooth connected: set media volume to 65%",
+                buildRule = { id, nowMs ->
+                    AutomationRule(
+                        id = id,
+                        name = "Громкость Bluetooth-наушников",
+                        description = "При подключении Bluetooth-устройства выставляет громкость медиа 65%",
+                        enabled = true,
+                        trigger = AutomationTrigger(
+                            type = AutomationTriggerType.BLUETOOTH_CONNECTED,
+                            bluetoothDeviceName = ""
+                        ),
+                        actions = listOf(
+                            AutomationAction(
+                                id = UUID.randomUUID().toString(),
+                                type = AutomationActionType.DEVICE_SETTING,
+                                settingKey = "volume_media",
+                                settingValue = "65"
+                            ),
+                            AutomationAction(
+                                id = UUID.randomUUID().toString(),
+                                type = AutomationActionType.NOTIFY,
+                                title = "Bluetooth подключён",
+                                text = "Устройство: {{bt_device}}, громкость медиа 65%."
+                            )
+                        ),
+                        cooldownSeconds = 60,
+                        createdAt = nowMs
+                    )
+                }
+            ),
+            AutomationTemplate(
+                id = "notif_ai_summary",
+                titleRu = "Важное уведомление (ИИ)",
+                titleEn = "Important notification (AI)",
+                subtitleRu = "Уведомление со словами «срочно|важно|код»: краткий разбор от ИИ",
+                subtitleEn = "Notification matching urgent/code: brief AI summary",
+                buildRule = { id, nowMs ->
+                    AutomationRule(
+                        id = id,
+                        name = "Разбор важных уведомлений",
+                        description = "При входящем уведомлении по фильтру ИИ кратко выделяет суть (только чтение)",
+                        enabled = true,
+                        trigger = AutomationTrigger(
+                            type = AutomationTriggerType.NOTIFICATION_RECEIVED,
+                            packageName = "",
+                            notificationFilter = "срочно|важно|код"
+                        ),
+                        actions = listOf(
+                            AutomationAction(
+                                id = UUID.randomUUID().toString(),
+                                type = AutomationActionType.AI_PROMPT,
+                                aiPrompt = "Пришло уведомление из {{notif_app}} в {{time}}. " +
+                                    "Заголовок: {{notif_title}}. Текст: {{notif_text}}. " +
+                                    "Коротко в 1-2 предложениях выдели суть и что нужно сделать.",
+                                aiDelivery = "notify_and_chat",
+                                aiAllowTools = false,
+                                aiAllowMutations = false
+                            )
+                        ),
+                        cooldownSeconds = 300,
+                        maxRunsPerDay = 10,
+                        createdAt = nowMs
+                    )
+                }
             )
         )
     }
