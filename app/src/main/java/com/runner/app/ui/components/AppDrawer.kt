@@ -165,9 +165,11 @@ fun AppDrawerContent(
     onTogglePinSession: (String, Boolean) -> Unit,
     activeProfileBadge: String? = null,
     macrosCount: Int = 0,
+    memoryCount: Int = 0,
     trashCount: Int = 0,
     onOpenCommands: () -> Unit = {},
     onOpenMacros: () -> Unit = {},
+    onOpenMemory: () -> Unit = {},
     onOpenProfiles: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onOpenUsage: () -> Unit = {},
@@ -276,6 +278,15 @@ fun AppDrawerContent(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenProfiles()
+                        }
+                    )
+                    DrawerShortcutRow(
+                        icon = RunnerIcons.Psychology,
+                        label = tr("Память", "Memory"),
+                        badge = if (memoryCount > 0) memoryCount.toString() else null,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenMemory()
                         }
                     )
                     DrawerShortcutRow(

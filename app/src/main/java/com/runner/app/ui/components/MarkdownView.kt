@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.runner.app.data.InlineUiParser
 import com.runner.app.ui.theme.RobotoMono
 import com.runner.app.ui.theme.MotionSettings
 import com.runner.app.ui.theme.MotionTokens
@@ -327,7 +328,34 @@ fun MarkdownView(
                     val exitAlpha = { cursorExitAlpha.value }
                     when (element) {
                         is MarkdownElement.Header -> HeaderElement(element, isStreaming = elementStreaming, exitAlpha = exitAlpha)
-                        is MarkdownElement.CodeBlock -> CodeBlockElement(element, isStreaming = elementStreaming, exitAlpha = exitAlpha)
+                        is MarkdownElement.CodeBlock -> {
+                            val host = LocalInlineUiHost.current
+                            val lang = element.language.trim()
+                            when {
+                                InlineUiParser.isInlineUiLanguage(lang) -> {
+                                    if (elementStreaming) {
+                                        InlineUiStreamingPlaceholder()
+                                    } else {
+                                        val parsed = remember(element.code) { InlineUiParser.parse(element.code) }
+                                        if (parsed != null) {
+                                            InlineUiCard(document = parsed, rawJson = element.code)
+                                        } else {
+                                            CodeBlockElement(element, isStreaming = false, exitAlpha = exitAlpha)
+                                        }
+                                    }
+                                }
+                                host.enabled && isWebMiniAppBlock(lang, element.code) -> {
+                                    if (elementStreaming) {
+                                        InlineUiStreamingPlaceholder(
+                                            label = tr("Собираю мини-приложение…", "Building mini-app…")
+                                        )
+                                    } else {
+                                        InlineWebAppCard(code = element.code, language = lang)
+                                    }
+                                }
+                                else -> CodeBlockElement(element, isStreaming = elementStreaming, exitAlpha = exitAlpha)
+                            }
+                        }
                         is MarkdownElement.MathBlock -> MathBlockElement(element, isStreaming = elementStreaming, exitAlpha = exitAlpha)
                         is MarkdownElement.ListBlock -> ListBlockElement(element, isStreaming = elementStreaming, exitAlpha = exitAlpha)
                         is MarkdownElement.BulletItem -> BulletElement(element, isStreaming = elementStreaming, exitAlpha = exitAlpha)

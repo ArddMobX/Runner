@@ -5,6 +5,7 @@ import com.runner.app.data.db.CustomCommandEntity
 import com.runner.app.data.db.MessageEntity
 import com.runner.app.data.db.MessageMatch
 import com.runner.app.data.db.SessionEntity
+import com.runner.app.data.db.UserMemoryEntity
 import com.runner.app.util.tr
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -120,6 +121,36 @@ class ChatRepository(private val dao: ChatDao) {
 
     suspend fun deleteCustomCommand(id: String) {
         dao.deleteCustomCommand(id)
+    }
+
+    // --- Память о пользователе ---
+
+    fun observeUserMemories(): Flow<List<UserMemoryEntity>> =
+        dao.observeUserMemories()
+
+    suspend fun loadAllUserMemories(): List<UserMemoryEntity> =
+        dao.loadAllUserMemories()
+
+    suspend fun loadActiveMemoriesForProfile(profileId: String): List<UserMemoryEntity> =
+        dao.loadActiveMemoriesForProfile(profileId)
+
+    suspend fun getUserMemory(id: String): UserMemoryEntity? =
+        dao.getUserMemory(id)
+
+    suspend fun saveUserMemory(memory: UserMemoryEntity) {
+        dao.upsertUserMemory(memory)
+    }
+
+    suspend fun setUserMemoryEnabled(id: String, enabled: Boolean) {
+        dao.setUserMemoryEnabled(id, enabled, System.currentTimeMillis())
+    }
+
+    suspend fun deleteUserMemory(id: String) {
+        dao.deleteUserMemory(id)
+    }
+
+    suspend fun clearAllUserMemories() {
+        dao.clearAllUserMemories()
     }
 
     /**

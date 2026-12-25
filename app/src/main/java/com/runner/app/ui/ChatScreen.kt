@@ -147,10 +147,12 @@ import androidx.compose.ui.unit.sp
 import com.runner.app.data.AppSettings
 import com.runner.app.data.FileChange
 import com.runner.app.data.FileChangeKind
+import com.runner.app.data.MemorySavedBanner
 import com.runner.app.data.ReasoningEffort
 import com.runner.app.data.ReasoningEffortPolicy
 import com.runner.app.data.ResolvedReasoningEffort
 import com.runner.app.data.WebSource
+import kotlinx.coroutines.delay
 import com.runner.app.tools.ToolDispatcher
 import com.runner.app.tools.TrashStore
 import com.runner.app.ui.commands.CommandStatusInfo
@@ -189,11 +191,15 @@ import com.runner.app.ui.components.effortTintColor
 import com.runner.app.ui.components.SlashCommandHelpSheet
 import com.runner.app.ui.components.StatusPulsingDot
 import com.runner.app.ui.components.ToolOutputView
+import com.runner.app.ui.components.InlineUiHost
+import com.runner.app.ui.components.LocalInlineUiHost
 import com.runner.app.ui.components.WebPreviewDialog
 import com.runner.app.ui.components.WebPreviewSource
 import com.runner.app.ui.components.attachmentTypeName
+import com.runner.app.ui.components.findFirstFencedWebMiniAppKey
 import com.runner.app.ui.components.findWebPreviewInMarkdown
 import com.runner.app.ui.components.findWebPreviewInToolCall
+import com.runner.app.ui.components.hasFencedWebMiniApp
 import com.runner.app.data.MacroParamResolver
 import com.runner.app.data.WinterThemePolicy
 import com.runner.app.service.MacroRecorder
@@ -236,6 +242,7 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     onOpenProvider: (String?) -> Unit = { onOpenSettings() },
     onOpenMacros: () -> Unit = {},
+    onOpenMemory: () -> Unit = {},
     onOpenStorageSettings: () -> Unit
 ) {
     val messages by viewModel.messages.collectAsState()
@@ -278,6 +285,7 @@ fun ChatScreen(
     val isSpeaking by viewModel.isSpeaking.collectAsState()
     val activeUtteranceId by viewModel.activeUtteranceId.collectAsState()
     val queuedMessages by viewModel.queuedMessages.collectAsState()
+    val recentMemoryBanner by viewModel.recentMemoryBanner.collectAsState()
     val contextUsage by viewModel.contextUsage.collectAsState()
     val context = LocalContext.current
     // Журнал нужен в шапке: кнопка «Отменить последнее» показывает самую свежую
@@ -391,6 +399,21 @@ fun ChatScreen(
 
     // Живое превью HTML/SVG: источник появляется из ответа модели или из write_file
     var previewSource by remember { mutableStateOf<WebPreviewSource?>(null) }
+    // Пул на 1 активный inline-WebView в ленте (защита Android от OOM).
+    var activeInlineWebViewKey by remember(currentSessionId) { mutableStateOf<String?>(null) }
+    var lastAutoActivatedWebMsgId by remember(currentSessionId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(messages, isRunning, currentSessionId) {
+        if (isRunning) return@LaunchedEffect
+        val latest = messages.lastOrNull {
+            it.role == MessageRole.ASSISTANT && it.content.isNotBlank()
+        } ?: return@LaunchedEffect
+        if (latest.id != lastAutoActivatedWebMsgId) {
+            lastAutoActivatedWebMsgId = latest.id
+            findFirstFencedWebMiniAppKey(latest.content)?.let { key ->
+                activeInlineWebViewKey = key
+            }
+        }
+    }
     // Шторка источников веб-поиска: null — закрыта.
     var sourcesSheet by remember { mutableStateOf<List<WebSource>?>(null) }
     // Шторка файловых изменений с диффами.
@@ -627,6 +650,17 @@ fun ChatScreen(
                         true
                     }
                 }
+            }
+            "memory" -> {
+                val cleanFact = args.trim()
+                if (cleanFact.isEmpty()) {
+                    onOpenMemory()
+                } else {
+                    viewModel.saveUserMemoryFromSlash(cleanFact) { err ->
+                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                true
             }
             "status" -> {
                 statusSheet = buildStatusInfo()
@@ -1009,7 +1043,9 @@ fun ChatScreen(
     previewSource?.let { source ->
         WebPreviewDialog(
             source = source,
-            onDismiss = { previewSource = null }
+            onDismiss = { previewSource = null },
+            onSendMessage = { prompt -> viewModel.sendMessage(prompt) },
+            isRunning = isRunning
         )
     }
 
@@ -1429,6 +1465,14 @@ fun ChatScreen(
                         LocalDensity provides Density(
                             LocalDensity.current.density,
                             LocalDensity.current.fontScale * appSettings.textScale
+                        ),
+                        LocalInlineUiHost provides InlineUiHost(
+                            enabled = true,
+                            isRunning = isRunning,
+                            onSendMessage = { prompt -> viewModel.sendMessage(prompt) },
+                            onOpenPreview = { source -> previewSource = source },
+                            activeWebViewKey = activeInlineWebViewKey,
+                            onActivateWebView = { key -> activeInlineWebViewKey = key }
                         )
                     ) {
                         // Серии одинаковых вызовов схлопываем в один аккордеон,
@@ -1752,6 +1796,42 @@ fun ChatScreen(
                             viewModel.resolveConfirmation(true, null, false)
                         },
                         onReject = { viewModel.resolveConfirmation(false) }
+                    )
+                }
+            }
+
+            var lastMemoryBanner by remember { mutableStateOf<MemorySavedBanner?>(null) }
+            if (recentMemoryBanner != null) {
+                lastMemoryBanner = recentMemoryBanner
+            }
+            LaunchedEffect(recentMemoryBanner?.eventId) {
+                val activeId = recentMemoryBanner?.eventId ?: return@LaunchedEffect
+                delay(12_000L)
+                if (recentMemoryBanner?.eventId == activeId) {
+                    viewModel.dismissMemoryBanner()
+                }
+            }
+            AnimatedVisibility(
+                visible = recentMemoryBanner != null,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
+                lastMemoryBanner?.let { banner ->
+                    MemorySavedBannerBar(
+                        banner = banner,
+                        onOpenMemory = {
+                            viewModel.dismissMemoryBanner()
+                            onOpenMemory()
+                        },
+                        onUndo = {
+                            viewModel.undoSavedMemory(banner)
+                            Toast.makeText(
+                                context,
+                                tr("Сохранение в память отменено", "Memory entry undone"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onDismiss = { viewModel.dismissMemoryBanner() }
                     )
                 }
             }
@@ -3157,9 +3237,11 @@ private fun MessageItemContent(
 
                 MarkdownView(text = message.content)
 
-                // Если в ответе есть готовая HTML/SVG-разметка — показываем её живьём
+                // Если модель выдала HTML/SVG без code-fence (raw HTML), оставляем кнопку превью;
+                // fenced ```html / ```svg уже рендерятся встроенной карточкой InlineWebAppCard выше.
                 val preview = remember(message.content) {
-                    findWebPreviewInMarkdown(message.content)
+                    if (hasFencedWebMiniApp(message.content)) null
+                    else findWebPreviewInMarkdown(message.content)
                 }
                 if (preview != null) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -7755,3 +7837,87 @@ private fun QueuedMessagesBar(
         }
     }
 }
+
+/**
+ * Компактная плашка «Запомнил: … [Отменить]» над полем ввода.
+ * Появляется после тихого сохранения факта агентом или командой `/memory`.
+ */
+@Composable
+private fun MemorySavedBannerBar(
+    banner: MemorySavedBanner,
+    onOpenMemory: () -> Unit,
+    onUndo: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RunnerShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f),
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.34f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 11.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = RunnerIcons.Psychology,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(7.dp))
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(
+                        SpanStyle(
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    ) {
+                        append(tr("Запомнил: ", "Remembered: "))
+                    }
+                    append(banner.content)
+                },
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = TypeScale.caption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RunnerShapes.small)
+                    .clickable(onClick = onOpenMemory)
+                    .padding(vertical = 2.dp)
+            )
+            TextButton(
+                onClick = onUndo,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(26.dp)
+            ) {
+                Text(
+                    text = tr("Отменить", "Undo"),
+                    fontSize = TypeScale.micro,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = RunnerIcons.Close,
+                    contentDescription = tr("Скрыть", "Dismiss"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+

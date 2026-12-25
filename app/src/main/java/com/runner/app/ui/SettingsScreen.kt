@@ -176,6 +176,7 @@ enum class SettingsInitialSection {
     ROOT,
     COMMANDS,
     MACROS,
+    MEMORY,
     PROFILES,
     TRASH,
     USAGE
@@ -190,6 +191,7 @@ internal sealed interface SettingsRoute {
     data object AgentWorkspace : SettingsRoute
     data object Commands : SettingsRoute
     data object Macros : SettingsRoute
+    data object Memory : SettingsRoute
     data object Access : SettingsRoute
     data object Security : SettingsRoute
     data object Appearance : SettingsRoute
@@ -218,6 +220,7 @@ internal fun buildInitialSettingsStack(
     )
     initialSection == SettingsInitialSection.COMMANDS -> listOf(SettingsRoute.Commands)
     initialSection == SettingsInitialSection.MACROS -> listOf(SettingsRoute.Macros)
+    initialSection == SettingsInitialSection.MEMORY -> listOf(SettingsRoute.Memory)
     initialSection == SettingsInitialSection.PROFILES -> listOf(SettingsRoute.AgentBehavior)
     initialSection == SettingsInitialSection.TRASH -> listOf(SettingsRoute.Trash)
     initialSection == SettingsInitialSection.USAGE -> listOf(SettingsRoute.Usage)
@@ -265,6 +268,7 @@ fun SettingsScreen(
         SettingsRoute.AgentWorkspace -> tr("Рабочая папка", "Working folder")
         SettingsRoute.Commands -> tr("Свои команды", "Custom commands")
         SettingsRoute.Macros -> tr("Макросы", "Macros")
+        SettingsRoute.Memory -> tr("Память о пользователе", "User memory")
         SettingsRoute.Access -> tr("Доступы", "Permissions")
         SettingsRoute.Security -> tr("Безопасность", "Security")
         SettingsRoute.Appearance -> tr("Внешний вид", "Appearance")
@@ -371,6 +375,7 @@ fun SettingsScreen(
                         viewModel = viewModel,
                         onRunStarted = onBackClick
                     )
+                    SettingsRoute.Memory -> MemoryScreen(viewModel)
 
                     SettingsRoute.Access -> AccessSettings(viewModel, onOpenStorageSettings, onOpenAppSettings)
 
@@ -426,6 +431,7 @@ private fun SettingsRoot(
     }
     val customCommands by viewModel.customCommands.collectAsState()
     val uiMacros by viewModel.uiMacros.collectAsState()
+    val userMemories by viewModel.userMemories.collectAsState()
     val context = LocalContext.current
 
     var searchQuery by remember { mutableStateOf("") }
@@ -585,6 +591,18 @@ private fun SettingsRoot(
             keywords = "макросы обучение показом запись teach demonstration macro record self-healing",
             icon = RunnerIcons.PlayCircle,
             route = SettingsRoute.Macros
+        ),
+        SearchableSetting(
+            title = tr("Память о пользователе", "User memory"),
+            section = tr("Агент", "Agent"),
+            description = if (userMemories.isEmpty()) {
+                tr("Факты и предпочтения между чатами", "Facts & preferences across chats")
+            } else {
+                tr("Сохранено фактов: ${userMemories.size}", "Saved facts: ${userMemories.size}")
+            },
+            keywords = "память факты предпочтения запомнить memory remember facts profile",
+            icon = RunnerIcons.Psychology,
+            route = SettingsRoute.Memory
         ),
         SearchableSetting(
             title = tr("Разрешения и доступы", "Permissions & access"),
@@ -1074,6 +1092,22 @@ private fun SettingsRoot(
                 },
                 onClick = { onNavigate(SettingsRoute.Macros) },
                 icon = RunnerIcons.PlayCircle
+            )
+            SettingsDivider()
+            SettingsRow(
+                label = tr("Память о пользователе", "User memory"),
+                value = run {
+                    val activeCount = userMemories.count {
+                        it.enabled && (it.profileId.isEmpty() || it.profileId == appSettings.activeInstructionProfileId)
+                    }
+                    if (userMemories.isEmpty()) {
+                        tr("Пусто", "Empty")
+                    } else {
+                        tr("Активно: $activeCount из ${userMemories.size}", "Active: $activeCount of ${userMemories.size}")
+                    }
+                },
+                onClick = { onNavigate(SettingsRoute.Memory) },
+                icon = RunnerIcons.Psychology
             )
         }
 
