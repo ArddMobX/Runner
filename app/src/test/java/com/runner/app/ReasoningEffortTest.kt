@@ -383,4 +383,110 @@ class ReasoningEffortTest {
         assertNull(nonReasoning.openRouterEffort)
         assertNull(nonReasoning.reasoningEffort)
     }
+
+    @Test
+    fun parseReasoningSpec_supportsBooleanFlagsEmptyObjectsAndTopLevelEfforts() {
+        // Кастомный шлюз вернул `"reasoning": true` без supported_parameters
+        val boolTrue = ModelCatalog.parseReasoningSpec(
+            supportedParameters = null,
+            hasReasoningField = true,
+            hasReasoningObject = false,
+            reasoningBooleanFlag = true
+        )
+        assertTrue(boolTrue.metadataKnown)
+        assertEquals(
+            listOf(ReasoningEffort.NONE, ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH),
+            boolTrue.supportedEfforts
+        )
+
+        // Явный `"reasoning": false` отключает reasoning
+        val boolFalse = ModelCatalog.parseReasoningSpec(
+            supportedParameters = null,
+            hasReasoningField = true,
+            hasReasoningObject = false,
+            reasoningBooleanFlag = false
+        )
+        assertTrue(boolFalse.metadataKnown)
+        assertTrue(boolFalse.supportedEfforts.isEmpty())
+
+        // Пустой `"reasoning": {}` без supported_parameters не блокирует fallback по имени модели (gpt-6*)
+        val emptyObj = ModelCatalog.parseReasoningSpec(
+            supportedParameters = null,
+            hasReasoningField = true,
+            hasReasoningObject = true
+        )
+        assertFalse(emptyObj.metadataKnown)
+        val resolvedGpt6 = ReasoningEffortPolicy.resolveForModel(
+            modelId = "gpt-6-1-sol-connection-5986",
+            modelInfo = ModelInfo(
+                id = "gpt-6-1-sol-connection-5986",
+                supportedReasoningEfforts = emptyObj.supportedEfforts,
+                defaultReasoningEffort = emptyObj.defaultEffort,
+                reasoningMetadataKnown = emptyObj.metadataKnown
+            ),
+            baseUrl = "https://proxy.example.com/v1"
+        )
+        assertTrue(resolvedGpt6.isSupported)
+
+        // Объект `"reasoning": { "enabled": true }` без supported_parameters
+        val enabledObj = ModelCatalog.parseReasoningSpec(
+            supportedParameters = null,
+            hasReasoningField = true,
+            hasReasoningObject = true,
+            reasoningBooleanFlag = true
+        )
+        assertTrue(enabledObj.metadataKnown)
+        assertTrue(enabledObj.supportedEfforts.isNotEmpty())
+    }
+
+    @Test
+    fun openAiClient_downgradesRejectedEffortAndFallsBackToReasoningObject() {
+        assertEquals(ReasoningEffort.XHIGH, OpenAIClient.nextFallbackReasoningEffort(ReasoningEffort.MAX))
+        assertEquals(ReasoningEffort.HIGH, OpenAIClient.nextFallbackReasoningEffort(ReasoningEffort.XHIGH))
+        assertEquals(ReasoningEffort.MEDIUM, OpenAIClient.nextFallbackReasoningEffort(ReasoningEffort.HIGH))
+        assertEquals(ReasoningEffort.LOW, OpenAIClient.nextFallbackReasoningEffort(ReasoningEffort.MEDIUM))
+        assertEquals(ReasoningEffort.LOW, OpenAIClient.nextFallbackReasoningEffort(ReasoningEffort.MINIMAL))
+        assertNull(OpenAIClient.nextFallbackReasoningEffort(ReasoningEffort.LOW))
+        assertNull(OpenAIClient.nextFallbackReasoningEffort(ReasoningEffort.NONE))
+
+        // Значение отклонено (must be one of low, medium, high) -> понижаем уровень, а не выкидываем поле
+        assertTrue(
+            OpenAIClient.isReasoningValueRejection(
+                "Invalid value for 'reasoning_effort': must be one of low, medium, high",
+                ReasoningEffort.XHIGH
+            )
+        )
+        assertEquals(
+            "reasoning_effort",
+            OpenAIClient.detectUnknownFieldFromText(
+                "reasoning_effort must be one of low, medium, high",
+                setOf("reasoning_effort")
+            )
+        )
+
+        // Имя поля не принято -> НЕ value rejection, переключаемся на reasoning: { effort }
+        assertFalse(
+            OpenAIClient.isReasoningValueRejection(
+                "Unknown parameter: 'reasoning_effort'",
+                ReasoningEffort.HIGH
+            )
+        )
+        val fallbackDecision = OpenAIClient.resolveRequestReasoning(
+            isDirectOfficialDeepSeek = false,
+            allowThinking = false,
+            isOpenRouterHost = false,
+            allowReasoning = true,
+            allowReasoningEffort = false,
+            endpointHost = "proxy.example.com",
+            effectiveModel = "gpt-6-1-sol-connection-5986",
+            allowTools = true,
+            liveMode = false,
+            forceThinking = false,
+            reasoningEffort = ReasoningEffort.HIGH,
+            useReasoningObjectFallback = true
+        )
+        assertEquals("high", fallbackDecision.openRouterEffort)
+        assertNull(fallbackDecision.reasoningEffort)
+    }
 }
+

@@ -114,6 +114,7 @@ sealed class AIResponseResult {
         val message: String,
         val retryable: Boolean = false,
         val optionalField: String? = null,
+        val optionalFieldDetails: String? = null,
         val httpCode: Int? = null,
         val isNetworkError: Boolean = false,
         val emittedPartialOutput: Boolean = false,
@@ -421,6 +422,8 @@ class OpenAIClient {
         var allowThinking = isDirectOfficialDeepSeek
         var allowReasoning = true
         var allowReasoningEffort = true
+        var activeReasoningEffort: ReasoningEffort? = reasoningEffort
+        var useReasoningObjectFallback = false
         var allowTools = withTools
         var optionalStripped = 0
 
@@ -480,7 +483,8 @@ class OpenAIClient {
                     allowTools = allowTools,
                     liveMode = liveMode,
                     forceThinking = forceThinking,
-                    reasoningEffort = reasoningEffort
+                    reasoningEffort = activeReasoningEffort,
+                    useReasoningObjectFallback = useReasoningObjectFallback
                 )
                 reasoningDecision.deepSeekThinkingEnabled?.let { enabled ->
                     put("thinking", JSONObject().put("type", if (enabled) "enabled" else "disabled"))
@@ -560,6 +564,11 @@ class OpenAIClient {
                     optionalStripped < MAX_OPTIONAL_STRIPS
                 ) {
                     var changed = false
+                    val sentEffort = activeReasoningEffort ?: when {
+                        forceThinking -> ReasoningEffort.HIGH
+                        liveMode -> ReasoningEffort.LOW
+                        else -> null
+                    }
                     when (result.optionalField) {
                         "stream_options" -> if (allowStreamUsage) {
                             allowStreamUsage = false
@@ -593,11 +602,50 @@ class OpenAIClient {
                             changed = true
                         }
                         "reasoning" -> if (allowReasoning) {
-                            allowReasoning = false
+                            val downgrade = if (sentEffort != null &&
+                                isReasoningValueRejection(result.optionalFieldDetails, sentEffort)
+                            ) {
+                                nextFallbackReasoningEffort(sentEffort)
+                            } else {
+                                null
+                            }
+                            if (downgrade != null) {
+                                activeReasoningEffort = downgrade
+                                CrashReportManager.log(
+                                    "API",
+                                    "reasoning.effort=${sentEffort?.apiValue} отклонён, пробую ${downgrade.apiValue}"
+                                )
+                            } else {
+                                allowReasoning = false
+                            }
                             changed = true
                         }
                         "reasoning_effort" -> if (allowReasoningEffort) {
-                            allowReasoningEffort = false
+                            val isValueError = sentEffort != null &&
+                                isReasoningValueRejection(result.optionalFieldDetails, sentEffort)
+                            val downgrade = if (isValueError && sentEffort != null) {
+                                nextFallbackReasoningEffort(sentEffort)
+                            } else {
+                                null
+                            }
+                            if (downgrade != null) {
+                                activeReasoningEffort = downgrade
+                                CrashReportManager.log(
+                                    "API",
+                                    "reasoning_effort=${sentEffort?.apiValue} отклонён, пробую ${downgrade.apiValue}"
+                                )
+                            } else {
+                                allowReasoningEffort = false
+                                if (!isValueError && !isOpenRouterHost && !isDirectOfficialDeepSeek &&
+                                    allowReasoning && !useReasoningObjectFallback && sentEffort != null
+                                ) {
+                                    useReasoningObjectFallback = true
+                                    CrashReportManager.log(
+                                        "API",
+                                        "Поле reasoning_effort не принято шлюзом, пробую reasoning.effort"
+                                    )
+                                }
+                            }
                             changed = true
                         }
                         "tools", "tool_choice" -> if (allowTools) {
@@ -1926,8 +1974,8 @@ class OpenAIClient {
         const val DONE_SENTINEL = "[DONE]"
         const val GEMINI_THOUGHT_SIGNATURE_BYPASS = "skip_thought_signature_validator"
 
-        /** Сколько необязательных полей разрешено убрать в одном запросе. */
-        const val MAX_OPTIONAL_STRIPS = 4
+        /** Сколько необязательных полей/понижений уровня разрешено сделать в одном запросе. */
+        const val MAX_OPTIONAL_STRIPS = 7
 
         /** Сколько раз пробуем stream_options у незнакомого провайдера. */
         const val STREAM_USAGE_PROBE_ATTEMPTS = 2
@@ -2030,13 +2078,17 @@ class OpenAIClient {
 
             if ("reasoning_effort" in sentOptionalParams && lowered.contains("reasoning_effort") &&
                 (lowered.contains("not supported") || lowered.contains("unsupported") ||
-                        lowered.contains("invalid") || lowered.contains("unknown"))
+                        lowered.contains("invalid") || lowered.contains("unknown") ||
+                        lowered.contains("must be one of") || lowered.contains("expected one of") ||
+                        lowered.contains("allowed values") || lowered.contains("not a valid"))
             ) {
                 return "reasoning_effort"
             }
             if ("reasoning" in sentOptionalParams && lowered.contains("reasoning") &&
                 (lowered.contains("not supported") || lowered.contains("unsupported") ||
-                        lowered.contains("invalid") || lowered.contains("unknown"))
+                        lowered.contains("invalid") || lowered.contains("unknown") ||
+                        lowered.contains("must be one of") || lowered.contains("expected one of") ||
+                        lowered.contains("allowed values") || lowered.contains("not a valid"))
             ) {
                 return "reasoning"
             }
@@ -2055,6 +2107,58 @@ class OpenAIClient {
             return OPTIONAL_PARAM_NAMES.firstOrNull { param ->
                 param in sentOptionalParams && lowered.contains(param)
             }
+        }
+
+        /**
+         * Следующий более мягкий уровень размышлений, если шлюз/модель не знает
+         * расширенные уровни (`max`, `xhigh`, `minimal`). `LOW` и `NONE` дальше не
+         * понижаются: возвращаем null, чтобы убрать параметр.
+         */
+        internal fun nextFallbackReasoningEffort(current: ReasoningEffort): ReasoningEffort? = when (current) {
+            ReasoningEffort.MAX -> ReasoningEffort.XHIGH
+            ReasoningEffort.XHIGH -> ReasoningEffort.HIGH
+            ReasoningEffort.HIGH -> ReasoningEffort.MEDIUM
+            ReasoningEffort.MEDIUM -> ReasoningEffort.LOW
+            ReasoningEffort.MINIMAL -> ReasoningEffort.LOW
+            ReasoningEffort.LOW, ReasoningEffort.NONE -> null
+        }
+
+        /**
+         * Отличает отказ из-за неподдерживаемого ЗНАЧЕНИЯ уровня (например, `xhigh`/`max`
+         * на прокси, который знает только `low/medium/high`) от отказа из-за самого ИМЕНИ
+         * поля (`unknown parameter 'reasoning_effort'`).
+         */
+        internal fun isReasoningValueRejection(
+            details: String?,
+            currentEffort: ReasoningEffort?
+        ): Boolean {
+            val lowered = details?.lowercase().orEmpty()
+            val isUnknownFieldName = lowered.contains("unknown parameter") ||
+                lowered.contains("unknown name") ||
+                lowered.contains("unrecognized") ||
+                lowered.contains("extra inputs are not permitted") ||
+                lowered.contains("additional properties") ||
+                lowered.contains("unsupported parameter") ||
+                lowered.contains("unexpected keyword") ||
+                lowered.contains("unexpected field")
+            if (isUnknownFieldName) return false
+
+            val hasValueHint = lowered.contains("unsupported value") ||
+                lowered.contains("invalid value") ||
+                lowered.contains("must be one of") ||
+                lowered.contains("expected one of") ||
+                lowered.contains("allowed values") ||
+                lowered.contains("valid values") ||
+                lowered.contains("not a valid") ||
+                lowered.contains("enum") ||
+                lowered.contains("out of range")
+            if (hasValueHint) return true
+
+            // Если модель/шлюз отклонил нестандартный уровень (`max`, `xhigh`, `minimal`)
+            // без явного «unknown parameter», безопаснее сначала опуститься до классического уровня.
+            return currentEffort == ReasoningEffort.MAX ||
+                currentEffort == ReasoningEffort.XHIGH ||
+                currentEffort == ReasoningEffort.MINIMAL
         }
 
         internal data class RequestReasoningDecision(
@@ -2117,7 +2221,8 @@ class OpenAIClient {
             allowTools: Boolean,
             liveMode: Boolean,
             forceThinking: Boolean,
-            reasoningEffort: ReasoningEffort?
+            reasoningEffort: ReasoningEffort?,
+            useReasoningObjectFallback: Boolean = false
         ): RequestReasoningDecision {
             val deepSeekThinking = if (isDirectOfficialDeepSeek && allowThinking) {
                 forceThinking || (reasoningEffort != null && reasoningEffort != ReasoningEffort.NONE)
@@ -2132,7 +2237,7 @@ class OpenAIClient {
 
             if (reasoningEffort != null) {
                 return when {
-                    isOpenRouterHost -> {
+                    isOpenRouterHost || (useReasoningObjectFallback && !isDirectOfficialDeepSeek) -> {
                         if (allowReasoning) {
                             RequestReasoningDecision(
                                 deepSeekThinkingEnabled = deepSeekThinking,
@@ -2167,6 +2272,11 @@ class OpenAIClient {
                     } else {
                         RequestReasoningDecision(deepSeekThinkingEnabled = deepSeekThinking)
                     }
+                    useReasoningObjectFallback && allowReasoning && !isDirectOfficialDeepSeek ->
+                        RequestReasoningDecision(
+                            deepSeekThinkingEnabled = deepSeekThinking,
+                            openRouterEffort = "high"
+                        )
                     allowReasoningEffort && supportsReasoningEffort(effectiveModel) -> {
                         val effort = if (isOpenAiGpt6WithTools) "none" else "high"
                         RequestReasoningDecision(
@@ -2185,6 +2295,11 @@ class OpenAIClient {
                     } else {
                         RequestReasoningDecision(deepSeekThinkingEnabled = deepSeekThinking)
                     }
+                    useReasoningObjectFallback && allowReasoning && !isDirectOfficialDeepSeek ->
+                        RequestReasoningDecision(
+                            deepSeekThinkingEnabled = deepSeekThinking,
+                            openRouterEffort = "low"
+                        )
                     allowReasoningEffort && supportsReasoningEffort(effectiveModel) -> {
                         val effort = if (isOpenAiGpt6WithTools) "none" else "low"
                         RequestReasoningDecision(
@@ -2221,6 +2336,7 @@ class OpenAIClient {
                                 "Retrying without it."
                     ),
                     optionalField = unknownField,
+                    optionalFieldDetails = details,
                     retryable = true
                 )
                 // Gemini возвращает HTTP 400 при ошибке thought_signature — проверяем ДО общей ветки 400!

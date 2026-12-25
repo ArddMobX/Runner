@@ -164,7 +164,8 @@ object ModelCatalog {
         reasoningMandatory: Boolean = false,
         reasoningDefaultEnabled: Boolean? = null,
         rawSupportedEfforts: List<String>? = null,
-        rawDefaultEffort: String? = null
+        rawDefaultEffort: String? = null,
+        reasoningBooleanFlag: Boolean? = null
     ): ModelReasoningSpec {
         val metadataKnown = supportedParameters != null || hasReasoningField
         val normalizedParams = supportedParameters
@@ -173,30 +174,37 @@ object ModelCatalog {
             .orEmpty()
         val supportsParam = "reasoning_effort" in normalizedParams || "reasoning" in normalizedParams
 
-        if (hasReasoningObject) {
-            val parsedEfforts = rawSupportedEfforts
-                .orEmpty()
-                .mapNotNull { ReasoningEffort.fromApiValue(it) }
-                .distinct()
-                .sortedBy { it.ordinal }
-            val parsedDefault = ReasoningEffort.fromApiValue(rawDefaultEffort)
+        val parsedEfforts = rawSupportedEfforts
+            .orEmpty()
+            .mapNotNull { ReasoningEffort.fromApiValue(it) }
+            .distinct()
+            .sortedBy { it.ordinal }
+        val parsedDefault = ReasoningEffort.fromApiValue(rawDefaultEffort)
 
-            if (parsedEfforts.isNotEmpty()) {
-                val resolvedDefault = when {
-                    parsedDefault != null && parsedDefault in parsedEfforts -> parsedDefault
-                    reasoningDefaultEnabled == false && ReasoningEffort.NONE in parsedEfforts -> ReasoningEffort.NONE
-                    reasoningMandatory -> parsedEfforts.firstOrNull { it == ReasoningEffort.MEDIUM }
-                        ?: parsedEfforts.first()
-                    else -> parsedDefault
-                }
+        if (parsedEfforts.isNotEmpty()) {
+            val resolvedDefault = when {
+                parsedDefault != null && parsedDefault in parsedEfforts -> parsedDefault
+                reasoningDefaultEnabled == false && ReasoningEffort.NONE in parsedEfforts -> ReasoningEffort.NONE
+                reasoningMandatory -> parsedEfforts.firstOrNull { it == ReasoningEffort.MEDIUM }
+                    ?: parsedEfforts.first()
+                else -> parsedDefault
+            }
+            return ModelReasoningSpec(
+                supportedEfforts = parsedEfforts,
+                defaultEffort = resolvedDefault,
+                metadataKnown = true
+            )
+        }
+
+        if (hasReasoningObject) {
+            if (reasoningBooleanFlag == false) {
                 return ModelReasoningSpec(
-                    supportedEfforts = parsedEfforts,
-                    defaultEffort = resolvedDefault,
+                    supportedEfforts = emptyList(),
+                    defaultEffort = null,
                     metadataKnown = true
                 )
             }
-
-            if (supportsParam) {
+            if (supportsParam || reasoningMandatory || reasoningDefaultEnabled == true || reasoningBooleanFlag == true) {
                 val fallbackEfforts = if (reasoningMandatory) {
                     listOf(ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH)
                 } else {
@@ -219,9 +227,16 @@ object ModelCatalog {
                     metadataKnown = true
                 )
             }
+            // Пустой объект `"reasoning": {}` без supported_parameters на кастомных шлюзах
+            // не означает явный запрет reasoning: не глушим fallback по имени модели.
+            return ModelReasoningSpec(
+                supportedEfforts = emptyList(),
+                defaultEffort = null,
+                metadataKnown = supportedParameters != null
+            )
         }
 
-        if (supportsParam) {
+        if (reasoningBooleanFlag == true || supportsParam) {
             return ModelReasoningSpec(
                 supportedEfforts = listOf(
                     ReasoningEffort.NONE,
@@ -230,6 +245,14 @@ object ModelCatalog {
                     ReasoningEffort.HIGH
                 ),
                 defaultEffort = ReasoningEffort.NONE,
+                metadataKnown = true
+            )
+        }
+
+        if (reasoningBooleanFlag == false) {
+            return ModelReasoningSpec(
+                supportedEfforts = emptyList(),
+                defaultEffort = null,
                 metadataKnown = true
             )
         }
@@ -376,15 +399,30 @@ object ModelCatalog {
                         }
                     } else null
 
-                    val hasReasoningField = item.has("reasoning")
+                    val hasReasoningField = item.has("reasoning") ||
+                        item.has("supports_reasoning") ||
+                        item.has("supported_reasoning_efforts") ||
+                        item.has("reasoning_efforts")
                     val reasoningObj = item.optJSONObject("reasoning")
-                    val rawEfforts: List<String>? = reasoningObj?.optJSONArray("supported_efforts")?.let { arr ->
+                    val reasoningBool: Boolean? = (item.opt("reasoning") as? Boolean)
+                        ?: (item.opt("supports_reasoning") as? Boolean)
+                        ?: (reasoningObj?.opt("supported") as? Boolean)
+                        ?: (reasoningObj?.opt("enabled") as? Boolean)
+                    val effortsJson = reasoningObj?.optJSONArray("supported_efforts")
+                        ?: reasoningObj?.optJSONArray("efforts")
+                        ?: reasoningObj?.optJSONArray("levels")
+                        ?: item.optJSONArray("supported_reasoning_efforts")
+                        ?: item.optJSONArray("reasoning_efforts")
+                    val rawEfforts: List<String>? = effortsJson?.let { arr ->
                         buildList<String> {
                             for (i in 0 until arr.length()) {
                                 (arr.opt(i) as? String)?.takeIf { it.isNotBlank() }?.let { add(it) }
                             }
                         }
                     }
+                    val rawDefaultEffort = reasoningObj?.optNullableString("default_effort")
+                        ?: reasoningObj?.optNullableString("effort")
+                        ?: item.optNullableString("default_reasoning_effort")
                     val reasoningSpec = parseReasoningSpec(
                         supportedParameters = supportedParams,
                         hasReasoningField = hasReasoningField,
@@ -396,7 +434,8 @@ object ModelCatalog {
                             null
                         },
                         rawSupportedEfforts = rawEfforts,
-                        rawDefaultEffort = reasoningObj?.optNullableString("default_effort")
+                        rawDefaultEffort = rawDefaultEffort,
+                        reasoningBooleanFlag = reasoningBool
                     )
 
                     val cleanName = displayName.takeIf { it.isNotBlank() && it != id }.orEmpty()
