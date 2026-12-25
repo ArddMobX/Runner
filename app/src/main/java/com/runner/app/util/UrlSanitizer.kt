@@ -36,9 +36,15 @@ object UrlSanitizer {
             "$schemePrefix$cleanedRemainder"
         } else if (!cleanedRemainder.contains("://")) {
             val hostPart = cleanedRemainder.substringBefore('/')
-            val hostOnly = hostPart.substringBefore(':')
-            if (hostPart.contains('.') || hostOnly.equals("localhost", ignoreCase = true)) {
-                "https://$cleanedRemainder"
+            val hostOnly = if (hostPart.startsWith('[')) {
+                val closeIdx = hostPart.indexOf(']')
+                if (closeIdx > 0) hostPart.substring(0, closeIdx + 1) else hostPart
+            } else {
+                hostPart.substringBefore(':')
+            }
+            if (hostPart.contains('.') || com.runner.app.data.LocalEndpointPolicy.isLocalOrLanHost(hostOnly)) {
+                val defaultScheme = com.runner.app.data.LocalEndpointPolicy.defaultSchemeFor(hostPart)
+                "$defaultScheme$cleanedRemainder"
             } else {
                 cleanedRemainder
             }

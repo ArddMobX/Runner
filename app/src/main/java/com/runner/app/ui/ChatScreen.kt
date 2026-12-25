@@ -1231,7 +1231,7 @@ fun ChatScreen(
                         providerBaseUrl = provider?.baseUrl.orEmpty(),
                         modelName = activeModelId.ifBlank { tr("модель не выбрана", "no model selected") },
                         displayName = activeModelLabel.orEmpty(),
-                        hasKey = provider?.apiKey?.isNotBlank() == true,
+                        hasKey = provider?.isReady == true,
                         isLoading = modelsLoadingFor != null,
                         effortState = effortState,
                         onSelectEffort = { viewModel.setReasoningEffort(it) },

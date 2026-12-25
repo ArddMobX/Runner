@@ -150,7 +150,7 @@ fun ModelPickerSheet(
                 }
             }
         } else if (isAllSelected) {
-            val sourceProviders = providers.filter { it.apiKey.isNotBlank() }.ifEmpty { providers }
+            val sourceProviders = providers.filter { it.isReady }.ifEmpty { providers }
             sourceProviders.flatMap { prov ->
                 prov.models
                     .filter { ModelCatalog.isChatAndToolModel(it.id, it.name) }
@@ -232,7 +232,7 @@ fun ModelPickerSheet(
                     IconButton(
                         onClick = {
                             if (isAllSelected) {
-                                val refreshTargets = providers.filter { it.apiKey.isNotBlank() }.ifEmpty { providers }
+                                val refreshTargets = providers.filter { it.isReady }.ifEmpty { providers }
                                 refreshTargets.forEach { onRefresh(it.id) }
                             } else if (currentProvider != null) {
                                 onRefresh(currentProvider.id)
@@ -429,7 +429,7 @@ fun ModelPickerSheet(
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                            } else if (item.apiKey.isBlank()) {
+                            } else if (!item.isReady) {
                                 Box(
                                     modifier = Modifier
                                         .size(6.dp)
@@ -531,7 +531,7 @@ fun ModelPickerSheet(
 
                 !isAllSelected && !isFavoritesSelected && currentProvider == null -> SheetMessage(tr("Провайдер не найден", "Provider not found"))
 
-                !isAllSelected && !isFavoritesSelected && currentProvider?.apiKey?.isBlank() == true -> Column(
+                !isAllSelected && !isFavoritesSelected && currentProvider != null && !currentProvider.isReady -> Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(20.dp)

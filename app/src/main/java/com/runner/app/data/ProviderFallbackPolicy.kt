@@ -235,6 +235,199 @@ object ProviderFallbackPolicy {
         return candidates
     }
 
+    const val MAX_MODEL_FALLBACK_CANDIDATES = 3
+    const val MAX_CUSTOM_FALLBACK_MODELS = 4
+
+    /**
+     * Сбой относится к конкретной модели (429 лимит / 503 перегрузка / 5xx),
+     * а не ко всему провайдеру целиком (401 ключ / 402 баланс / сбой сети).
+     * Для таких сбоев имеет смысл сначала переключиться на запасную модель
+     * на том же ключе провайдера.
+     */
+    fun isModelScopedFailure(trigger: FallbackTrigger): Boolean =
+        trigger == FallbackTrigger.RATE_LIMIT || trigger == FallbackTrigger.SERVER_ERROR
+
+    /**
+     * Возвращает упорядоченный список запасных моделей ВНУТРИ одного провайдера.
+     *
+     * Логика приоритета:
+     * 1. Если пользователь явно задал [Provider.fallbackModels], используются они
+     *    в точном порядке приоритета.
+     * 2. Если [Provider.fallbackModels] пуст (режим «Авто»), цепочка строится из
+     *    реально известных моделей [Provider.models]:
+     *    - для Gemini (AI Studio) первыми идут более «лёгкие» и живучие `flash` / `flash-lite`
+     *      модели (у них выше RPM и меньше 503, чем у pro/флагманов);
+     *    - для OpenRouter, если текущая модель бесплатная (`:free` / `openrouter/free`),
+     *      авто-подбор НИКОГДА не переключит на платную модель — только на другие `:free`;
+     *    - для остальных провайдеров приоритет отдаётся рекомендованным и быстрым моделям.
+     */
+    fun orderedBackupModelsForProvider(
+        provider: Provider,
+        currentModel: String,
+        triedModels: Set<String> = emptySet(),
+        cooldownModels: Set<String> = emptySet(),
+        requiresVision: Boolean = false,
+        maxCandidates: Int = MAX_MODEL_FALLBACK_CANDIDATES
+    ): List<String> {
+        val currentNorm = normalizeModelId(currentModel)
+        val blocked = HashSet<String>().apply {
+            if (currentNorm.isNotEmpty()) add(currentNorm)
+            triedModels.forEach { add(normalizeModelId(it)) }
+            cooldownModels.forEach { add(normalizeModelId(it)) }
+        }
+
+        val result = ArrayList<String>(maxCandidates)
+        val seen = HashSet<String>(blocked)
+
+        fun tryAdd(rawId: String): Boolean {
+            val clean = rawId.removePrefix("models/").trim()
+            val norm = clean.lowercase(Locale.ROOT)
+            if (clean.isEmpty() || norm in seen) return false
+            if (requiresVision && !SomVisionPolicy.likelySupportsVision(clean)) return false
+            seen.add(norm)
+            result.add(clean)
+            return result.size >= maxCandidates
+        }
+
+        // 1. Явно заданные пользователем запасные модели имеют абсолютный приоритет.
+        if (provider.fallbackModels.isNotEmpty()) {
+            for (custom in provider.fallbackModels) {
+                if (tryAdd(custom)) return result
+            }
+            return result
+        }
+
+        // 2. Автоподбор только из чат/тул-моделей, реально присутствующих в каталоге провайдера.
+        val available = provider.models
+            .filter { model ->
+                val norm = normalizeModelId(model.id)
+                norm.isNotEmpty() &&
+                    norm !in blocked &&
+                    ModelCatalog.isChatAndToolModel(model.id, model.name) &&
+                    (!requiresVision || SomVisionPolicy.likelySupportsVision(model.id))
+            }
+            .map { it.id }
+        if (available.isEmpty()) return emptyList()
+
+        val host = extractHost(provider.baseUrl)
+        val isOpenRouter = provider.id == "openrouter" || host == "openrouter.ai" || host.endsWith(".openrouter.ai")
+        val currentIsOpenRouterFree = isOpenRouter && isFreeOpenRouterModel(currentNorm)
+
+        // Защита кошелька на OpenRouter: бесплатную модель авто-фолбэк меняет только на бесплатную.
+        val pool = if (currentIsOpenRouterFree) {
+            available.filter { isFreeOpenRouterModel(normalizeModelId(it)) }
+        } else {
+            available
+        }
+        if (pool.isEmpty()) return emptyList()
+
+        val recommendedIndex = ModelRecommendations.forProvider(provider.id)
+            .mapIndexed { index, id -> normalizeModelId(id) to index }
+            .toMap()
+
+        val ranked = pool.sortedWith(
+            compareBy<String> { modelId ->
+                autoFallbackTier(
+                    provider = provider,
+                    modelId = modelId,
+                    currentModelNorm = currentNorm,
+                    isOpenRouter = isOpenRouter,
+                    recommendedIndex = recommendedIndex
+                )
+            }.thenBy { modelId ->
+                recommendedIndex[normalizeModelId(modelId)] ?: Int.MAX_VALUE
+            }.thenBy { it.lowercase(Locale.ROOT) }
+        )
+
+        for (candidate in ranked) {
+            if (tryAdd(candidate)) break
+        }
+        return result
+    }
+
+    /**
+     * Проверяет, есть ли у провайдера хотя бы одна здоровая модель (основная или резервная),
+     * пригодная для текущего запроса.
+     */
+    fun bestAvailableModelForProvider(
+        provider: Provider,
+        triedModels: Set<String> = emptySet(),
+        cooldownModels: Set<String> = emptySet(),
+        requiresVision: Boolean = false
+    ): String? {
+        val primary = provider.activeModel
+        val primaryNorm = normalizeModelId(primary)
+        val normalizedTried = triedModels.map { normalizeModelId(it) }.toSet()
+        val normalizedCooldowns = cooldownModels.map { normalizeModelId(it) }.toSet()
+        val primaryOk = primaryNorm.isNotEmpty() &&
+            primaryNorm !in normalizedTried &&
+            primaryNorm !in normalizedCooldowns &&
+            (!requiresVision || SomVisionPolicy.likelySupportsVision(primary))
+        if (primaryOk) return primary
+
+        return orderedBackupModelsForProvider(
+            provider = provider,
+            currentModel = primary,
+            triedModels = triedModels,
+            cooldownModels = cooldownModels,
+            requiresVision = requiresVision,
+            maxCandidates = 1
+        ).firstOrNull()
+    }
+
+    private fun normalizeModelId(modelId: String): String =
+        modelId.removePrefix("models/").trim().lowercase(Locale.ROOT)
+
+    private fun isFreeOpenRouterModel(normalizedId: String): Boolean =
+        normalizedId == "openrouter/free" || normalizedId.endsWith(":free")
+
+    private fun autoFallbackTier(
+        provider: Provider,
+        modelId: String,
+        currentModelNorm: String,
+        isOpenRouter: Boolean,
+        recommendedIndex: Map<String, Int>
+    ): Int {
+        val norm = normalizeModelId(modelId)
+        val isRec = norm in recommendedIndex
+
+        if (provider.kind == ProviderKind.GEMINI) {
+            val isLite = norm.contains("flash-lite") || norm.contains("-lite")
+            val isFlash = norm.contains("flash")
+            val currentIsFlashNonLite = currentModelNorm.contains("flash") && !currentModelNorm.contains("lite")
+            return when {
+                // Если упал обычный flash — сначала пробуем flash-lite (отдельная высокая квота)
+                currentIsFlashNonLite && isLite && isRec -> 0
+                currentIsFlashNonLite && isLite -> 1
+                // Если упал флагман/pro — сначала обычный flash, потом flash-lite
+                !currentIsFlashNonLite && isFlash && !isLite && isRec -> 0
+                isLite && isRec -> 1
+                isFlash && !isLite -> 2
+                isLite -> 3
+                isRec -> 4
+                else -> 5
+            }
+        }
+
+        if (isOpenRouter) {
+            return when {
+                norm == "openrouter/free" -> 0
+                isFreeOpenRouterModel(norm) && isRec -> 1
+                isFreeOpenRouterModel(norm) -> 2
+                isRec -> 3
+                norm.contains("flash") || norm.contains("mini") || norm.contains("nano") -> 4
+                else -> 5
+            }
+        }
+
+        return when {
+            isRec -> 0
+            norm.contains("flash") || norm.contains("mini") || norm.contains("instant") ||
+                norm.contains("fast") || norm.contains("lite") || norm.contains("versatile") -> 1
+            else -> 2
+        }
+    }
+
     /**
      * Чистая проверка одного сообщения: содержит ли оно пользовательскую картинку,
      * а не временный Set-of-Mark скриншот Live-режима.

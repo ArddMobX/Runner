@@ -502,15 +502,18 @@ class OpenAIClient {
 
             val requestBody = buildBody()
             val request = try {
+                val cleanKey = apiKey.trim()
                 val requestBuilder = Request.Builder()
                     .url(endpoint)
-                    .addHeader("Authorization", "Bearer ${apiKey.trim()}")
                     .addHeader("Content-Type", "application/json")
                     .addHeader("HTTP-Referer", "https://github.com/ArddMobX/Runner")
                     .addHeader("X-Title", "Runner Android Agent")
 
-                if (isGemini) {
-                    requestBuilder.addHeader("x-goog-api-key", apiKey.trim())
+                if (cleanKey.isNotEmpty()) {
+                    requestBuilder.addHeader("Authorization", "Bearer $cleanKey")
+                    if (isGemini) {
+                        requestBuilder.addHeader("x-goog-api-key", cleanKey)
+                    }
                 }
 
                 parseCustomHeaders(customHeaders).forEach { (name, value) ->

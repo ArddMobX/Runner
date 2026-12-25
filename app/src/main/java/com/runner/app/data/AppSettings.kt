@@ -289,7 +289,9 @@ data class AppSettings(
     /** Приоритетный порядок ID провайдеров для авто-переключения (первый доступный берётся первым). */
     val fallbackProviderOrder: List<String> = emptyList(),
     /** ID провайдеров, которые пользователь исключил из авто-переключения. */
-    val fallbackExcludedProviderIds: Set<String> = emptySet()
+    val fallbackExcludedProviderIds: Set<String> = emptySet(),
+    /** Щадящий режим для бесплатных облачных API (меньше RPM/TPM, без влияния на локальные серверы). */
+    val freeApiGentleMode: Boolean = false
 ) {
     /** Для обратной совместимости старых вызовов. */
     val timeoutSeconds: Int get() = responseTimeoutSeconds
@@ -770,7 +772,8 @@ class SettingsStore(context: Context) {
             autoFallbackEnabled = prefs.getBoolean(KEY_AUTO_FALLBACK_ENABLED, false),
             fallbackProviderOrder = parseCustomSuggestions(prefs.getString(KEY_FALLBACK_PROVIDER_ORDER, null)),
             fallbackExcludedProviderIds = prefs.getStringSet(KEY_FALLBACK_EXCLUDED_PROVIDERS, emptySet())
-                ?.toSet() ?: emptySet()
+                ?.toSet() ?: emptySet(),
+            freeApiGentleMode = prefs.getBoolean(KEY_FREE_API_GENTLE_MODE, false)
         )
     }
 
@@ -863,6 +866,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_AUTO_FALLBACK_ENABLED, settings.autoFallbackEnabled)
             .putString(KEY_FALLBACK_PROVIDER_ORDER, JSONArray(settings.fallbackProviderOrder).toString())
             .putStringSet(KEY_FALLBACK_EXCLUDED_PROVIDERS, HashSet(settings.fallbackExcludedProviderIds))
+            .putBoolean(KEY_FREE_API_GENTLE_MODE, settings.freeApiGentleMode)
 
         if (encryptedHeaders != null) {
             editor.putString(KEY_CUSTOM_HEADERS_ENCRYPTED, encryptedHeaders)
@@ -985,6 +989,7 @@ class SettingsStore(context: Context) {
         const val KEY_AUTO_FALLBACK_ENABLED = "auto_fallback_enabled"
         const val KEY_FALLBACK_PROVIDER_ORDER = "fallback_provider_order_json"
         const val KEY_FALLBACK_EXCLUDED_PROVIDERS = "fallback_excluded_providers"
+        const val KEY_FREE_API_GENTLE_MODE = "free_api_gentle_mode"
 
         private fun parseCustomSuggestions(json: String?): List<String> {
             if (json.isNullOrBlank()) return emptyList()

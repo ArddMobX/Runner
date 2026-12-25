@@ -425,7 +425,7 @@ fun MacroReviewAndCompileSheet(
     val context = LocalContext.current
     val existingMacros by viewModel.uiMacros.collectAsState()
     val providers by viewModel.providers.collectAsState()
-    val hasApiKey = providers.any { it.apiKey.isNotBlank() }
+    val hasApiKey = providers.any { it.isReady }
 
     var steps by remember(rawSteps) { mutableStateOf(rawSteps) }
     var userHint by remember { mutableStateOf("") }

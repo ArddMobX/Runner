@@ -457,8 +457,8 @@ private fun SettingsRoot(
             title = tr("Провайдеры и ключи", "Providers & keys"),
             section = tr("Провайдеры", "Providers"),
             description = tr(
-                "Ключей: ${providers.count { it.apiKey.isNotBlank() }} · Активен: ${activeProvider?.name ?: "не выбран"}",
-                "Keys: ${providers.count { it.apiKey.isNotBlank() }} · Active: ${activeProvider?.name ?: "none"}"
+                "Готово: ${providers.count { it.isReady }} · Активен: ${activeProvider?.name ?: "не выбран"}",
+                "Ready: ${providers.count { it.isReady }} · Active: ${activeProvider?.name ?: "none"}"
             ),
             icon = RunnerIcons.VpnKey,
             route = SettingsRoute.Providers
@@ -481,6 +481,17 @@ private fun SettingsRoot(
                 tr("Выключено · переключение при сбое", "Off · switch on failure")
             },
             icon = RunnerIcons.Refresh,
+            route = SettingsRoute.Providers
+        ),
+        SearchableSetting(
+            title = tr("Щадящий режим для бесплатных API", "Free API gentle mode"),
+            section = tr("Провайдеры", "Providers"),
+            description = if (appSettings.freeApiGentleMode) {
+                tr("Включён · экономия RPM и TPM", "Enabled · saves RPM and TPM")
+            } else {
+                tr("Выключен · обычные лимиты запросов", "Off · standard request limits")
+            },
+            icon = RunnerIcons.Tune,
             route = SettingsRoute.Providers
         ),
         SearchableSetting(
@@ -1007,12 +1018,12 @@ private fun SettingsRoot(
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.lg)) {
             // Обзор: только статусы и короткие переходы, без простыни тумблеров.
             SettingsGroup(tr("Провайдеры", "Providers")) {
-            val keysCount = providers.count { it.apiKey.isNotBlank() }
+            val readyCount = providers.count { it.isReady }
             SettingsRow(
                 label = tr("Провайдеры и ключи", "Providers & keys"),
                 value = tr(
-                    "Ключей: $keysCount · Активен: ${activeProvider?.name ?: "не выбран"}",
-                    "Keys: $keysCount · Active: ${activeProvider?.name ?: "none"}"
+                    "Готово: $readyCount · Активен: ${activeProvider?.name ?: "не выбран"}",
+                    "Ready: $readyCount · Active: ${activeProvider?.name ?: "none"}"
                 ),
                 onClick = { onNavigate(SettingsRoute.Providers) },
                 icon = RunnerIcons.VpnKey
@@ -2814,8 +2825,13 @@ private fun ProvidersList(
                             fontWeight = FontWeight.Medium
                         )
                         Spacer(modifier = Modifier.height(2.dp))
+                        val keyPoolHint = if (provider.allApiKeys.size > 1) {
+                            tr(" · ${provider.allApiKeys.size} кл.", " · ${provider.allApiKeys.size} keys")
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = formatModelName(provider.activeModel),
+                            text = formatModelName(provider.activeModel) + keyPoolHint,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.caption,
                             maxLines = 1,
@@ -2838,7 +2854,7 @@ private fun ProvidersList(
                                 fontWeight = FontWeight.Medium
                             )
                         }
-                    } else if (provider.apiKey.isBlank()) {
+                    } else if (!provider.isReady) {
                         Box(
                             modifier = Modifier
                                 .clip(RunnerShapes.tiny)
@@ -2853,6 +2869,24 @@ private fun ProvidersList(
                                 text = tr("Не настроен", "Not set up"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = TypeScale.caption
+                            )
+                        }
+                    } else if (provider.isLocalEndpoint) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RunnerShapes.tiny)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                                .border(
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                                    RunnerShapes.tiny
+                                )
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = tr("Локальный", "Local"),
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = TypeScale.caption,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -2909,9 +2943,11 @@ private fun ProvidersList(
 
         AutoFallbackSettingsCard(viewModel = viewModel)
 
+        FreeApiGentleModeCard(viewModel = viewModel)
+
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = tr("Готовые пресеты", "Presets"),
+            text = tr("Готовые пресеты (локальные и бесплатные)", "Presets (local & free tiers)"),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = TypeScale.caption,
             fontWeight = FontWeight.Medium,
@@ -2925,6 +2961,12 @@ private fun ProvidersList(
         ) {
             ProviderStore.PRESETS.forEach { preset ->
                 val alreadyAdded = providers.any { it.baseUrl == preset.baseUrl || it.id == preset.id }
+                val category = ProviderStore.presetCategory(preset)
+                val badgeText = when (category) {
+                    ProviderStore.PresetCategory.LOCAL -> tr("Локально", "Local")
+                    ProviderStore.PresetCategory.FREE_TIER -> "Free"
+                    ProviderStore.PresetCategory.CLOUD -> null
+                }
                 Box(
                     modifier = Modifier
                         .clip(RunnerShapes.small)
@@ -2955,14 +2997,81 @@ private fun ProvidersList(
                         }
                         .padding(horizontal = 11.dp, vertical = 7.dp)
                 ) {
-                    Text(
-                        text = preset.name,
-                        color = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-                        fontSize = TypeScale.caption,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = preset.name,
+                            color = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                            fontSize = TypeScale.caption,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (badgeText != null) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RunnerShapes.tiny)
+                                    .background(
+                                        if (category == ProviderStore.PresetCategory.LOCAL) {
+                                            StatusSuccess.copy(alpha = 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        }
+                                    )
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    color = if (category == ProviderStore.PresetCategory.LOCAL) {
+                                        StatusSuccess
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    fontSize = TypeScale.micro,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FreeApiGentleModeCard(viewModel: MainViewModel) {
+    val appSettings by viewModel.settings.collectAsState()
+    SettingsGroup(tr("Экономия лимитов", "Rate-limit saver")) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { viewModel.setFreeApiGentleMode(!appSettings.freeApiGentleMode) }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = tr("Щадящий режим для бесплатных API", "Free API gentle mode"),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = TypeScale.body,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = tr(
+                        "Пропускает лишний авто-план, ужимает контекст (24K) и схемы инструментов, делает короткую паузу между шагами. На локальные серверы не влияет.",
+                        "Skips extra auto-planning, caps context (24K) and tool schemas, and paces multi-step loops. Does not slow down local servers."
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption,
+                    lineHeight = 16.sp
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = appSettings.freeApiGentleMode,
+                onCheckedChange = { viewModel.setFreeApiGentleMode(it) },
+                colors = runnerSwitchColors()
+            )
         }
     }
 }
@@ -2973,6 +3082,8 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
     val providers by viewModel.providers.collectAsState()
     val activeProviderId by viewModel.activeProviderId.collectAsState()
     val cooldowns by RateLimitStore.cooldowns.collectAsState()
+    val modelCooldowns by RateLimitStore.modelCooldowns.collectAsState()
+    val keyCooldowns by RateLimitStore.keyCooldowns.collectAsState()
 
     val normalizedOrder = remember(providers, appSettings.fallbackProviderOrder) {
         ProviderFallbackPolicy.normalizeOrder(providers, appSettings.fallbackProviderOrder)
@@ -2986,6 +3097,10 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
     }
     val nowMs = System.currentTimeMillis()
     val activeCooldownEntries = cooldowns.values.filter { it.isActive(nowMs) }
+    val activeModelCooldownEntries = modelCooldowns.values.filter { it.isActive(nowMs) }
+    val activeKeyCooldownEntries = keyCooldowns.values.filter { it.isActive(nowMs) }
+    val totalActiveCooldowns =
+        activeCooldownEntries.size + activeModelCooldownEntries.size + activeKeyCooldownEntries.size
 
     SettingsGroup(tr("Резервное переключение", "Auto-fallback")) {
         Row(
@@ -3005,8 +3120,8 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = tr(
-                        "При 429, нехватке баланса (402), 5xx или сбое сети подхватит следующий провайдер из списка.",
-                        "Automatically switches to the next backup provider on 429, 402 balance, 5xx, or network timeout."
+                        "При 429/401/402/503 сначала переключит ключ из пула, затем запасную модель, а потом следующий резервный провайдер.",
+                        "On 429/401/402/503, rotates API key first, then tries a backup model, then falls over to the next backup provider."
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
@@ -3026,8 +3141,8 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
             if (readyBackups.isEmpty()) {
                 Text(
                     text = tr(
-                        "Добавьте API-ключ и модель ещё хотя бы одному провайдеру, чтобы резерв мог подхватить задачу.",
-                        "Configure an API key and model on at least one more provider so fallback has a backup target."
+                        "Внутри активного провайдера авто-переключение моделей уже работает (цепочка и пул ключей настраиваются в карточке провайдера). Добавьте ещё одного провайдера для резерва между разными API.",
+                        "Intra-provider model fallback is already active (configure its order and key pool in the provider screen). Add another provider to also enable cross-provider backup."
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
@@ -3042,6 +3157,8 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                     if (included) priorityCounter++
                     val priorityBadge = if (included) "#$priorityCounter" else "—"
                     val cooldown = cooldowns[backup.id]?.takeIf { it.isActive(nowMs) }
+                    val backupKeyCooldowns = activeKeyCooldownEntries.filter { it.providerId == backup.id }
+                    val backupModelCooldowns = activeModelCooldownEntries.filter { it.providerId == backup.id }
 
                     Row(
                         modifier = Modifier
@@ -3108,25 +3225,65 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val backupKeySuffix = if (backup.allApiKeys.size > 1) {
+                                tr(" · ${backup.allApiKeys.size} кл.", " · ${backup.allApiKeys.size} keys")
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = formatModelName(backup.activeModel),
+                                text = formatModelName(backup.activeModel) + backupKeySuffix,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = TypeScale.caption,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (cooldown != null) {
-                                val remainingSec = ((cooldown.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
-                                Text(
-                                    text = tr(
-                                        "Пауза ~${remainingSec} с · ${cooldown.reason}",
-                                        "Cooldown ~${remainingSec}s · ${cooldown.reason}"
-                                    ),
-                                    color = StatusWarning,
-                                    fontSize = TypeScale.caption,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            when {
+                                cooldown != null -> {
+                                    val remainingSec = ((cooldown.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                                    Text(
+                                        text = tr(
+                                            "Пауза ~${remainingSec} с · ${cooldown.reason}",
+                                            "Cooldown ~${remainingSec}s · ${cooldown.reason}"
+                                        ),
+                                        color = StatusWarning,
+                                        fontSize = TypeScale.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                backupKeyCooldowns.isNotEmpty() -> {
+                                    Text(
+                                        text = tr(
+                                            "Ключей на паузе: ${backupKeyCooldowns.size} из ${backup.allApiKeys.size}",
+                                            "Keys on cooldown: ${backupKeyCooldowns.size} of ${backup.allApiKeys.size}"
+                                        ),
+                                        color = StatusWarning,
+                                        fontSize = TypeScale.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                backupModelCooldowns.isNotEmpty() -> {
+                                    val firstMc = backupModelCooldowns.first()
+                                    val remainingSec = ((firstMc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                                    Text(
+                                        text = if (backupModelCooldowns.size == 1) {
+                                            tr(
+                                                "Пауза модели ${formatModelName(firstMc.modelId)} (~${remainingSec} с)",
+                                                "Model cooldown: ${formatModelName(firstMc.modelId)} (~${remainingSec}s)"
+                                            )
+                                        } else {
+                                            tr(
+                                                "На паузе моделей: ${backupModelCooldowns.size}",
+                                                "${backupModelCooldowns.size} models on cooldown"
+                                            )
+                                        },
+                                        color = StatusWarning,
+                                        fontSize = TypeScale.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
@@ -3162,33 +3319,81 @@ private fun AutoFallbackSettingsCard(viewModel: MainViewModel) {
                     }
                 }
             }
+        }
 
-            if (activeCooldownEntries.isNotEmpty()) {
-                SettingsDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.clearProviderCooldowns() }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = RunnerIcons.Refresh,
-                        contentDescription = null,
-                        tint = StatusWarning,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = tr(
-                            "Сбросить активные паузы (${activeCooldownEntries.size})",
-                            "Reset active cooldowns (${activeCooldownEntries.size})"
-                        ),
-                        color = StatusWarning,
-                        fontSize = TypeScale.caption,
-                        fontWeight = FontWeight.Medium
-                    )
+        if (totalActiveCooldowns > 0) {
+            SettingsDivider()
+            if (activeKeyCooldownEntries.isNotEmpty()) {
+                val keySummaryRu = activeKeyCooldownEntries.take(2).joinToString(", ") { kc ->
+                    val sec = ((kc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                    "${kc.keyMasked.ifEmpty { kc.providerId }} (~${sec} с)"
                 }
+                val keySummaryEn = activeKeyCooldownEntries.take(2).joinToString(", ") { kc ->
+                    val sec = ((kc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                    "${kc.keyMasked.ifEmpty { kc.providerId }} (~${sec}s)"
+                }
+                val suffix = if (activeKeyCooldownEntries.size > 2) " +${activeKeyCooldownEntries.size - 2}" else ""
+                Text(
+                    text = tr(
+                        "Ключи на паузе: $keySummaryRu$suffix",
+                        "Keys on cooldown: $keySummaryEn$suffix"
+                    ),
+                    color = StatusWarning,
+                    fontSize = TypeScale.caption,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp)
+                )
+            }
+            if (activeModelCooldownEntries.isNotEmpty()) {
+                val summaryRu = activeModelCooldownEntries.take(2).joinToString(", ") { mc ->
+                    val sec = ((mc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                    "${formatModelName(mc.modelId)} (~${sec} с)"
+                }
+                val summaryEn = activeModelCooldownEntries.take(2).joinToString(", ") { mc ->
+                    val sec = ((mc.remainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                    "${formatModelName(mc.modelId)} (~${sec}s)"
+                }
+                val suffix = if (activeModelCooldownEntries.size > 2) {
+                    " +${activeModelCooldownEntries.size - 2}"
+                } else {
+                    ""
+                }
+                Text(
+                    text = tr(
+                        "Модели на паузе: $summaryRu$suffix",
+                        "Models on cooldown: $summaryEn$suffix"
+                    ),
+                    color = StatusWarning,
+                    fontSize = TypeScale.caption,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = if (activeKeyCooldownEntries.isNotEmpty()) 4.dp else 10.dp)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { viewModel.clearProviderCooldowns() }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = RunnerIcons.Refresh,
+                    contentDescription = null,
+                    tint = StatusWarning,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = tr(
+                        "Сбросить активные паузы ($totalActiveCooldowns)",
+                        "Reset active cooldowns ($totalActiveCooldowns)"
+                    ),
+                    color = StatusWarning,
+                    fontSize = TypeScale.caption,
+                    fontWeight = FontWeight.Medium
+                )
             }
         }
     }
