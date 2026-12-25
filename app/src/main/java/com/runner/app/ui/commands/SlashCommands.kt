@@ -274,6 +274,18 @@ object SlashCommands {
             group = SlashCommandGroup.CHAT
         ),
         SlashCommand(
+            name = "memory",
+            title = "Память",
+            titleEn = "Memory",
+            description = "Открыть память или запомнить факт",
+            descriptionEn = "Open user memory or save a fact",
+            group = SlashCommandGroup.CHAT,
+            argsHint = "факт (или пусто)",
+            argsHintEn = "fact (or empty)",
+            aliases = listOf("память", "mem"),
+            availableWhileRunning = true
+        ),
+        SlashCommand(
             name = "readonly",
             title = "Только чтение",
             titleEn = "Read-only",

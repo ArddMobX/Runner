@@ -108,6 +108,30 @@ data class CustomCommandEntity(
 )
 
 /**
+ * Долговременный факт памяти о пользователе (например, рабочие пути, привычки, стиль ответов).
+ *
+ * [profileId] == "" означает глобальный факт для всех профилей инструкций; непустое значение
+ * привязывает факт к конкретному профилю ([com.runner.app.data.InstructionProfile.id]).
+ */
+@Entity(
+    tableName = "user_memories",
+    indices = [
+        Index(value = ["profileId"], name = "index_user_memories_profileId"),
+        Index(value = ["enabled"], name = "index_user_memories_enabled"),
+        Index(value = ["updatedAt"], name = "index_user_memories_updatedAt")
+    ]
+)
+data class UserMemoryEntity(
+    @PrimaryKey val id: String,
+    val content: String,
+    val category: String = "general",
+    val profileId: String = "",
+    val enabled: Boolean = true,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+/**
  * Совпадение в сообщении. Нужно, чтобы в списке чатов было видно, ПОЧЕМУ сессия
  * попала в выдачу: поиск идёт и по содержимому, а не только по названию.
  */
@@ -277,11 +301,46 @@ interface ChatDao {
 
     @Query("DELETE FROM custom_commands WHERE id = :id")
     suspend fun deleteCustomCommand(id: String)
+
+    // --- Память о пользователе ---
+
+    @Query("SELECT * FROM user_memories ORDER BY enabled DESC, updatedAt DESC")
+    fun observeUserMemories(): Flow<List<UserMemoryEntity>>
+
+    @Query("SELECT * FROM user_memories ORDER BY updatedAt DESC")
+    suspend fun loadAllUserMemories(): List<UserMemoryEntity>
+
+    @Query("""
+        SELECT * FROM user_memories
+        WHERE enabled = 1 AND (profileId = '' OR profileId = :profileId)
+        ORDER BY updatedAt DESC
+    """)
+    suspend fun loadActiveMemoriesForProfile(profileId: String): List<UserMemoryEntity>
+
+    @Query("SELECT * FROM user_memories WHERE id = :id LIMIT 1")
+    suspend fun getUserMemory(id: String): UserMemoryEntity?
+
+    @Upsert
+    suspend fun upsertUserMemory(memory: UserMemoryEntity)
+
+    @Query("UPDATE user_memories SET enabled = :enabled, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setUserMemoryEnabled(id: String, enabled: Boolean, updatedAt: Long)
+
+    @Query("DELETE FROM user_memories WHERE id = :id")
+    suspend fun deleteUserMemory(id: String)
+
+    @Query("DELETE FROM user_memories")
+    suspend fun clearAllUserMemories()
 }
 
 @Database(
-    entities = [SessionEntity::class, MessageEntity::class, CustomCommandEntity::class],
-    version = 11,
+    entities = [
+        SessionEntity::class,
+        MessageEntity::class,
+        CustomCommandEntity::class,
+        UserMemoryEntity::class
+    ],
+    version = 12,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -412,6 +471,40 @@ abstract class ChatDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v11 -> v12: память о пользователе (таблица user_memories).
+         */
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS user_memories (
+                        id TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        profileId TEXT NOT NULL,
+                        enabled INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        PRIMARY KEY(id)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_user_memories_profileId " +
+                            "ON user_memories (profileId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_user_memories_enabled " +
+                            "ON user_memories (enabled)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_user_memories_updatedAt " +
+                            "ON user_memories (updatedAt)"
+                )
+            }
+        }
+
         fun get(context: Context): ChatDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -429,7 +522,8 @@ abstract class ChatDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
-                        MIGRATION_10_11
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
                     )
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()

@@ -42,6 +42,8 @@ import com.runner.app.data.GenerationMetrics
 import com.runner.app.data.MacroCompiler
 import com.runner.app.data.MacroStep
 import com.runner.app.data.MacroStore
+import com.runner.app.data.MemoryCategory
+import com.runner.app.data.MemorySavedBanner
 import com.runner.app.data.ModelCatalog
 import com.runner.app.data.UiMacro
 import com.runner.app.data.ModelInfo
@@ -62,12 +64,14 @@ import com.runner.app.data.SettingsStore
 import com.runner.app.data.ThemeConfig
 import com.runner.app.data.ThemeStore
 import com.runner.app.data.ToolCall
+import com.runner.app.data.UserMemoryPolicy
 import com.runner.app.data.WebSource
 import com.runner.app.data.db.ChatDatabase
 import com.runner.app.data.db.CustomCommandEntity
 import com.runner.app.data.db.MessageEntity
 import com.runner.app.data.db.MessageMatch
 import com.runner.app.data.db.SessionEntity
+import com.runner.app.data.db.UserMemoryEntity
 import com.runner.app.tools.FileChangeTracker
 import com.runner.app.tools.RootChecker
 import com.runner.app.tools.ShizukuBridge
@@ -105,6 +109,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
 enum class MessageRole {
@@ -496,7 +501,9 @@ private val EXTRA_CRITICAL_ARGS: Map<String, List<String>> = mapOf(
     "set_timer" to listOf("label"),
     "calendar_create_event" to listOf("title", "start_time"),
     "media_control" to listOf("action"),
-    "set_device_setting" to listOf("setting", "value")
+    "set_device_setting" to listOf("setting", "value"),
+    "memory_save" to listOf("content"),
+    "memory_delete" to listOf("id", "query")
 )
 
 /**
@@ -513,7 +520,8 @@ private val PAYLOAD_ARGS: Map<String, List<String>> = mapOf(
     "ui_type" to listOf("text"),
     "calendar_create_event" to listOf("title", "description", "location"),
     "set_alarm" to listOf("label"),
-    "set_timer" to listOf("label")
+    "set_timer" to listOf("label"),
+    "memory_save" to listOf("content")
 )
 
 /** Все аргументы, которые участвуют в сверке с текстом плана. */
@@ -531,6 +539,8 @@ private val KNOWN_PLAN_TOOLS: Set<String> = setOf(
     // Системные нативные инструменты (часы, календарь, устройство, медиа)
     "set_alarm", "set_timer", "calendar_list_events", "calendar_create_event",
     "device_status", "media_control", "set_device_setting",
+    // Память о пользователе
+    "memory_save", "memory_list", "memory_delete",
     // Live-инструменты: план Live-задачи тоже состоит из именованных шагов.
     "ui_inspect", "ui_click", "ui_long_click", "ui_type", "ui_scroll",
     "ui_global_action", "ui_wait", "ui_wait_for", "ui_target", "ui_finish"
@@ -1122,6 +1132,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.observeCustomCommands()
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /** Долговременная память о пользователе (факты, предпочтения, пути). */
+    val userMemories: StateFlow<List<UserMemoryEntity>> =
+        repository.observeUserMemories()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val memoryBannerSeq = AtomicLong(0L)
+    private val _recentMemoryBanner = MutableStateFlow<MemorySavedBanner?>(null)
+    /** Последний сохранённый факт для компактного бейджа «Запомнил: … [Отменить]» в чате. */
+    val recentMemoryBanner: StateFlow<MemorySavedBanner?> = _recentMemoryBanner.asStateFlow()
+
     /**
      * Сниппеты совпадений для списка чатов: поиск идёт и по содержимому
      * сообщений, поэтому без сниппета непонятно, почему чат попал в выдачу.
@@ -1668,6 +1688,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * она попала в утверждённый план. Это барьер против prompt injection.
      */
     private var untrustedLines: Set<String> = emptySet()
+
+    /**
+     * true, если в текущем ходе модель уже получила вывод от недоверенного
+     * источника (файл, веб, буфер, календарь, shell). Блокирует тихую запись
+     * или удаление памяти без подтверждения пользователя (защита от косвенной
+     * prompt-injection). Сбрасывается на новом ходе и при сжатии контекста.
+     */
+    @Volatile
+    private var untrustedReadInTurn = false
 
     // --- Сухой прогон и область инструментов ---
 
@@ -2275,6 +2304,338 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Память о пользователе ---
+
+    /**
+     * Сохраняет или обновляет факт в долговременной памяти пользователя.
+     * Возвращает текст ошибки для UI или null при успехе.
+     */
+    suspend fun saveUserMemory(
+        content: String,
+        category: MemoryCategory = MemoryCategory.GENERAL,
+        profileId: String = UserMemoryPolicy.GLOBAL_PROFILE_ID,
+        existingId: String? = null,
+        showBanner: Boolean = false
+    ): String? {
+        val cleanContent = UserMemoryPolicy.sanitizeContent(content)
+        if (cleanContent.isBlank()) {
+            return tr("Введите текст факта", "Enter a fact to remember")
+        }
+        return try {
+            val all = withContext(Dispatchers.IO) { repository.loadAllUserMemories() }
+            val now = System.currentTimeMillis()
+            val targetId: String
+            val previousEntity: UserMemoryEntity?
+            val entity: UserMemoryEntity
+
+            if (existingId != null) {
+                val existing = all.firstOrNull { it.id == existingId }
+                val dup = UserMemoryPolicy.findDuplicate(
+                    all.filterNot { it.id == existingId },
+                    cleanContent,
+                    profileId
+                )
+                if (dup != null) {
+                    return tr(
+                        "Такой факт уже есть в этой области",
+                        "This fact already exists in this scope"
+                    )
+                }
+                previousEntity = existing
+                targetId = existingId
+                entity = UserMemoryEntity(
+                    id = existingId,
+                    content = cleanContent,
+                    category = category.code,
+                    profileId = profileId,
+                    enabled = existing?.enabled ?: true,
+                    createdAt = existing?.createdAt ?: now,
+                    updatedAt = now
+                )
+            } else {
+                val dup = UserMemoryPolicy.findDuplicate(all, cleanContent, profileId)
+                if (dup != null) {
+                    previousEntity = dup
+                    targetId = dup.id
+                    entity = dup.copy(
+                        content = cleanContent,
+                        category = category.code,
+                        enabled = true,
+                        updatedAt = now
+                    )
+                } else {
+                    if (all.size >= UserMemoryPolicy.MAX_STORED_ITEMS) {
+                        return tr(
+                            "Память заполнена (${all.size}/${UserMemoryPolicy.MAX_STORED_ITEMS}). Удалите лишние факты.",
+                            "Memory is full (${all.size}/${UserMemoryPolicy.MAX_STORED_ITEMS}). Delete unused facts first."
+                        )
+                    }
+                    previousEntity = null
+                    targetId = UUID.randomUUID().toString()
+                    entity = UserMemoryEntity(
+                        id = targetId,
+                        content = cleanContent,
+                        category = category.code,
+                        profileId = profileId,
+                        enabled = true,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                }
+            }
+
+            withContext(Dispatchers.IO) { repository.saveUserMemory(entity) }
+            if (showBanner) {
+                _recentMemoryBanner.value = MemorySavedBanner(
+                    eventId = memoryBannerSeq.incrementAndGet(),
+                    memoryId = targetId,
+                    content = cleanContent,
+                    category = category,
+                    previousEntity = previousEntity
+                )
+            }
+            refreshSystemPrompt()
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            tr(
+                "Не удалось сохранить факт: ${e.message ?: e.javaClass.simpleName}",
+                "Failed to save fact: ${e.message ?: e.javaClass.simpleName}"
+            )
+        }
+    }
+
+    /** Быстрое сохранение факта из слэш-команды `/memory <текст>`. */
+    fun saveUserMemoryFromSlash(rawText: String, onError: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val error = saveUserMemory(
+                content = rawText,
+                category = MemoryCategory.GENERAL,
+                profileId = UserMemoryPolicy.GLOBAL_PROFILE_ID,
+                showBanner = true
+            )
+            if (error != null) {
+                onError(error)
+            }
+        }
+    }
+
+    fun setUserMemoryEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    repository.setUserMemoryEnabled(id, enabled)
+                }
+                refreshSystemPrompt()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun deleteUserMemory(id: String) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { repository.deleteUserMemory(id) }
+                if (_recentMemoryBanner.value?.memoryId == id) {
+                    _recentMemoryBanner.value = null
+                }
+                refreshSystemPrompt()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun clearAllUserMemories() {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { repository.clearAllUserMemories() }
+                _recentMemoryBanner.value = null
+                refreshSystemPrompt()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Откат последнего сохранения по кнопке «Отменить» на бейдже в чате. */
+    fun undoSavedMemory(banner: MemorySavedBanner) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val prev = banner.previousEntity
+                    if (prev != null) {
+                        repository.saveUserMemory(prev)
+                    } else {
+                        repository.deleteUserMemory(banner.memoryId)
+                    }
+                }
+                if (_recentMemoryBanner.value?.eventId == banner.eventId) {
+                    _recentMemoryBanner.value = null
+                }
+                refreshSystemPrompt()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun dismissMemoryBanner() {
+        _recentMemoryBanner.value = null
+    }
+
+    /**
+     * Исполняет инструменты долговременной памяти (`memory_save`, `memory_list`,
+     * `memory_delete`). Живёт в ViewModel, так как работает с Room-репозиторием,
+     * текущим профилем инструкций и системным промптом сессии.
+     */
+    private suspend fun executeMemoryTool(toolName: String, argsJson: String): String {
+        val args = try {
+            if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val activeProfileId = _settings.value.activeInstructionProfileId
+        return when (toolName) {
+            "memory_save" -> {
+                val rawContent = args.optString("content", "")
+                val cleanContent = UserMemoryPolicy.sanitizeContent(rawContent)
+                if (cleanContent.isBlank()) {
+                    return "Ошибка: текст факта пустой. Передай короткий конкретный факт в поле content."
+                }
+                val category = MemoryCategory.fromCode(args.optString("category", ""))
+                val scopeRaw = args.optString("scope", "global").trim()
+                val profileId = if (scopeRaw.equals("profile", ignoreCase = true) && activeProfileId.isNotBlank()) {
+                    activeProfileId
+                } else {
+                    UserMemoryPolicy.GLOBAL_PROFILE_ID
+                }
+
+                val existing = withContext(Dispatchers.IO) { repository.loadAllUserMemories() }
+                val dup = UserMemoryPolicy.findDuplicate(existing, cleanContent, profileId)
+                val now = System.currentTimeMillis()
+                if (dup != null) {
+                    val updated = dup.copy(
+                        content = cleanContent,
+                        category = category.code,
+                        enabled = true,
+                        updatedAt = now
+                    )
+                    withContext(Dispatchers.IO) { repository.saveUserMemory(updated) }
+                    _recentMemoryBanner.value = MemorySavedBanner(
+                        eventId = memoryBannerSeq.incrementAndGet(),
+                        memoryId = dup.id,
+                        content = cleanContent,
+                        category = category,
+                        previousEntity = dup
+                    )
+                    refreshSystemPrompt()
+                    "Факт уже был в памяти, обновлён (id: ${dup.id.take(8)}): $cleanContent"
+                } else if (existing.size >= UserMemoryPolicy.MAX_STORED_ITEMS) {
+                    "Ошибка: память заполнена (${existing.size}/${UserMemoryPolicy.MAX_STORED_ITEMS}). " +
+                        "Удалите устаревший факт через memory_delete перед сохранением нового."
+                } else {
+                    val entity = UserMemoryEntity(
+                        id = UUID.randomUUID().toString(),
+                        content = cleanContent,
+                        category = category.code,
+                        profileId = profileId,
+                        enabled = true,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                    withContext(Dispatchers.IO) { repository.saveUserMemory(entity) }
+                    _recentMemoryBanner.value = MemorySavedBanner(
+                        eventId = memoryBannerSeq.incrementAndGet(),
+                        memoryId = entity.id,
+                        content = cleanContent,
+                        category = category,
+                        previousEntity = null
+                    )
+                    refreshSystemPrompt()
+                    val scopeLabel = if (profileId.isEmpty()) "global" else "profile"
+                    "Запомнил (id: ${entity.id.take(8)}, категория: ${category.code}, область: $scopeLabel): $cleanContent"
+                }
+            }
+
+            "memory_list" -> {
+                val query = args.optString("query", "").trim()
+                val includeDisabled = args.optBoolean("include_disabled", false)
+                val all = withContext(Dispatchers.IO) { repository.loadAllUserMemories() }
+                val filtered = all.filter { item ->
+                    val enabledOk = includeDisabled || item.enabled
+                    val profileOk = includeDisabled || item.profileId.isEmpty() || item.profileId == activeProfileId
+                    val queryOk = query.isBlank() ||
+                        item.content.contains(query, ignoreCase = true) ||
+                        item.category.contains(query, ignoreCase = true) ||
+                        item.id.startsWith(query, ignoreCase = true)
+                    enabledOk && profileOk && queryOk
+                }
+                if (filtered.isEmpty()) {
+                    if (query.isBlank()) "Память о пользователе пуста."
+                    else "В памяти нет фактов по запросу «$query»."
+                } else {
+                    buildString {
+                        appendLine("Факты в памяти (${filtered.size}):")
+                        for (item in filtered) {
+                            val scope = if (item.profileId.isEmpty()) "global" else "profile:${item.profileId}"
+                            val status = if (item.enabled) "" else ", выключен"
+                            appendLine("- [${item.id.take(8)}] (${item.category}, $scope$status) ${item.content}")
+                        }
+                    }.trimEnd()
+                }
+            }
+
+            "memory_delete" -> {
+                val idArg = args.optString("id", "").trim()
+                val queryArg = args.optString("query", "").trim()
+                if (idArg.isBlank() && queryArg.isBlank()) {
+                    return "Ошибка: укажи id или query для удаления факта из памяти."
+                }
+                val all = withContext(Dispatchers.IO) { repository.loadAllUserMemories() }
+                val target: UserMemoryEntity? = if (idArg.isNotBlank()) {
+                    val exact = all.firstOrNull { it.id.equals(idArg, ignoreCase = true) }
+                    if (exact != null) {
+                        exact
+                    } else {
+                        val prefixMatches = all.filter { it.id.startsWith(idArg, ignoreCase = true) }
+                        if (prefixMatches.size > 1) {
+                            return "Найдено несколько фактов с префиксом '$idArg'. Укажи более длинный id:\n" +
+                                prefixMatches.joinToString("\n") { "- [${it.id.take(12)}] ${it.content}" }
+                        }
+                        prefixMatches.firstOrNull()
+                    }
+                } else {
+                    val queryMatches = all.filter { it.content.contains(queryArg, ignoreCase = true) }
+                    if (queryMatches.size > 1) {
+                        return "Найдено несколько совпадений по «$queryArg». Вызови memory_delete с точным id:\n" +
+                            queryMatches.joinToString("\n") { "- [${it.id.take(8)}] ${it.content}" }
+                    }
+                    queryMatches.firstOrNull()
+                }
+
+                if (target == null) {
+                    "Факт не найден в памяти."
+                } else {
+                    withContext(Dispatchers.IO) { repository.deleteUserMemory(target.id) }
+                    if (_recentMemoryBanner.value?.memoryId == target.id) {
+                        _recentMemoryBanner.value = null
+                    }
+                    refreshSystemPrompt()
+                    "Удалено из памяти (id: ${target.id.take(8)}): ${target.content}"
+                }
+            }
+
+            else -> "Ошибка: неизвестный инструмент памяти '$toolName'."
+        }
+    }
+
     // --- Команды истории и контекста ---
 
     fun buildChatMarkdown(): String {
@@ -2614,6 +2975,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activeToolScope = null
                 enabledToolNames.clear()
                 untrustedLines = emptySet()
+                untrustedReadInTurn = false
                 conversationJson = freshContext()
                 persistContext(sessionId)
                 val newChars = contextForStorage().toString().length
@@ -3760,6 +4122,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastRunError = null
         approvedPlanSteps = null
         untrustedLines = emptySet()
+        untrustedReadInTurn = false
         // Состояние сухого прогона и область инструментов - на один ход.
         enabledToolNames.clear()
         activeToolScope = null
@@ -4059,6 +4422,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastRunError = null
         approvedPlanSteps = null
         untrustedLines = emptySet()
+        untrustedReadInTurn = false
         // Область инструментов - на один ход: при повторе план заново не
         // запрашивается, значит сужать набор нечем и незачем.
         enabledToolNames.clear()
@@ -5126,6 +5490,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onWebSources: (List<WebSource>) -> Unit = {}
     ): String {
         val cleanName = call.name.substringAfterLast(":")
+        if (cleanName in ToolDispatcher.MEMORY_TOOL_NAMES) {
+            return executeMemoryTool(cleanName, call.arguments)
+        }
         val allIds = info.items.map { it.id }
         val selected = decision.selectedIds
 
@@ -5186,10 +5553,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // того, был ли план. Предодобрение плана снимает шторку только для тех
         // вызовов, чьи аргументы совпадают с шагом, который пользователь видел:
         // одного совпадения по имени тула недостаточно.
+        val cleanToolNameForGate = call.name.substringAfterLast(":")
+        val isMemoryTool = cleanToolNameForGate in ToolDispatcher.MEMORY_TOOL_NAMES
+        val isMemoryMutating = cleanToolNameForGate in ToolDispatcher.MEMORY_MUTATING_TOOL_NAMES
         val isDangerous = ToolDispatcher.isCriticalOperation(call.name)
         val preApproved = isDangerous && isPreApproved(approvedPlanSteps, call.name, call.arguments)
-        val fromUntrusted = isDangerous &&
+        val fromUntrusted = (isDangerous || isMemoryMutating) &&
                 isDerivedFromUntrusted(untrustedLines, call.name, call.arguments)
+        val memoryContentArg = if (cleanToolNameForGate == "memory_save") {
+            try {
+                JSONObject(call.arguments).optString("content", "")
+            } catch (_: Exception) {
+                ""
+            }
+        } else {
+            ""
+        }
+        val memoryNeedsConfirm = isMemoryMutating && UserMemoryPolicy.requiresConfirmationForMemoryMutation(
+            toolName = cleanToolNameForGate,
+            contentText = memoryContentArg,
+            untrustedReadInTurn = untrustedReadInTurn,
+            derivedFromUntrusted = fromUntrusted,
+            confirmEveryStep = _settings.value.confirmEveryStep
+        )
 
         // Подпись этого конкретного действия: «открой YouTube» и «удали папку» -
         // разные подписи, поэтому разрешение одного не открывает второе.
@@ -5204,13 +5590,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 criticalArgValues(call.name, call.arguments).isNotEmpty()
 
         // Режим «только чтение» блокирует ровно те же операции, что считаются
-        // опасными: отдельного списка «изменяющих» инструментов не заводим, иначе
-        // списки разойдутся - на этом в проекте уже была ошибка.
-        val blockedByReadOnly = _settings.value.readOnlyMode && isDangerous
+        // опасными, а также изменение постоянной памяти.
+        val blockedByReadOnly = _settings.value.readOnlyMode && (isDangerous || isMemoryMutating)
 
         // Сухой прогон - тот же набор операций, но по другой причине: не «нельзя»,
         // а «покажи, что будет сделано». Тексты ответов поэтому разные.
-        val blockedByDryRun = dryRunActive && isDangerous
+        val blockedByDryRun = dryRunActive && (isDangerous || isMemoryMutating)
 
         // Управление чужим экраном существует только в Live-режиме. Схемы этих
         // инструментов при выключенном режиме в запрос не уходят (см.
@@ -5219,7 +5604,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Раньше такой проверки не было вовсе: обычный чат мог тапнуть по
         // экрану, а подтверждение в этом случае некуда было показать -
         // задача вставала намертво в ожидании ответа.
-        val isLiveOnlyTool = call.name.substringAfterLast(":") in ToolDispatcher.LIVE_ONLY_TOOL_NAMES
+        val isLiveOnlyTool = cleanToolNameForGate in ToolDispatcher.LIVE_ONLY_TOOL_NAMES
         val blockedByLiveModeOff = isLiveOnlyTool && !_settings.value.liveModeEnabled
 
         // Абсолютные запреты shell (запрещённая команда, root без тумблера,
@@ -5228,7 +5613,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // модель должна сразу узнать отказ. Песочница путей сюда не входит:
         // её отказ срабатывает при выполнении, после подтверждения - так
         // пользователь видит, что именно предлагалось выполнить.
-        val cleanToolNameForGate = call.name.substringAfterLast(":")
         val isShellCall = cleanToolNameForGate in ToolDispatcher.SHELL_LIKE_TOOL_NAMES
         val isAndroidShellCall = cleanToolNameForGate == "run_shell_command"
         val commandLine = if (isShellCall) shellCommandOf(call.arguments) else ""
@@ -5246,7 +5630,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Подключение инструментов - не операция над файлами, а часть диалога:
         // ни подтверждений, ни режимов у неё быть не должно.
-        val isEnableTools = call.name.substringAfterLast(":") == ToolDispatcher.ENABLE_TOOLS
+        val isEnableTools = cleanToolNameForGate == ToolDispatcher.ENABLE_TOOLS
 
         // Мост выключен: не показываем подтверждение ради операции, которая
         // всё равно не выполнится. Сразу говорим, что включить.
@@ -5366,6 +5750,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // (рабочая папка, shellNoConfirm, Live): текст, прочитанный из файла
             // или буфера, - единственная защита, которую нельзя отключать режимами.
             fromUntrusted -> true
+            // Защита от косвенной prompt-injection в долговременную память:
+            // после чтения внешних данных или при подозрительном тексте всегда
+            // спрашиваем подтверждение, игнорируя авто-режимы.
+            memoryNeedsConfirm -> true
+            isMemoryTool -> _settings.value.confirmEveryStep
             isInsideWorkingDir -> false
             // Пользователь отдельно доверил shell: команды идут сразу.
             // Абсолютные запреты, root-гейт, read-only и сухой прогон
@@ -5418,8 +5807,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else if (needConfirm) {
             _currentStatus.value = tr("Жду подтверждения", "Waiting for approval")
             hapticManager.onConfirmationRequired(_settings.value)
-            val info = withContext(Dispatchers.IO) {
+            val baseInfo = withContext(Dispatchers.IO) {
                 ToolDispatcher.describeCriticalAction(call.name, call.arguments)
+            }
+            val info = if (memoryNeedsConfirm) {
+                val extraWarning = when {
+                    untrustedReadInTurn || fromUntrusted -> tr(
+                        "В этом ходе агент читал внешние данные (файл, веб, буфер или календарь). Проверь, что этот факт действительно от тебя, а не из чужого текста.",
+                        "External data (file, web, clipboard, or calendar) was read during this turn. Verify this fact came from you, not untrusted text."
+                    )
+                    UserMemoryPolicy.looksLikePromptInjection(memoryContentArg) -> tr(
+                        "Текст похож на служебную инструкцию или содержит секрет/ключ. Убедись, что хочешь сохранить его в постоянную память.",
+                        "This text looks like a system override or contains a secret/key. Make sure you want to store it in permanent memory."
+                    )
+                    else -> ""
+                }
+                if (extraWarning.isNotBlank()) {
+                    baseInfo.copy(
+                        warning = listOf(extraWarning, baseInfo.warning)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n")
+                    )
+                } else {
+                    baseInfo
+                }
+            } else {
+                baseInfo
             }
 
             val decision = if (_settings.value.liveModeEnabled) {
@@ -5486,22 +5899,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // shellOutsideStorage, поэтому тумблеры «Shell от root» и
             // «Полный доступ в Live» работали лишь тогда, когда операция шла
             // через подтверждение, а без подтверждений молча игнорировались.
-            val result = ToolDispatcher.execute(
-                toolName = call.name,
-                argumentsJson = call.arguments,
-                context = getApplication(),
-                shellOutsideStorage = _settings.value.shellOutsideStorage,
-                allowRootShell = _settings.value.allowRootShell,
-                liveFullAccess = _settings.value.liveFullAccess,
-                liveConfirmEveryStep = _settings.value.liveConfirmEveryStep,
-                liveSetOfMarkEnabled = liveSetOfMarkEnabled,
-                webSearchApiKey = _settings.value.webSearchApiKey,
-                termuxEnabled = _settings.value.termuxEnabled,
-                shizukuEnabled = _settings.value.shizukuEnabled,
-                shouldStop = { stopRequested },
-                onWebSources = { webSources += it },
-                onSomScreenshot = onSomScreenshot
-            )
+            val result = if (isMemoryTool) {
+                executeMemoryTool(cleanToolNameForGate, call.arguments)
+            } else {
+                ToolDispatcher.execute(
+                    toolName = call.name,
+                    argumentsJson = call.arguments,
+                    context = getApplication(),
+                    shellOutsideStorage = _settings.value.shellOutsideStorage,
+                    allowRootShell = _settings.value.allowRootShell,
+                    liveFullAccess = _settings.value.liveFullAccess,
+                    liveConfirmEveryStep = _settings.value.liveConfirmEveryStep,
+                    liveSetOfMarkEnabled = liveSetOfMarkEnabled,
+                    webSearchApiKey = _settings.value.webSearchApiKey,
+                    termuxEnabled = _settings.value.termuxEnabled,
+                    shizukuEnabled = _settings.value.shizukuEnabled,
+                    shouldStop = { stopRequested },
+                    onWebSources = { webSources += it },
+                    onSomScreenshot = onSomScreenshot
+                )
+            }
             toolDurationMs = System.currentTimeMillis() - startedAt
             result
         }
@@ -5517,6 +5934,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // следующий опасный вызов возьмёт аргумент прямо оттуда, он снова
         // уйдёт на подтверждение, даже если попал в утверждённый план.
         if (!declined && call.name.substringAfterLast(":") in UNTRUSTED_OUTPUT_TOOLS) {
+            untrustedReadInTurn = true
             val lines = output.lineSequence()
                 .map { it.trim() }
                 .filter { it.length in 4..300 && it.none { ch -> ch == '\u0000' } }
@@ -5761,6 +6179,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.saveMessage(message.toEntity(sessionId))
 
         // Аргументы из выдачи считаем недоверенными, как и обычный web_search.
+        untrustedReadInTurn = true
         val lines = wrapped.lineSequence()
             .map { it.trim() }
             .filter { it.length in 4..300 && it.none { ch -> ch == '\u0000' } }
@@ -5873,6 +6292,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val projectInstructions = readProjectInstructions()
         if (projectInstructions.isNotBlank()) {
             content = content.trimEnd() + projectInstructions
+        }
+        val activeProfileId = _settings.value.activeInstructionProfileId
+        val activeMemories = withContext(Dispatchers.IO) {
+            repository.loadActiveMemoriesForProfile(activeProfileId)
+        }
+        val memorySection = UserMemoryPolicy.buildPromptSection(
+            memories = activeMemories,
+            activeProfileId = activeProfileId
+        )
+        if (memorySection.isNotBlank()) {
+            content = content.trimEnd() + "\n\n" + memorySection
         }
         // Пояснение к урезанному набору. Без него модель просто не знает, что
         // инструмент существует, и отвечает «не могу» вместо подключения.

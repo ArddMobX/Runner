@@ -1013,6 +1013,61 @@ object ToolDispatcher {
             required = listOf("setting", "value")
         ))
 
+        // 18h. memory_save
+        tools.put(createToolFunction(
+            name = "memory_save",
+            description = "Сохраняет устойчивый факт о пользователе в долговременную память (предпочтения, пути к папкам, " +
+                    "стиль ответов, постоянные проекты), чтобы помнить его в следующих чатах. " +
+                    "НЕ сохраняй пароли, API-ключи и одноразовые задачи.",
+            properties = JSONObject().apply {
+                put("content", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Короткий чёткий факт (до 280 символов), например: 'Бэкапы храню в Documents/Backup'.")
+                })
+                put("category", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Категория: general, preference, path, profile или project (по умолчанию general).")
+                })
+                put("scope", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Область: global (для всех профилей, по умолчанию) или profile (только для текущего профиля инструкций).")
+                })
+            },
+            required = listOf("content")
+        ))
+
+        // 18i. memory_list
+        tools.put(createToolFunction(
+            name = "memory_list",
+            description = "Возвращает список сохранённых фактов из памяти о пользователе с их ID, категориями и областью.",
+            properties = JSONObject().apply {
+                put("query", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Необязательный фильтр по тексту или категории.")
+                })
+                put("include_disabled", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "Включать ли временно выключенные факты (по умолчанию false).")
+                })
+            }
+        ))
+
+        // 18j. memory_delete
+        tools.put(createToolFunction(
+            name = "memory_delete",
+            description = "Удаляет устаревший или ненужный факт из памяти о пользователе по его ID (или уникальному фрагменту текста).",
+            properties = JSONObject().apply {
+                put("id", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "ID факта (можно короткий префикс из memory_list или системного промпта).")
+                })
+                put("query", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Альтернатива id: фрагмент текста факта (удалится только при единственном совпадении).")
+                })
+            }
+        ))
+
         // 19. ui_inspect
         tools.put(createToolFunction(
             name = "ui_inspect",
@@ -1257,7 +1312,23 @@ object ToolDispatcher {
         "calendar_create_event",
         "device_status",
         "media_control",
-        "set_device_setting"
+        "set_device_setting",
+        "memory_save",
+        "memory_list",
+        "memory_delete"
+    )
+
+    /** Инструменты долговременной памяти о пользователе (обрабатываются в MainViewModel через Room). */
+    val MEMORY_TOOL_NAMES: Set<String> = setOf(
+        "memory_save",
+        "memory_list",
+        "memory_delete"
+    )
+
+    /** Изменяющие операции памяти (блокируются в read-only / dry-run, при untrusted требуют подтверждения). */
+    val MEMORY_MUTATING_TOOL_NAMES: Set<String> = setOf(
+        "memory_save",
+        "memory_delete"
     )
 
     /**
@@ -4886,6 +4957,31 @@ object ToolDispatcher {
                     warning = tr("Агент изменит системный параметр устройства.", "The agent will change a system device setting.")
                 )
             }
+            "memory_save" -> {
+                val content = args.optString("content", "").trim()
+                val scope = args.optString("scope", "global").trim()
+                CriticalActionInfo(
+                    title = tr("Запись в память о пользователе", "Save to user memory"),
+                    details = content.ifBlank { tr("(пусто)", "(empty)") },
+                    warning = tr(
+                        "Факт попадёт в системный промпт будущих чатов (область: $scope). Подтвердите, если доверяете этому тексту.",
+                        "This fact will be included in future chat system prompts (scope: $scope). Approve only if you trust this text."
+                    )
+                )
+            }
+            "memory_delete" -> {
+                val id = args.optString("id", "").trim()
+                val query = args.optString("query", "").trim()
+                val target = id.ifBlank { query.ifBlank { tr("не указано", "not specified") } }
+                CriticalActionInfo(
+                    title = tr("Удаление факта из памяти", "Delete memory fact"),
+                    details = target,
+                    warning = tr(
+                        "Агент удалит сохранённый факт из долговременной памяти.",
+                        "The agent will remove a saved fact from long-term memory."
+                    )
+                )
+            }
             // Действия на чужом экране. Заголовок и детали важны: это
             // единственное, что пользователь видит перед тапом в чужом
             // приложении, где никакой корзины и отмены не существует.
@@ -5123,6 +5219,13 @@ object ToolDispatcher {
                 if (setting.isNotBlank()) tr("Меняю настройку $setting", "Changing setting $setting")
                 else tr("Меняю настройку устройства", "Changing device setting")
             }
+            "memory_save" -> {
+                val content = args.optString("content", "").trim()
+                if (content.isNotBlank()) tr("Запоминаю: ${content.take(36)}", "Remembering: ${content.take(36)}")
+                else tr("Сохраняю факт в память", "Saving fact to memory")
+            }
+            "memory_list" -> tr("Читаю память о пользователе", "Reading user memory")
+            "memory_delete" -> tr("Удаляю факт из памяти", "Removing fact from memory")
             "run_shell_command" -> {
                 val command = args.optString("command", "").trim()
                 if (command.isNotBlank()) tr("Выполняю: ${compactShellCommand(command)}", "Running: ${compactShellCommand(command)}")
