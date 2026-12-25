@@ -177,6 +177,7 @@ enum class SettingsInitialSection {
     COMMANDS,
     MACROS,
     MEMORY,
+    MCP,
     PROFILES,
     TRASH,
     USAGE
@@ -192,6 +193,7 @@ internal sealed interface SettingsRoute {
     data object Commands : SettingsRoute
     data object Macros : SettingsRoute
     data object Memory : SettingsRoute
+    data object Mcp : SettingsRoute
     data object Access : SettingsRoute
     data object Security : SettingsRoute
     data object Appearance : SettingsRoute
@@ -221,6 +223,7 @@ internal fun buildInitialSettingsStack(
     initialSection == SettingsInitialSection.COMMANDS -> listOf(SettingsRoute.Commands)
     initialSection == SettingsInitialSection.MACROS -> listOf(SettingsRoute.Macros)
     initialSection == SettingsInitialSection.MEMORY -> listOf(SettingsRoute.Memory)
+    initialSection == SettingsInitialSection.MCP -> listOf(SettingsRoute.Mcp)
     initialSection == SettingsInitialSection.PROFILES -> listOf(SettingsRoute.AgentBehavior)
     initialSection == SettingsInitialSection.TRASH -> listOf(SettingsRoute.Trash)
     initialSection == SettingsInitialSection.USAGE -> listOf(SettingsRoute.Usage)
@@ -269,6 +272,7 @@ fun SettingsScreen(
         SettingsRoute.Commands -> tr("Свои команды", "Custom commands")
         SettingsRoute.Macros -> tr("Макросы", "Macros")
         SettingsRoute.Memory -> tr("Память о пользователе", "User memory")
+        SettingsRoute.Mcp -> tr("MCP-серверы", "MCP servers")
         SettingsRoute.Access -> tr("Доступы", "Permissions")
         SettingsRoute.Security -> tr("Безопасность", "Security")
         SettingsRoute.Appearance -> tr("Внешний вид", "Appearance")
@@ -376,6 +380,7 @@ fun SettingsScreen(
                         onRunStarted = onBackClick
                     )
                     SettingsRoute.Memory -> MemoryScreen(viewModel)
+                    SettingsRoute.Mcp -> McpScreen(viewModel)
 
                     SettingsRoute.Access -> AccessSettings(viewModel, onOpenStorageSettings, onOpenAppSettings)
 
@@ -432,6 +437,10 @@ private fun SettingsRoot(
     val customCommands by viewModel.customCommands.collectAsState()
     val uiMacros by viewModel.uiMacros.collectAsState()
     val userMemories by viewModel.userMemories.collectAsState()
+    val mcpServers by viewModel.mcpServers.collectAsState()
+    val mcpActiveToolCount = remember(mcpServers) {
+        mcpServers.filter { it.enabled }.sumOf { it.tools.size }
+    }
     val context = LocalContext.current
 
     var searchQuery by remember { mutableStateOf("") }
@@ -614,6 +623,21 @@ private fun SettingsRoot(
             keywords = "память факты предпочтения запомнить memory remember facts profile",
             icon = RunnerIcons.Psychology,
             route = SettingsRoute.Memory
+        ),
+        SearchableSetting(
+            title = tr("MCP-серверы", "MCP servers"),
+            section = tr("Агент", "Agent"),
+            description = if (mcpServers.isEmpty()) {
+                tr("Внешние инструменты по HTTP/SSE", "External HTTP/SSE tool servers")
+            } else {
+                tr(
+                    "Серверов: ${mcpServers.size} · Инструментов: $mcpActiveToolCount",
+                    "Servers: ${mcpServers.size} · Tools: $mcpActiveToolCount"
+                )
+            },
+            keywords = "mcp мцп серверы инструменты tools sse http context7 home assistant n8n",
+            icon = RunnerIcons.Functions,
+            route = SettingsRoute.Mcp
         ),
         SearchableSetting(
             title = tr("Разрешения и доступы", "Permissions & access"),
@@ -1119,6 +1143,20 @@ private fun SettingsRoot(
                 },
                 onClick = { onNavigate(SettingsRoute.Memory) },
                 icon = RunnerIcons.Psychology
+            )
+            SettingsDivider()
+            SettingsRow(
+                label = tr("MCP-серверы", "MCP servers"),
+                value = if (mcpServers.isEmpty()) {
+                    tr("Не подключены", "None")
+                } else {
+                    tr(
+                        "Серверов: ${mcpServers.size} · Инстр.: $mcpActiveToolCount",
+                        "Servers: ${mcpServers.size} · Tools: $mcpActiveToolCount"
+                    )
+                },
+                onClick = { onNavigate(SettingsRoute.Mcp) },
+                icon = RunnerIcons.Functions
             )
         }
 

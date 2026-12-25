@@ -9,11 +9,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.content.ContextCompat
+import com.runner.app.data.McpProtocol
+import com.runner.app.data.McpToolRegistry
 import com.runner.app.data.WebSource
 import com.runner.app.util.AppLocale
 import com.runner.app.util.ContactManager
 import com.runner.app.util.CrashReportManager
 import com.runner.app.util.PluralUtils
+import com.runner.app.util.SecretRedactor
 import com.runner.app.util.SetOfMarkOverlay
 import com.runner.app.util.tr
 import android.os.Build
@@ -1404,6 +1407,9 @@ object ToolDispatcher {
             if (names != null && name !in names) continue
             filtered.put(item)
         }
+        for (mcpTool in McpToolRegistry.activeToolSchemas(names)) {
+            filtered.put(mcpTool)
+        }
         if (names != null && ENABLE_TOOLS in names) filtered.put(createEnableToolsSchema())
         return filtered
     }
@@ -1436,7 +1442,8 @@ object ToolDispatcher {
 
     /** Сколько настоящих инструментов доступно в текущем режиме. */
     fun availableToolCount(liveMode: Boolean = false): Int =
-        ALL_TOOL_NAMES.count { liveMode || it !in LIVE_ONLY_TOOL_NAMES }
+        ALL_TOOL_NAMES.count { liveMode || it !in LIVE_ONLY_TOOL_NAMES } +
+            McpToolRegistry.activeTools().size
 
     private fun createEnableToolsSchema(): JSONObject = createToolFunction(
         name = ENABLE_TOOLS,
@@ -1476,6 +1483,13 @@ object ToolDispatcher {
             if (name.isBlank() || name in active) continue
             if (!liveMode && name in LIVE_ONLY_TOOL_NAMES) continue
             rest.add("$name — ${firstSentence(function.optString("description"))}")
+        }
+        for (reg in McpToolRegistry.activeTools()) {
+            if (reg.qualifiedName in active) continue
+            val desc = reg.tool.description.ifBlank {
+                tr("Инструмент MCP (${reg.server.name})", "MCP tool (${reg.server.name})")
+            }
+            rest.add("${reg.qualifiedName} — [MCP: ${reg.server.name}] ${firstSentence(desc)}")
         }
 
         return buildString {
@@ -4689,6 +4703,9 @@ object ToolDispatcher {
 
     fun isCriticalOperation(toolName: String): Boolean {
         val cleanToolName = toolName.substringAfterLast(":")
+        McpToolRegistry.resolve(cleanToolName)?.let { reg ->
+            return McpProtocol.requiresConfirmation(reg.server, reg.tool)
+        }
         return cleanToolName in DANGEROUS_OPERATIONS
     }
 
@@ -4698,6 +4715,49 @@ object ToolDispatcher {
             if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
         } catch (e: Exception) {
             JSONObject()
+        }
+
+        McpToolRegistry.resolve(cleanToolName)?.let { reg ->
+            val desc = reg.tool.description.trim()
+            val details = buildString {
+                append(tr("Сервер: ", "Server: "))
+                append(reg.server.name)
+                if (reg.server.hostLabel.isNotBlank()) {
+                    append(" (").append(reg.server.hostLabel).append(')')
+                }
+                append('\n')
+                append(tr("Инструмент: ", "Tool: "))
+                append(reg.tool.name)
+                if (desc.isNotBlank()) {
+                    append('\n').append(desc.take(260))
+                }
+            }
+            val preview = try {
+                if (args.length() > 0) {
+                    SecretRedactor.redact(args.toString(2)).take(1200)
+                } else {
+                    ""
+                }
+            } catch (_: Exception) {
+                SecretRedactor.redact(argsJson).take(1200)
+            }
+            val warning = if (reg.tool.annotations.destructiveHint) {
+                tr(
+                    "MCP-сервер пометил этот инструмент как разрушительный (destructive). Вызов может изменить или удалить внешние данные.",
+                    "The MCP server marked this tool as destructive. Calling it may modify or delete external data."
+                )
+            } else {
+                tr(
+                    "Вызов отправит запрос на внешний MCP-сервер «${reg.server.name}». Проверьте параметры перед подтверждением.",
+                    "This call will send a request to external MCP server \"${reg.server.name}\". Review the arguments before approving."
+                )
+            }
+            return CriticalActionInfo(
+                title = "MCP · ${reg.server.name}: ${reg.tool.name}",
+                details = details,
+                warning = warning,
+                preview = preview
+            )
         }
 
         return when (cleanToolName) {
@@ -5104,6 +5164,9 @@ object ToolDispatcher {
     /** Человеческое название действия в настоящем времени: «Сканирую Download». */
     fun actionTitle(toolName: String, argsJson: String): String {
         val cleanToolName = toolName.substringAfterLast(":")
+        McpToolRegistry.resolve(cleanToolName)?.let { reg ->
+            return "MCP · ${reg.server.name}: ${reg.tool.name}"
+        }
         val args = try {
             if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
         } catch (e: Exception) {

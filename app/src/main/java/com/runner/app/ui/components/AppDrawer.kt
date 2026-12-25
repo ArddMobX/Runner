@@ -166,10 +166,12 @@ fun AppDrawerContent(
     activeProfileBadge: String? = null,
     macrosCount: Int = 0,
     memoryCount: Int = 0,
+    mcpToolsCount: Int = 0,
     trashCount: Int = 0,
     onOpenCommands: () -> Unit = {},
     onOpenMacros: () -> Unit = {},
     onOpenMemory: () -> Unit = {},
+    onOpenMcp: () -> Unit = {},
     onOpenProfiles: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onOpenUsage: () -> Unit = {},
@@ -287,6 +289,15 @@ fun AppDrawerContent(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenMemory()
+                        }
+                    )
+                    DrawerShortcutRow(
+                        icon = RunnerIcons.Functions,
+                        label = tr("MCP-серверы", "MCP servers"),
+                        badge = if (mcpToolsCount > 0) mcpToolsCount.toString() else null,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenMcp()
                         }
                     )
                     DrawerShortcutRow(
