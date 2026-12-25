@@ -39,8 +39,10 @@ import com.runner.app.data.ColorSource
 import com.runner.app.data.ConnectionTestResult
 import com.runner.app.data.FileChange
 import com.runner.app.data.FileChangeKind
+import com.runner.app.data.FreeApiGentlePolicy
 import com.runner.app.data.GenerationMetrics
 import com.runner.app.data.KeyRotationMode
+import com.runner.app.data.LocalEndpointPolicy
 import com.runner.app.data.MacroCompiler
 import com.runner.app.data.MacroStep
 import com.runner.app.data.MacroStore
@@ -92,6 +94,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -1255,7 +1258,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val settings = _settings.value
         val provider = activeProvider.value
         val model = provider?.activeModel.orEmpty()
-        val hasProvider = provider != null && provider.apiKey.isNotBlank() && model.isNotBlank()
+        val hasProvider = provider != null && provider.isReady && model.isNotBlank() &&
+            !FreeApiGentlePolicy.shouldSkipBackgroundCalls(settings, provider)
         if (!VoiceManager.shouldPolishVoiceTranscript(rawFinal, settings.voicePolishWithModel, hasProvider)) {
             return
         }
@@ -1356,7 +1360,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val existingSlugs = macroStore.all().map { it.commandName }.toSet()
         val activeProv = activeProvider.value
         val model = activeProv?.activeModel?.trim().orEmpty()
-        if (activeProv == null || activeProv.apiKey.isBlank() || model.isEmpty()) {
+        if (activeProv == null || !activeProv.isReady || model.isEmpty()) {
             onResult(MacroCompiler.buildDeterministicFallback(rawSteps, userHint, existingSlugs), false)
             return
         }
@@ -1528,7 +1532,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     is MacroPlayResult.NeedsSelfHealing -> {
                         val prov = activeProvider.value
-                        val canHealWithLlm = prov != null && prov.apiKey.isNotBlank() && prov.activeModel.isNotBlank()
+                        val canHealWithLlm = prov != null && prov.isReady && prov.activeModel.isNotBlank()
                         if (canHealWithLlm) {
                             appendSystemInfo(
                                 tr(
@@ -2814,7 +2818,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val provider = activeProvider.value
-        if (provider == null || provider.apiKey.isBlank()) {
+        if (provider == null || !provider.isReady) {
             appendSystemInfo(
                 tr(
                     "Ключ провайдера не задан, сжать контекст не получится.",
@@ -3027,7 +3031,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val provider = activeProvider.value
-        if (provider == null || provider.apiKey.isBlank()) {
+        if (provider == null || !provider.isReady) {
             appendSystemInfo(
                 tr(
                     "Ключ провайдера не задан, не удалось подготовить сводку для нового чата.",
@@ -3452,6 +3456,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setFreeApiGentleMode(enabled: Boolean) {
+        updateAppSettings {
+            copy(freeApiGentleMode = enabled)
+        }
+    }
+
     fun toggleProviderInFallback(providerId: String, included: Boolean) {
         updateAppSettings {
             val updatedExcluded = if (included) {
@@ -3604,10 +3614,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         triedKeyFingerprints: Set<String> = emptySet(),
         advanceRoundRobin: Boolean = true
     ): String? {
-        val keys = provider.allApiKeys
-        if (keys.isEmpty()) return null
         if (model.isNotBlank() && RateLimitStore.hasGlobalModelCooldown(provider.id, model)) {
             return null
+        }
+        val keys = provider.allApiKeys
+        if (keys.isEmpty()) {
+            return if (provider.allowsEmptyApiKey) "" else null
         }
         val blocked = HashSet<String>().apply {
             addAll(RateLimitStore.activeKeyCooldownFingerprints(provider.id))
@@ -3803,7 +3815,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         apiKey: String,
         onResult: (String) -> Unit = {}
     ) {
-        if (baseUrl.isBlank() || apiKey.isBlank()) {
+        val isLocal = LocalEndpointPolicy.isLocalOrLanUrl(baseUrl)
+        if (baseUrl.isBlank() || (apiKey.isBlank() && !isLocal)) {
             onResult(tr("Нужны Base URL и API-ключ", "Base URL and API key are required"))
             return
         }
@@ -4303,7 +4316,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hapticManager.onSendMessage(_settings.value)
 
         val provider = activeProvider.value
-        if (provider == null || provider.apiKey.isBlank()) {
+        if (provider == null || !provider.isReady) {
             appendSystemInfo(
                 tr(
                     "Не задан API-ключ провайдера. Добавьте его в настройках, иначе модель не ответит.",
@@ -4519,7 +4532,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     shouldPlan(effectiveText)
                 }
+                val skipPlanForGentle = FreeApiGentlePolicy.shouldSkipAutoPlanning(
+                    settings = _settings.value,
+                    provider = provider,
+                    forcePlan = forcePlan
+                )
                 val planNote = if (shouldRequestPlan &&
+                    !skipPlanForGentle &&
                     (forcePlan || (!dryRunActive && _settings.value.planningEnabled))
                 ) {
                     requestPlanApproval(sessionId, provider, model)
@@ -4633,7 +4652,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (target.role != MessageRole.USER) return
 
         val provider = activeProvider.value
-        if (provider == null || provider.apiKey.isBlank()) {
+        if (provider == null || !provider.isReady) {
             appendSystemInfo(
                 tr(
                     "Не задан API-ключ провайдера. Добавьте его в настройках, иначе модель не ответит.",
@@ -5315,6 +5334,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )?.let { activeKey = it }
             }
 
+            val pacingDelayMs = FreeApiGentlePolicy.stepPacingDelayMillis(currentSettings, activeProvider, step)
+            if (pacingDelayMs > 0L && !stopRequested) {
+                val secs = ((pacingDelayMs + 500L) / 1000L).coerceAtLeast(1L)
+                _currentStatus.value = tr(
+                    "Щадящий режим · пауза ~${secs} с перед шагом $step…",
+                    "Gentle mode · pausing ~${secs}s before step $step…"
+                )
+                var remaining = pacingDelayMs
+                while (remaining > 0L && !stopRequested) {
+                    val chunk = minOf(remaining, 200L)
+                    delay(chunk)
+                    remaining -= chunk
+                }
+                if (stopRequested) break
+            }
+
             val triedProviderIds = LinkedHashSet<String>()
             val triedModelsGloballyByProvider = HashMap<String, MutableSet<String>>()
             val triedKeysWideByProvider = HashMap<String, MutableSet<String>>()
@@ -5374,6 +5409,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 metrics = GenerationMetrics()
                 val modelStartedAt = System.currentTimeMillis()
+                val effectiveMaxTokens = FreeApiGentlePolicy.effectiveMaxOutputTokens(currentSettings, activeProvider)
+                val effectiveContextBudget = FreeApiGentlePolicy.effectiveContextBudgetChars(currentSettings, activeProvider)
 
                 val attemptResult = apiClient.sendChatCompletion(
                     baseUrl = activeProvider.baseUrl,
@@ -5385,7 +5422,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     responseTimeoutSeconds = currentSettings.responseTimeoutSeconds,
                     customHeaders = currentSettings.customHeaders,
                     temperature = currentSettings.temperature.toDouble(),
-                    maxTokens = currentSettings.maxOutputTokens,
+                    maxTokens = effectiveMaxTokens,
                     streaming = true,
                     listener = object : OpenAIClient.StreamListener {
                         override fun onTextDelta(delta: String) {
@@ -5415,7 +5452,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     },
                     metrics = metrics,
-                    contextBudgetChars = currentSettings.contextBudgetChars,
+                    contextBudgetChars = effectiveContextBudget,
                     // Тип провайдера и признак официального хоста DeepSeek: от них
                     // зависит, какие необязательные поля запроса безопасно слать.
                     providerKind = activeProvider.kind,
@@ -7047,7 +7084,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val planTools = approvedPlanSteps?.map { it.tool }.orEmpty().toSet()
-        if (!_settings.value.pruneTools || planTools.isEmpty()) {
+        val gentleActive = activeProvider.value?.let {
+            FreeApiGentlePolicy.appliesTo(_settings.value, it)
+        } ?: false
+        val pruneActive = _settings.value.pruneTools || gentleActive
+        if (!pruneActive || (planTools.isEmpty() && !gentleActive)) {
             activeToolScope = null
             return
         }

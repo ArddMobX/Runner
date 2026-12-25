@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Разрешает cleartext HTTP, чтобы пользователь мог подключать локальные
+    и LAN-серверы (Ollama, LM Studio, llama.cpp в Termux, домашний ПК по Wi-Fi
+    или Tailscale, например http://127.0.0.1:11434/v1 и http://192.168.x.x:1234/v1).
+    Для всех публичных доменов UrlSanitizer по умолчанию принудительно использует HTTPS.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

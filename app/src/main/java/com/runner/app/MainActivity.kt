@@ -379,8 +379,8 @@ fun AppNavigation(viewModel: MainViewModel) {
         }
     }
 
-    // Мастер первого запуска: показываем только когда нет ни одного ключа.
-    val hasConfiguredProvider = providers.any { it.apiKey.isNotBlank() }
+    // Мастер первого запуска: показываем только когда нет ни одного настроенного провайдера.
+    val hasConfiguredProvider = providers.any { it.isReady }
     var onboardingVisible by remember { mutableStateOf(false) }
     LaunchedEffect(
         appSettings.disclaimerAccepted,
@@ -399,7 +399,7 @@ fun AppNavigation(viewModel: MainViewModel) {
             onDone = {
                 onboardingVisible = false
                 viewModel.updateAppSettings { copy(onboardingCompleted = true) }
-                if (providers.none { it.apiKey.isNotBlank() }) {
+                if (providers.none { it.isReady }) {
                     Toast.makeText(
                         context,
                         tr("Ключ можно добавить позже в настройках", "You can add an API key later in Settings"),

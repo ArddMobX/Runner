@@ -62,6 +62,25 @@ object ModelRecommendations {
             "moonshotai/Kimi-K3.1-Pro",
             "openai/gpt-oss-120b"
         )
+        "cerebras" -> listOf(
+            "qwen-3-32b",
+            "llama-3.3-70b",
+            "llama3.1-8b"
+        )
+        "mistral" -> listOf(
+            "mistral-small-latest",
+            "mistral-medium-latest",
+            "codestral-latest"
+        )
+        "nvidia" -> listOf(
+            "meta/llama-3.3-70b-instruct",
+            "qwen/qwen2.5-coder-32b-instruct",
+            "deepseek-ai/deepseek-r1"
+        )
+        "huggingface" -> listOf(
+            "Qwen/Qwen2.5-72B-Instruct",
+            "meta-llama/Llama-3.3-70B-Instruct"
+        )
         else -> emptyList()
     }
 

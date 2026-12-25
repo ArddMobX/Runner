@@ -457,8 +457,8 @@ private fun SettingsRoot(
             title = tr("Провайдеры и ключи", "Providers & keys"),
             section = tr("Провайдеры", "Providers"),
             description = tr(
-                "Ключей: ${providers.count { it.apiKey.isNotBlank() }} · Активен: ${activeProvider?.name ?: "не выбран"}",
-                "Keys: ${providers.count { it.apiKey.isNotBlank() }} · Active: ${activeProvider?.name ?: "none"}"
+                "Готово: ${providers.count { it.isReady }} · Активен: ${activeProvider?.name ?: "не выбран"}",
+                "Ready: ${providers.count { it.isReady }} · Active: ${activeProvider?.name ?: "none"}"
             ),
             icon = RunnerIcons.VpnKey,
             route = SettingsRoute.Providers
@@ -481,6 +481,17 @@ private fun SettingsRoot(
                 tr("Выключено · переключение при сбое", "Off · switch on failure")
             },
             icon = RunnerIcons.Refresh,
+            route = SettingsRoute.Providers
+        ),
+        SearchableSetting(
+            title = tr("Щадящий режим для бесплатных API", "Free API gentle mode"),
+            section = tr("Провайдеры", "Providers"),
+            description = if (appSettings.freeApiGentleMode) {
+                tr("Включён · экономия RPM и TPM", "Enabled · saves RPM and TPM")
+            } else {
+                tr("Выключен · обычные лимиты запросов", "Off · standard request limits")
+            },
+            icon = RunnerIcons.Tune,
             route = SettingsRoute.Providers
         ),
         SearchableSetting(
@@ -1007,12 +1018,12 @@ private fun SettingsRoot(
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.lg)) {
             // Обзор: только статусы и короткие переходы, без простыни тумблеров.
             SettingsGroup(tr("Провайдеры", "Providers")) {
-            val keysCount = providers.count { it.apiKey.isNotBlank() }
+            val readyCount = providers.count { it.isReady }
             SettingsRow(
                 label = tr("Провайдеры и ключи", "Providers & keys"),
                 value = tr(
-                    "Ключей: $keysCount · Активен: ${activeProvider?.name ?: "не выбран"}",
-                    "Keys: $keysCount · Active: ${activeProvider?.name ?: "none"}"
+                    "Готово: $readyCount · Активен: ${activeProvider?.name ?: "не выбран"}",
+                    "Ready: $readyCount · Active: ${activeProvider?.name ?: "none"}"
                 ),
                 onClick = { onNavigate(SettingsRoute.Providers) },
                 icon = RunnerIcons.VpnKey
@@ -2843,7 +2854,7 @@ private fun ProvidersList(
                                 fontWeight = FontWeight.Medium
                             )
                         }
-                    } else if (provider.apiKey.isBlank()) {
+                    } else if (!provider.isReady) {
                         Box(
                             modifier = Modifier
                                 .clip(RunnerShapes.tiny)
@@ -2858,6 +2869,24 @@ private fun ProvidersList(
                                 text = tr("Не настроен", "Not set up"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = TypeScale.caption
+                            )
+                        }
+                    } else if (provider.isLocalEndpoint) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RunnerShapes.tiny)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                                .border(
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                                    RunnerShapes.tiny
+                                )
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = tr("Локальный", "Local"),
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = TypeScale.caption,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -2914,9 +2943,11 @@ private fun ProvidersList(
 
         AutoFallbackSettingsCard(viewModel = viewModel)
 
+        FreeApiGentleModeCard(viewModel = viewModel)
+
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = tr("Готовые пресеты", "Presets"),
+            text = tr("Готовые пресеты (локальные и бесплатные)", "Presets (local & free tiers)"),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = TypeScale.caption,
             fontWeight = FontWeight.Medium,
@@ -2930,6 +2961,12 @@ private fun ProvidersList(
         ) {
             ProviderStore.PRESETS.forEach { preset ->
                 val alreadyAdded = providers.any { it.baseUrl == preset.baseUrl || it.id == preset.id }
+                val category = ProviderStore.presetCategory(preset)
+                val badgeText = when (category) {
+                    ProviderStore.PresetCategory.LOCAL -> tr("Локально", "Local")
+                    ProviderStore.PresetCategory.FREE_TIER -> "Free"
+                    ProviderStore.PresetCategory.CLOUD -> null
+                }
                 Box(
                     modifier = Modifier
                         .clip(RunnerShapes.small)
@@ -2960,14 +2997,81 @@ private fun ProvidersList(
                         }
                         .padding(horizontal = 11.dp, vertical = 7.dp)
                 ) {
-                    Text(
-                        text = preset.name,
-                        color = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-                        fontSize = TypeScale.caption,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = preset.name,
+                            color = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                            fontSize = TypeScale.caption,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (badgeText != null) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RunnerShapes.tiny)
+                                    .background(
+                                        if (category == ProviderStore.PresetCategory.LOCAL) {
+                                            StatusSuccess.copy(alpha = 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        }
+                                    )
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    color = if (category == ProviderStore.PresetCategory.LOCAL) {
+                                        StatusSuccess
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    fontSize = TypeScale.micro,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FreeApiGentleModeCard(viewModel: MainViewModel) {
+    val appSettings by viewModel.settings.collectAsState()
+    SettingsGroup(tr("Экономия лимитов", "Rate-limit saver")) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { viewModel.setFreeApiGentleMode(!appSettings.freeApiGentleMode) }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = tr("Щадящий режим для бесплатных API", "Free API gentle mode"),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = TypeScale.body,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = tr(
+                        "Пропускает лишний авто-план, ужимает контекст (24K) и схемы инструментов, делает короткую паузу между шагами. На локальные серверы не влияет.",
+                        "Skips extra auto-planning, caps context (24K) and tool schemas, and paces multi-step loops. Does not slow down local servers."
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption,
+                    lineHeight = 16.sp
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = appSettings.freeApiGentleMode,
+                onCheckedChange = { viewModel.setFreeApiGentleMode(it) },
+                colors = runnerSwitchColors()
+            )
         }
     }
 }

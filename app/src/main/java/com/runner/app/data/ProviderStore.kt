@@ -75,8 +75,17 @@ data class Provider(
         return if (idx >= 0) idx + 1 else 1
     }
 
-    /** Хотя бы один ключ и Base URL заданы — провайдера можно использовать. */
-    val isReady: Boolean get() = allApiKeys.isNotEmpty() && baseUrl.isNotBlank()
+    /** Адрес ведёт на локальный или LAN-сервер (Ollama, LM Studio, llama.cpp / Termux и т.п.). */
+    val isLocalEndpoint: Boolean get() = LocalEndpointPolicy.isLocalOrLanUrl(baseUrl)
+
+    /** Для локальных/LAN серверов API-ключ необязателен. */
+    val allowsEmptyApiKey: Boolean get() = isLocalEndpoint
+
+    /** Задан API-ключ либо локальный адрес, которому ключ не требуется. */
+    val hasCredentials: Boolean get() = allApiKeys.isNotEmpty() || allowsEmptyApiKey
+
+    /** Провайдер настроен (Base URL задан и есть ключ либо это локальный сервер). */
+    val isReady: Boolean get() = baseUrl.isNotBlank() && hasCredentials
 
     /** Модель, которая реально уйдёт в запрос (без технического префикса models/). */
     val activeModel: String get() = selectedModel.ifBlank { models.firstOrNull()?.id.orEmpty() }.removePrefix("models/")
@@ -468,6 +477,12 @@ class ProviderStore(context: Context) {
     private fun JSONObject.optStringOrEmpty(key: String): String =
         (opt(key) as? String).orEmpty()
 
+    enum class PresetCategory {
+        LOCAL,
+        FREE_TIER,
+        CLOUD
+    }
+
     companion object {
         private val storeLock = Any()
 
@@ -554,10 +569,132 @@ class ProviderStore(context: Context) {
             )
         )
 
+        private val FREE_TIER_PRESET_IDS = setOf(
+            "gemini",
+            "groq",
+            "openrouter",
+            "cerebras",
+            "mistral",
+            "nvidia",
+            "huggingface"
+        )
+
+        fun presetCategory(preset: Provider): PresetCategory = when {
+            preset.isLocalEndpoint -> PresetCategory.LOCAL
+            preset.id in FREE_TIER_PRESET_IDS -> PresetCategory.FREE_TIER
+            else -> PresetCategory.CLOUD
+        }
+
         /**
          * Готовые пресеты провайдеров для быстрой настройки без ручного ввода Base URL и моделей.
+         * Сначала идут локальные серверы (работают без ключа) и облака с бесплатным тарифом.
          */
         val PRESETS: List<Provider> = listOf(
+            // --- Локальные и LAN-серверы (без обязательного API-ключа) ---
+            Provider(
+                id = "ollama",
+                name = "Ollama",
+                baseUrl = "http://127.0.0.1:11434/v1",
+                models = listOf(
+                    ModelInfo("qwen2.5:7b"),
+                    ModelInfo("llama3.2:3b"),
+                    ModelInfo("gemma3:4b")
+                ),
+                selectedModel = "qwen2.5:7b"
+            ),
+            Provider(
+                id = "lmstudio",
+                name = "LM Studio",
+                baseUrl = "http://192.168.1.2:1234/v1",
+                models = listOf(ModelInfo("local-model")),
+                selectedModel = "local-model"
+            ),
+            Provider(
+                id = "llamacpp",
+                name = "llama.cpp / Termux",
+                baseUrl = "http://127.0.0.1:8080/v1",
+                models = listOf(ModelInfo("local-model")),
+                selectedModel = "local-model"
+            ),
+            // --- Облака с бесплатным тарифом / стартовыми кредитами ---
+            Provider(
+                id = "cerebras",
+                name = "Cerebras",
+                baseUrl = "https://api.cerebras.ai/v1",
+                models = listOf(
+                    ModelInfo("qwen-3-32b"),
+                    ModelInfo("llama-3.3-70b"),
+                    ModelInfo("llama3.1-8b")
+                ),
+                selectedModel = "llama-3.3-70b"
+            ),
+            Provider(
+                id = "mistral",
+                name = "Mistral",
+                baseUrl = "https://api.mistral.ai/v1",
+                models = listOf(
+                    ModelInfo("mistral-small-latest"),
+                    ModelInfo("mistral-medium-latest"),
+                    ModelInfo("codestral-latest")
+                ),
+                selectedModel = "mistral-small-latest"
+            ),
+            Provider(
+                id = "nvidia",
+                name = "NVIDIA NIM",
+                baseUrl = "https://integrate.api.nvidia.com/v1",
+                models = listOf(
+                    ModelInfo("meta/llama-3.3-70b-instruct"),
+                    ModelInfo("qwen/qwen2.5-coder-32b-instruct"),
+                    ModelInfo("deepseek-ai/deepseek-r1")
+                ),
+                selectedModel = "meta/llama-3.3-70b-instruct"
+            ),
+            Provider(
+                id = "huggingface",
+                name = "Hugging Face",
+                baseUrl = "https://router.huggingface.co/v1",
+                models = listOf(
+                    ModelInfo("Qwen/Qwen2.5-72B-Instruct"),
+                    ModelInfo("meta-llama/Llama-3.3-70B-Instruct")
+                ),
+                selectedModel = "Qwen/Qwen2.5-72B-Instruct"
+            ),
+            Provider(
+                id = "groq",
+                name = "Groq",
+                baseUrl = "https://api.groq.com/openai/v1",
+                models = listOf(
+                    ModelInfo("openai/gpt-oss-120b"),
+                    ModelInfo("openai/gpt-oss-20b"),
+                    ModelInfo("qwen/qwen3.8-27b")
+                ),
+                selectedModel = "openai/gpt-oss-120b"
+            ),
+            Provider(
+                id = "gemini",
+                name = "Gemini",
+                baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+                models = listOf(
+                    ModelInfo("gemini-4-hydrogen"),
+                    ModelInfo("gemini-3.5-flash-lite"),
+                    ModelInfo("gemini-3.8-flash")
+                ),
+                selectedModel = "gemini-4-hydrogen"
+            ),
+            Provider(
+                id = "openrouter",
+                name = "OpenRouter",
+                baseUrl = "https://openrouter.ai/api/v1",
+                models = listOf(
+                    ModelInfo("nvidia/nemotron-3-ultra-550b-a55b:free"),
+                    ModelInfo("nvidia/nemotron-3.5-super-vl:free"),
+                    ModelInfo("nvidia/nemotron-3.5-lightning:free"),
+                    ModelInfo("deepseek/deepseek-v4.1-flash-1017")
+                ),
+                selectedModel = "nvidia/nemotron-3-ultra-550b-a55b:free"
+            ),
+            // --- Остальные облачные провайдеры и агрегаторы ---
             Provider(
                 id = "tokenharbor",
                 name = "Token Harbor",
@@ -626,40 +763,6 @@ class ProviderStore(context: Context) {
                     ModelInfo("Qwen/Qwen3.8-Flash")
                 ),
                 selectedModel = "zai-org/GLM-5.3-Flash"
-            ),
-            Provider(
-                id = "groq",
-                name = "Groq",
-                baseUrl = "https://api.groq.com/openai/v1",
-                models = listOf(
-                    ModelInfo("openai/gpt-oss-120b"),
-                    ModelInfo("openai/gpt-oss-20b"),
-                    ModelInfo("qwen/qwen3.8-27b")
-                ),
-                selectedModel = "openai/gpt-oss-120b"
-            ),
-            Provider(
-                id = "gemini",
-                name = "Gemini",
-                baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-                models = listOf(
-                    ModelInfo("gemini-4-hydrogen"),
-                    ModelInfo("gemini-3.5-flash-lite"),
-                    ModelInfo("gemini-3.8-flash")
-                ),
-                selectedModel = "gemini-4-hydrogen"
-            ),
-            Provider(
-                id = "openrouter",
-                name = "OpenRouter",
-                baseUrl = "https://openrouter.ai/api/v1",
-                models = listOf(
-                    ModelInfo("nvidia/nemotron-3-ultra-550b-a55b:free"),
-                    ModelInfo("nvidia/nemotron-3.5-super-vl:free"),
-                    ModelInfo("nvidia/nemotron-3.5-lightning:free"),
-                    ModelInfo("deepseek/deepseek-v4.1-flash-1017")
-                ),
-                selectedModel = "nvidia/nemotron-3-ultra-550b-a55b:free"
             ),
             Provider(
                 id = "deepseek",

@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runner.app.data.ApiKeyPoolPolicy
 import com.runner.app.data.KeyRotationMode
+import com.runner.app.data.LocalEndpointPolicy
 import com.runner.app.data.ProviderFallbackPolicy
 import com.runner.app.data.ProviderStore
 import com.runner.app.data.RateLimitStore
@@ -108,6 +109,7 @@ fun ProviderEditScreen(
     val isActive = provider.id == activeProviderId
     val isDirty = name != provider.name || baseUrl != provider.baseUrl || apiKey != provider.apiKey
     val isLoadingModels = loadingFor == provider.id
+    val isLocalDraft = LocalEndpointPolicy.isLocalOrLanUrl(UrlSanitizer.sanitizeBaseUrl(baseUrl))
 
     fun persistDraft(): Pair<String, String> {
         val cleanUrl = UrlSanitizer.sanitizeBaseUrl(baseUrl)
@@ -294,7 +296,10 @@ fun ProviderEditScreen(
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
-                FieldLabel(tr("API-ключ", "API key"))
+                FieldLabel(
+                    if (isLocalDraft) tr("API-ключ (необязательно)", "API key (optional)")
+                    else tr("API-ключ", "API key")
+                )
                 TextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
@@ -302,10 +307,12 @@ fun ProviderEditScreen(
                     placeholder = {
                         val isGemini = provider.id.contains("gemini", ignoreCase = true) || name.contains("gemini", ignoreCase = true)
                         val keyPlaceholder = when {
+                            isLocalDraft -> tr("Для локального сервера можно оставить пустым", "Optional for local server")
                             isGemini -> "AIzaSy…"
                             provider.id.contains("anthropic", ignoreCase = true) -> "sk-ant-…"
                             provider.id.contains("openrouter", ignoreCase = true) -> "sk-or-…"
                             provider.id.contains("groq", ignoreCase = true) -> "gsk_…"
+                            provider.id.contains("huggingface", ignoreCase = true) -> "hf_…"
                             provider.id.contains("openai", ignoreCase = true) -> "sk-…"
                             else -> tr("Введите API-ключ…", "Enter API key…")
                         }
@@ -340,10 +347,17 @@ fun ProviderEditScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = tr(
-                        "Ключ хранится в зашифрованном виде через Android Keystore и не покидает устройство.",
-                        "Encrypted with Android Keystore and never leaves your device."
-                    ),
+                    text = if (isLocalDraft) {
+                        tr(
+                            "Локальный / LAN сервер: API-ключ не обязателен. Для ПК в домашней Wi-Fi сети укажите его IP (например http://192.168.1.50:11434/v1).",
+                            "Local / LAN server: API key is optional. For a PC on your Wi-Fi network, enter its LAN IP (e.g. http://192.168.1.50:11434/v1)."
+                        )
+                    } else {
+                        tr(
+                            "Ключ хранится в зашифрованном виде через Android Keystore и не покидает устройство.",
+                            "Encrypted with Android Keystore and never leaves your device."
+                        )
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = TypeScale.caption,
                     lineHeight = 15.sp
@@ -359,9 +373,9 @@ fun ProviderEditScreen(
                         onClick = {
                             val (cleanUrl, cleanKey) = persistDraft()
                             status.value = tr("Сохранено", "Saved")
-                            // Подгружаем список моделей только после явного сохранения пары URL+ключ,
+                            // Подгружаем список моделей только после явного сохранения URL (и ключа для облака),
                             // чтобы при вводе нового ключа он не уходил на старый Base URL.
-                            if (cleanUrl.isNotBlank() && cleanKey.isNotBlank()) {
+                            if (cleanUrl.isNotBlank() && (cleanKey.isNotBlank() || LocalEndpointPolicy.isLocalOrLanUrl(cleanUrl))) {
                                 viewModel.fetchModels(provider.id, cleanUrl, cleanKey) { status.value = it }
                             }
                         },
@@ -394,7 +408,9 @@ fun ProviderEditScreen(
                                 }
                                 if (savedCreds != null) {
                                     val (cleanUrl, cleanKey) = savedCreds
-                                    if (cleanUrl.isNotBlank() && cleanKey.isNotBlank() && provider.models.isEmpty()) {
+                                    val canFetch = cleanUrl.isNotBlank() &&
+                                        (cleanKey.isNotBlank() || LocalEndpointPolicy.isLocalOrLanUrl(cleanUrl))
+                                    if (canFetch && provider.models.isEmpty()) {
                                         viewModel.fetchModels(provider.id, cleanUrl, cleanKey) { status.value = it }
                                     }
                                 }
@@ -430,7 +446,7 @@ fun ProviderEditScreen(
         }
 
         // --- Пул API-ключей провайдера (ротация при 429/401/402 или по кругу) ---
-        SettingsCard {
+        if (!isLocalDraft || provider.allApiKeys.isNotEmpty()) SettingsCard {
             val allKeys = provider.allApiKeys
             val maxKeys = 1 + ApiKeyPoolPolicy.MAX_EXTRA_KEYS
             val providerActiveCooldownsCount =
