@@ -65,6 +65,7 @@ import com.runner.app.data.ThemeConfig
 import com.runner.app.data.ThemeStore
 import com.runner.app.data.ToolCall
 import com.runner.app.data.UserMemoryPolicy
+import com.runner.app.data.WebAppRuntimePolicy
 import com.runner.app.data.WebSource
 import com.runner.app.data.db.ChatDatabase
 import com.runner.app.data.db.CustomCommandEntity
@@ -6303,6 +6304,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (memorySection.isNotBlank()) {
             content = content.trimEnd() + "\n\n" + memorySection
+        }
+        if (!_settings.value.liveModeEnabled) {
+            content = content.trimEnd() + "\n\n" + WebAppRuntimePolicy.SYSTEM_PROMPT_GUIDANCE
         }
         // Пояснение к урезанному набору. Без него модель просто не знает, что
         // инструмент существует, и отвечает «не могу» вместо подключения.

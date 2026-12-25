@@ -191,11 +191,15 @@ import com.runner.app.ui.components.effortTintColor
 import com.runner.app.ui.components.SlashCommandHelpSheet
 import com.runner.app.ui.components.StatusPulsingDot
 import com.runner.app.ui.components.ToolOutputView
+import com.runner.app.ui.components.InlineUiHost
+import com.runner.app.ui.components.LocalInlineUiHost
 import com.runner.app.ui.components.WebPreviewDialog
 import com.runner.app.ui.components.WebPreviewSource
 import com.runner.app.ui.components.attachmentTypeName
+import com.runner.app.ui.components.findFirstFencedWebMiniAppKey
 import com.runner.app.ui.components.findWebPreviewInMarkdown
 import com.runner.app.ui.components.findWebPreviewInToolCall
+import com.runner.app.ui.components.hasFencedWebMiniApp
 import com.runner.app.data.MacroParamResolver
 import com.runner.app.data.WinterThemePolicy
 import com.runner.app.service.MacroRecorder
@@ -395,6 +399,21 @@ fun ChatScreen(
 
     // Живое превью HTML/SVG: источник появляется из ответа модели или из write_file
     var previewSource by remember { mutableStateOf<WebPreviewSource?>(null) }
+    // Пул на 1 активный inline-WebView в ленте (защита Android от OOM).
+    var activeInlineWebViewKey by remember(currentSessionId) { mutableStateOf<String?>(null) }
+    var lastAutoActivatedWebMsgId by remember(currentSessionId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(messages, isRunning, currentSessionId) {
+        if (isRunning) return@LaunchedEffect
+        val latest = messages.lastOrNull {
+            it.role == MessageRole.ASSISTANT && it.content.isNotBlank()
+        } ?: return@LaunchedEffect
+        if (latest.id != lastAutoActivatedWebMsgId) {
+            lastAutoActivatedWebMsgId = latest.id
+            findFirstFencedWebMiniAppKey(latest.content)?.let { key ->
+                activeInlineWebViewKey = key
+            }
+        }
+    }
     // Шторка источников веб-поиска: null — закрыта.
     var sourcesSheet by remember { mutableStateOf<List<WebSource>?>(null) }
     // Шторка файловых изменений с диффами.
@@ -1024,7 +1043,9 @@ fun ChatScreen(
     previewSource?.let { source ->
         WebPreviewDialog(
             source = source,
-            onDismiss = { previewSource = null }
+            onDismiss = { previewSource = null },
+            onSendMessage = { prompt -> viewModel.sendMessage(prompt) },
+            isRunning = isRunning
         )
     }
 
@@ -1444,6 +1465,14 @@ fun ChatScreen(
                         LocalDensity provides Density(
                             LocalDensity.current.density,
                             LocalDensity.current.fontScale * appSettings.textScale
+                        ),
+                        LocalInlineUiHost provides InlineUiHost(
+                            enabled = true,
+                            isRunning = isRunning,
+                            onSendMessage = { prompt -> viewModel.sendMessage(prompt) },
+                            onOpenPreview = { source -> previewSource = source },
+                            activeWebViewKey = activeInlineWebViewKey,
+                            onActivateWebView = { key -> activeInlineWebViewKey = key }
                         )
                     ) {
                         // Серии одинаковых вызовов схлопываем в один аккордеон,
@@ -3208,9 +3237,11 @@ private fun MessageItemContent(
 
                 MarkdownView(text = message.content)
 
-                // Если в ответе есть готовая HTML/SVG-разметка — показываем её живьём
+                // Если модель выдала HTML/SVG без code-fence (raw HTML), оставляем кнопку превью;
+                // fenced ```html / ```svg уже рендерятся встроенной карточкой InlineWebAppCard выше.
                 val preview = remember(message.content) {
-                    findWebPreviewInMarkdown(message.content)
+                    if (hasFencedWebMiniApp(message.content)) null
+                    else findWebPreviewInMarkdown(message.content)
                 }
                 if (preview != null) {
                     Spacer(modifier = Modifier.height(8.dp))
