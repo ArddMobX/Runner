@@ -322,5 +322,137 @@ class AutomationPolicyTest {
                 valid.copy(trigger = AutomationTrigger(type = AutomationTriggerType.APP_OPENED, packageName = ""))
             )
         )
+        assertNotNull(
+            AutomationPolicy.validateRule(
+                valid.copy(actions = listOf(AutomationAction(type = AutomationActionType.AI_PROMPT, aiPrompt = "  ")))
+            )
+        )
+    }
+
+    @Test
+    fun aiRuleSafeguards_enforceMinimumCooldownAndDailyLimit() {
+        val aiRule = AutomationRule(
+            id = "ai-1",
+            name = "Morning AI",
+            trigger = AutomationTrigger(type = AutomationTriggerType.SCHEDULE, hour = 8, minute = 30),
+            actions = listOf(
+                AutomationAction(type = AutomationActionType.AI_PROMPT, aiPrompt = "Summarize day")
+            ),
+            cooldownSeconds = 10, // слишком мало — должно подняться до 300с
+            maxRunsPerDay = 0     // 0 — должно стать 10/день
+        )
+        assertTrue(AutomationPolicy.hasAiAction(aiRule))
+        assertEquals(AutomationRule.MIN_AI_COOLDOWN_SECONDS, AutomationPolicy.effectiveCooldownSeconds(aiRule))
+        assertEquals(AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY, AutomationPolicy.effectiveMaxRunsPerDay(aiRule))
+
+        val now = 2_000_000L
+        val tooSoon = aiRule.copy(lastTriggeredAt = now - 120_000L) // прошло 2 мин < 5 мин
+        val coolCheck = AutomationPolicy.checkRateLimits(tooSoon, now, "2026-12-25")
+        assertFalse(coolCheck.allowed)
+        assertEquals(AutomationRunStatus.SKIPPED_COOLDOWN, coolCheck.status)
+
+        val maxed = aiRule.copy(lastTriggeredAt = now - 600_000L, runsTodayDate = "2026-12-25", runsTodayCount = 10)
+        val dailyCheck = AutomationPolicy.checkRateLimits(maxed, now, "2026-12-25")
+        assertFalse(dailyCheck.allowed)
+        assertEquals(AutomationRunStatus.SKIPPED_DAILY_LIMIT, dailyCheck.status)
+
+        // Ручное ИИ-правило не навязывает 5-минутный cooldown
+        val manualAi = aiRule.copy(trigger = AutomationTrigger(type = AutomationTriggerType.MANUAL), cooldownSeconds = 10)
+        assertEquals(10, AutomationPolicy.effectiveCooldownSeconds(manualAi))
+    }
+
+    @Test
+    fun allowedBackgroundTools_blocksDangerousAndDestructiveMcpTools() {
+        val server = com.runner.app.data.McpServerConfig(id = "ha", name = "HA", url = "http://192.168.1.10:8123/mcp")
+        val roMcp = com.runner.app.data.RegisteredMcpTool(
+            qualifiedName = "mcp__ha__get_temp",
+            server = server,
+            tool = com.runner.app.data.McpToolInfo(
+                name = "get_temp",
+                annotations = com.runner.app.data.McpToolAnnotations(readOnlyHint = true)
+            )
+        )
+        val writeMcp = com.runner.app.data.RegisteredMcpTool(
+            qualifiedName = "mcp__ha__toggle_light",
+            server = server,
+            tool = com.runner.app.data.McpToolInfo(name = "toggle_light")
+        )
+        val destructiveMcp = com.runner.app.data.RegisteredMcpTool(
+            qualifiedName = "mcp__ha__factory_reset",
+            server = server,
+            tool = com.runner.app.data.McpToolInfo(
+                name = "factory_reset",
+                annotations = com.runner.app.data.McpToolAnnotations(destructiveHint = true)
+            )
+        )
+        val mcpList = listOf(roMcp, writeMcp, destructiveMcp)
+
+        assertTrue(AutomationPolicy.allowedBackgroundToolNames(allowTools = false, allowMutations = true, mcpList).isEmpty())
+
+        val roAllowed = AutomationPolicy.allowedBackgroundToolNames(allowTools = true, allowMutations = false, mcpList)
+        assertTrue("calendar_list_events" in roAllowed)
+        assertTrue("mcp__ha__get_temp" in roAllowed)
+        assertFalse("write_file" in roAllowed)
+        assertFalse("mcp__ha__toggle_light" in roAllowed)
+        assertFalse("mcp__ha__factory_reset" in roAllowed)
+        assertFalse("delete_file" in roAllowed)
+        assertFalse("run_shell_command" in roAllowed)
+
+        val mutAllowed = AutomationPolicy.allowedBackgroundToolNames(allowTools = true, allowMutations = true, mcpList)
+        assertTrue("write_file" in mutAllowed)
+        assertTrue("mcp__ha__toggle_light" in mutAllowed)
+        assertFalse("mcp__ha__factory_reset" in mutAllowed)
+        assertFalse("delete_file" in mutAllowed)
+        assertFalse("run_shell_command" in mutAllowed)
+    }
+
+    @Test
+    fun parseRuleFromToolArgs_buildsValidatedRuleAndForcesReadOnlyAi() {
+        val toolArgs = """
+            {
+              "name": "Утренний брифинг",
+              "trigger": {
+                "type": "schedule",
+                "time": "08:30",
+                "days_of_week": ["пн", "вт", "ср", "чт", "пт"]
+              },
+              "conditions": [
+                {"type": "wifi_required", "require_wifi": true}
+              ],
+              "actions": [
+                {
+                  "type": "ai_prompt",
+                  "prompt": "Собери сводку календаря на {{date}}",
+                  "delivery": "notify_and_chat",
+                  "ai_allow_mutations": true
+                }
+              ],
+              "cooldown_seconds": 30,
+              "max_runs_per_day": 0
+            }
+        """.trimIndent()
+
+        var seq = 0
+        val parsed = AutomationPolicy.parseRuleFromToolArgs(toolArgs, nowMs = 5000L) { "id-${++seq}" }
+        assertTrue(parsed.isSuccess)
+        val rule = parsed.getOrThrow()
+        assertEquals("Утренний брифинг", rule.name)
+        assertEquals(AutomationTriggerType.SCHEDULE, rule.trigger.type)
+        assertEquals(8, rule.trigger.hour)
+        assertEquals(30, rule.trigger.minute)
+        assertEquals(setOf(1, 2, 3, 4, 5), rule.trigger.daysOfWeek)
+        assertEquals(1, rule.conditions.size)
+        assertEquals(1, rule.actions.size)
+        val aiAction = rule.actions.first()
+        assertEquals(AutomationActionType.AI_PROMPT, aiAction.type)
+        assertEquals("notify_and_chat", aiAction.aiDelivery)
+        // LLM-созданные правила не могут сами себе выдавать aiAllowMutations
+        assertFalse(aiAction.aiAllowMutations)
+        assertEquals(AutomationRule.MIN_AI_COOLDOWN_SECONDS, rule.cooldownSeconds)
+        assertEquals(AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY, rule.maxRunsPerDay)
+
+        // Round-trip codec preserves AI fields
+        val decoded = AutomationJsonCodec.decodeRules(AutomationJsonCodec.encodeRules(listOf(rule))).first()
+        assertEquals(rule, decoded)
     }
 }

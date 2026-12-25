@@ -74,6 +74,7 @@ import com.runner.app.data.AutomationStore
 import com.runner.app.data.AutomationTrigger
 import com.runner.app.data.AutomationTriggerType
 import com.runner.app.data.McpToolRegistry
+import com.runner.app.data.Provider
 import com.runner.app.data.UiMacro
 import com.runner.app.service.RunnerAccessibilityService
 import com.runner.app.ui.components.RunnerIcons
@@ -86,7 +87,7 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Экран «Автоматизации» (Этап 1: локальные правила «Триггер → Условия → Действия», 0 токенов).
+ * Экран «Автоматизации» (правила «Триггер → Условия → Действия»: локальные 0-токенные и фоновый ИИ).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -96,6 +97,7 @@ fun AutomationsScreen(viewModel: MainViewModel) {
     val testingIds by viewModel.automationTestingIds.collectAsState()
     val macros by viewModel.uiMacros.collectAsState()
     val mcpServers by viewModel.mcpServers.collectAsState()
+    val providers by viewModel.providers.collectAsState()
     val context = LocalContext.current
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = правила, 1 = журнал
@@ -118,8 +120,8 @@ fun AutomationsScreen(viewModel: MainViewModel) {
     ) {
         Text(
             text = tr(
-                "Правила «Триггер → Условия → Действия» работают мгновенно на телефоне без траты токенов: расписание, зарядка, батарея, Wi-Fi, открытие приложений, UI-макросы и MCP.",
-                "Rules \"Trigger → Conditions → Actions\" run natively on-device with zero tokens: schedules, charging, battery, Wi-Fi, app launches, UI macros, and MCP."
+                "Правила «Триггер → Условия → Действия»: нативные действия за 0 токенов, UI-макросы, MCP и фоновый ИИ-агент. Правила можно создавать прямо из чата словами.",
+                "Rules \"Trigger → Conditions → Actions\": zero-token native actions, UI macros, MCP, and background AI agent. You can also create rules in plain language from chat."
             ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = TypeScale.label,
@@ -367,10 +369,12 @@ fun AutomationsScreen(viewModel: MainViewModel) {
 
     if (showEditor) {
         val activeMcpTools = remember(mcpServers) { McpToolRegistry.activeTools() }
+        val readyProviders = remember(providers) { providers.filter { it.isReady } }
         AutomationRuleEditorSheet(
             initial = editingRule,
             macros = macros,
             mcpToolNames = activeMcpTools.map { it.qualifiedName to "${it.server.name}: ${it.tool.name}" },
+            readyProviders = readyProviders,
             onDismiss = { showEditor = false },
             onSave = { rule ->
                 val error = viewModel.saveAutomationRule(rule)
@@ -460,14 +464,27 @@ private fun AutomationRuleCard(
                     modifier = Modifier.size(20.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = rule.name,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = TypeScale.body,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = rule.name,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = TypeScale.body,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (AutomationPolicy.hasAiAction(rule)) {
+                            AutoBadge(
+                                text = "AI",
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
                     Text(
                         text = formatTriggerBadge(rule.trigger),
                         color = MaterialTheme.colorScheme.primary,
@@ -672,6 +689,7 @@ private fun AutomationRuleEditorSheet(
     initial: AutomationRule?,
     macros: List<UiMacro>,
     mcpToolNames: List<Pair<String, String>>,
+    readyProviders: List<Provider>,
     onDismiss: () -> Unit,
     onSave: (AutomationRule) -> Unit
 ) {
@@ -945,6 +963,7 @@ private fun AutomationRuleEditorSheet(
                     action = action,
                     macros = macros,
                     mcpToolNames = mcpToolNames,
+                    readyProviders = readyProviders,
                     canMoveUp = idx > 0,
                     canRemove = actions.size > 1,
                     onMoveUp = {
@@ -976,11 +995,31 @@ private fun AutomationRuleEditorSheet(
                             selected = false,
                             onClick = {
                                 actions = actions + defaultActionFor(aType, macros, mcpToolNames)
+                                if (aType == AutomationActionType.AI_PROMPT) {
+                                    if ((cooldownText.toIntOrNull() ?: 0) < AutomationRule.MIN_AI_COOLDOWN_SECONDS) {
+                                        cooldownText = AutomationRule.MIN_AI_COOLDOWN_SECONDS.toString()
+                                    }
+                                    if ((maxPerDayText.toIntOrNull() ?: 0) <= 0) {
+                                        maxPerDayText = AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY.toString()
+                                    }
+                                }
                             },
                             label = { Text("+ ${actionTypeLabel(aType)}", fontSize = TypeScale.caption) }
                         )
                     }
                 }
+            }
+
+            if (AutomationPolicy.hasAiAction(draft)) {
+                Text(
+                    text = tr(
+                        "Защита ИИ: минимальная пауза ${AutomationPolicy.effectiveCooldownSeconds(draft)}с и дневной лимит ${AutomationPolicy.effectiveMaxRunsPerDay(draft)}/день.",
+                        "AI safeguards: min cooldown ${AutomationPolicy.effectiveCooldownSeconds(draft)}s and daily cap ${AutomationPolicy.effectiveMaxRunsPerDay(draft)}/day."
+                    ),
+                    color = MaterialTheme.colorScheme.outline,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
+                )
             }
 
             if (validationError != null) {
@@ -1197,6 +1236,7 @@ private fun ActionEditorCard(
     action: AutomationAction,
     macros: List<UiMacro>,
     mcpToolNames: List<Pair<String, String>>,
+    readyProviders: List<Provider>,
     canMoveUp: Boolean,
     canRemove: Boolean,
     onMoveUp: () -> Unit,
@@ -1482,6 +1522,111 @@ private fun ActionEditorCard(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+
+                AutomationActionType.AI_PROMPT -> {
+                    OutlinedTextField(
+                        value = action.aiPrompt,
+                        onValueChange = { onChange(action.copy(aiPrompt = it)) },
+                        label = { Text(tr("Промпт для ИИ ({{time}}, {{date}}, {{battery}})", "AI prompt ({{time}}, {{date}}, {{battery}})")) },
+                        placeholder = { Text(tr("Собери краткий план дня по календарю…", "Summarize today's calendar events…")) },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = tr("Доставка ответа:", "Deliver result to:"),
+                        color = MaterialTheme.colorScheme.outline,
+                        fontSize = 11.sp
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        listOf(
+                            "notify_and_chat" to tr("Пуш + чат", "Push + chat"),
+                            "notify" to tr("Только пуш", "Push only"),
+                            "chat" to tr("В новый чат", "New chat"),
+                            "speak" to tr("Озвучить", "Speak TTS")
+                        ).forEach { (code, label) ->
+                            FilterChip(
+                                selected = action.aiDelivery == code,
+                                onClick = { onChange(action.copy(aiDelivery = code)) },
+                                label = { Text(label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = tr("Провайдер (опционально — можно выбрать быструю/локальную модель):", "Provider (optional — pick a fast/local model):"),
+                        color = MaterialTheme.colorScheme.outline,
+                        fontSize = 11.sp
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        FilterChip(
+                            selected = action.aiProviderId.isBlank(),
+                            onClick = { onChange(action.copy(aiProviderId = "", aiModelId = "")) },
+                            label = { Text(tr("Активный", "Active"), fontSize = 11.sp) }
+                        )
+                        readyProviders.forEach { p ->
+                            FilterChip(
+                                selected = action.aiProviderId == p.id,
+                                onClick = { onChange(action.copy(aiProviderId = p.id)) },
+                                label = { Text(p.name, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = action.aiModelId,
+                        onValueChange = { onChange(action.copy(aiModelId = it)) },
+                        label = { Text(tr("Модель (пусто = модель провайдера)", "Model override (blank = provider default)")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = tr("Инструменты чтения (календарь, файлы, веб, MCP)", "Read-only tools (calendar, files, web, MCP)"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = action.aiAllowTools,
+                            onCheckedChange = { allow ->
+                                onChange(action.copy(aiAllowTools = allow, aiAllowMutations = if (allow) action.aiAllowMutations else false))
+                            }
+                        )
+                    }
+                    if (action.aiAllowTools) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tr("Разрешить запись (write_file, non-destructive MCP)", "Allow writes (write_file, non-destructive MCP)"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.5.sp
+                                )
+                                Text(
+                                    text = tr("По умолчанию выкл (read-only). Удаление и shell в фоне всегда запрещены.", "Off by default (read-only). Delete & shell are always blocked in background."),
+                                    color = MaterialTheme.colorScheme.outline,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                            Switch(
+                                checked = action.aiAllowMutations,
+                                onCheckedChange = { onChange(action.copy(aiAllowMutations = it)) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1600,6 +1745,17 @@ private fun defaultActionFor(
         mcpToolName = mcpToolNames.firstOrNull()?.first.orEmpty(),
         mcpArgsJson = "{}"
     )
+    AutomationActionType.AI_PROMPT -> AutomationAction(
+        id = UUID.randomUUID().toString(),
+        type = type,
+        aiPrompt = tr(
+            "Сейчас {{time}} ({{date}}). Сделай короткую сводку по моему календарю на сегодня.",
+            "It is {{time}} ({{date}}). Give me a brief summary of today's calendar."
+        ),
+        aiDelivery = "notify_and_chat",
+        aiAllowTools = true,
+        aiAllowMutations = false
+    )
     else -> AutomationAction(id = UUID.randomUUID().toString(), type = type)
 }
 
@@ -1647,6 +1803,7 @@ private fun actionTypeLabel(type: AutomationActionType): String = when (type) {
     AutomationActionType.HTTP_REQUEST -> "HTTP"
     AutomationActionType.RUN_MACRO -> tr("UI-макрос", "UI macro")
     AutomationActionType.CALL_MCP_TOOL -> "MCP"
+    AutomationActionType.AI_PROMPT -> tr("ИИ-агент", "AI agent")
 }
 
 private fun formatTriggerBadge(t: AutomationTrigger): String = when (t.type) {
@@ -1699,6 +1856,7 @@ private fun formatActionShort(a: AutomationAction): String = when (a.type) {
     AutomationActionType.HTTP_REQUEST -> "HTTP ${a.httpMethod} ${a.url}"
     AutomationActionType.RUN_MACRO -> "${tr("Макрос", "Macro")}: ${a.macroName.ifBlank { a.macroId }}"
     AutomationActionType.CALL_MCP_TOOL -> "MCP: ${a.mcpToolName}"
+    AutomationActionType.AI_PROMPT -> "${tr("ИИ", "AI")} (${a.aiDelivery}): ${a.aiPrompt.take(50)}"
 }
 
 private fun formatDaysShort(days: Set<Int>): String {

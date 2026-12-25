@@ -74,7 +74,7 @@ data class AutomationCondition(
 )
 
 /**
- * Тип действия в цепочке автоматизации (Этап 1: быстрые нативные действия, UI-макрос, MCP, HTTP).
+ * Тип действия в цепочке автоматизации (нативные действия, UI-макрос, MCP, HTTP и фоновый ИИ-агент).
  */
 enum class AutomationActionType(val code: String) {
     NOTIFY("notify"),
@@ -87,7 +87,8 @@ enum class AutomationActionType(val code: String) {
     APPEND_FILE("append_file"),
     HTTP_REQUEST("http_request"),
     RUN_MACRO("run_macro"),
-    CALL_MCP_TOOL("call_mcp_tool");
+    CALL_MCP_TOOL("call_mcp_tool"),
+    AI_PROMPT("ai_prompt");
 
     companion object {
         fun fromCode(code: String?): AutomationActionType? =
@@ -122,7 +123,19 @@ data class AutomationAction(
     val macroName: String = "",
     /** Квалифицированное имя (`mcp__...`) и JSON-аргументы для [AutomationActionType.CALL_MCP_TOOL]. */
     val mcpToolName: String = "",
-    val mcpArgsJson: String = "{}"
+    val mcpArgsJson: String = "{}",
+    /** Промпт для [AutomationActionType.AI_PROMPT] (поддерживает `{{time}}`, `{{battery}}`, `{{app}}`). */
+    val aiPrompt: String = "",
+    /** ID провайдера для фонового ИИ (пусто = активный провайдер). */
+    val aiProviderId: String = "",
+    /** ID модели для фонового ИИ (пусто = выбранная модель провайдера). */
+    val aiModelId: String = "",
+    /** Доставка ответа ИИ: `"notify"`, `"chat"`, `"notify_and_chat"`, `"speak"`. */
+    val aiDelivery: String = "notify_and_chat",
+    /** Разрешить фоновому ИИ использовать read-only инструменты (календарь, файлы, веб, read-only MCP). */
+    val aiAllowTools: Boolean = true,
+    /** Явное разрешение на запись файлов / non-destructive MCP в фоне (по умолчанию false = read-only). */
+    val aiAllowMutations: Boolean = false
 )
 
 /**
@@ -138,7 +151,7 @@ data class AutomationRule(
     val actions: List<AutomationAction> = emptyList(),
     /** Минимальная пауза между срабатываниями одного правила (сек). */
     val cooldownSeconds: Int = DEFAULT_COOLDOWN_SECONDS,
-    /** Дневной лимит запусков (0 = без лимита). */
+    /** Дневной лимит запусков (0 = без лимита для нативных; для ИИ-правил применяется защитный дефолт). */
     val maxRunsPerDay: Int = 0,
     val createdAt: Long = 0L,
     val lastTriggeredAt: Long = 0L,
@@ -149,6 +162,8 @@ data class AutomationRule(
 ) {
     companion object {
         const val DEFAULT_COOLDOWN_SECONDS = 60
+        const val MIN_AI_COOLDOWN_SECONDS = 300
+        const val DEFAULT_AI_MAX_RUNS_PER_DAY = 10
         const val MAX_COOLDOWN_SECONDS = 86_400
         const val MAX_ACTIONS_PER_RULE = 15
         const val MAX_CONDITIONS_PER_RULE = 8

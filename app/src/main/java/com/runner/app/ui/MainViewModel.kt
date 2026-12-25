@@ -2906,6 +2906,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         automationStore.clearLogs()
     }
 
+    /**
+     * Исполняет инструменты управления правилами автоматизации из чата
+     * (`automation_list`, `automation_create`, `automation_toggle`, `automation_delete`).
+     */
+    private fun executeAutomationTool(toolName: String, argsJson: String): String {
+        val args = try {
+            if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        return when (toolName) {
+            "automation_list" -> {
+                val rules = automationStore.allRules()
+                if (rules.isEmpty()) {
+                    "Правил автоматизации пока нет. Можно создать правило через automation_create или в разделе Автоматизации (/auto)."
+                } else {
+                    buildString {
+                        appendLine("Правила автоматизации (${rules.size}):")
+                        for (rule in rules) {
+                            val state = if (rule.enabled) "ВКЛ" else "ВЫКЛ"
+                            appendLine("- [${rule.id.take(8)}] «${rule.name}» ($state, запусков: ${rule.totalRuns})")
+                            appendLine("  ${AutomationPolicy.summarizeRule(rule).replace("\n", " | ")}")
+                        }
+                    }.trimEnd()
+                }
+            }
+
+            "automation_create" -> {
+                val parsed = AutomationPolicy.parseRuleFromToolArgs(
+                    argsJson = argsJson,
+                    nowMs = System.currentTimeMillis(),
+                    idGenerator = { UUID.randomUUID().toString() }
+                )
+                val rule = parsed.getOrElse { err ->
+                    return "Ошибка создания правила: ${err.message}"
+                }
+                val saved = automationStore.upsert(rule)
+                AutomationScheduler.scheduleRule(getApplication(), saved)
+                "Правило автоматизации сохранено и ${if (saved.enabled) "включено" else "выключено"} " +
+                    "(id: ${saved.id.take(8)}): «${saved.name}».\n${AutomationPolicy.summarizeRule(saved)}\n" +
+                    "Управлять или протестировать его можно в разделе Автоматизации (/auto)."
+            }
+
+            "automation_toggle" -> {
+                val query = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                if (query.isEmpty()) {
+                    return "Ошибка: укажи id или название правила для переключения."
+                }
+                val target = automationStore.findByIdOrName(query)
+                    ?: return "Правило «$query» не найдено. Проверь список через automation_list."
+                val enabled = args.optBoolean("enabled", !target.enabled)
+                toggleAutomationRule(target.id, enabled)
+                if (enabled) {
+                    "Правило «${target.name}» (id: ${target.id.take(8)}) включено."
+                } else {
+                    "Правило «${target.name}» (id: ${target.id.take(8)}) выключено."
+                }
+            }
+
+            "automation_delete" -> {
+                val query = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                if (query.isEmpty()) {
+                    return "Ошибка: укажи id или название правила для удаления."
+                }
+                val target = automationStore.findByIdOrName(query)
+                    ?: return "Правило «$query» не найдено. Проверь список через automation_list."
+                deleteAutomationRule(target.id)
+                "Правило «${target.name}» (id: ${target.id.take(8)}) удалено."
+            }
+
+            else -> "Ошибка: неизвестный инструмент автоматизаций '$toolName'."
+        }
+    }
+
     // --- Команды истории и контекста ---
 
     fun buildChatMarkdown(): String {
@@ -6439,6 +6513,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (cleanName in ToolDispatcher.MEMORY_TOOL_NAMES) {
             return executeMemoryTool(cleanName, call.arguments)
         }
+        if (cleanName in ToolDispatcher.AUTOMATION_TOOL_NAMES) {
+            return executeAutomationTool(cleanName, call.arguments)
+        }
         if (McpProtocol.isMcpToolName(cleanName)) {
             return executeMcpTool(cleanName, call.arguments)
         }
@@ -6505,12 +6582,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cleanToolNameForGate = call.name.substringAfterLast(":")
         val isMemoryTool = cleanToolNameForGate in ToolDispatcher.MEMORY_TOOL_NAMES
         val isMemoryMutating = cleanToolNameForGate in ToolDispatcher.MEMORY_MUTATING_TOOL_NAMES
+        val isAutomationTool = cleanToolNameForGate in ToolDispatcher.AUTOMATION_TOOL_NAMES
+        val isAutomationMutating = cleanToolNameForGate in ToolDispatcher.AUTOMATION_MUTATING_TOOL_NAMES
         val registeredMcp = McpToolRegistry.resolve(cleanToolNameForGate)
         val isMcpTool = registeredMcp != null || McpProtocol.isMcpToolName(cleanToolNameForGate)
         val isMcpMutating = registeredMcp != null && McpProtocol.isMutatingTool(registeredMcp.tool)
         val isDangerous = ToolDispatcher.isCriticalOperation(call.name)
         val preApproved = isDangerous && isPreApproved(approvedPlanSteps, call.name, call.arguments)
-        val fromUntrusted = (isDangerous || isMemoryMutating || isMcpMutating) &&
+        val fromUntrusted = (isDangerous || isMemoryMutating || isMcpMutating || isAutomationMutating) &&
                 isDerivedFromUntrusted(untrustedLines, call.name, call.arguments)
         val memoryContentArg = if (cleanToolNameForGate == "memory_save") {
             try {
@@ -6647,9 +6726,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (workingDirFile != null) {
                         when {
-                            // Termux, Shizuku и внешние MCP-серверы работают вне файловой
-                            // песочницы рабочей папки и никогда не автоодобряются по ней.
-                            isMcpTool -> false
+                            // Termux, Shizuku, автоматизации и внешние MCP-серверы работают вне
+                            // файловой песочницы рабочей папки и никогда не автоодобряются по ней.
+                            isMcpTool || isAutomationTool -> false
                             isShellCall && !isAndroidShellCall -> false
                             isAndroidShellCall -> isShellCommandStrictlyInsideWorkingDir(
                                 commandLine = commandLine,
@@ -6856,6 +6935,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // через подтверждение, а без подтверждений молча игнорировались.
             val result = when {
                 isMemoryTool -> executeMemoryTool(cleanToolNameForGate, call.arguments)
+                isAutomationTool -> executeAutomationTool(cleanToolNameForGate, call.arguments)
                 isMcpTool -> executeMcpTool(cleanToolNameForGate, call.arguments)
                 else -> ToolDispatcher.execute(
                     toolName = call.name,

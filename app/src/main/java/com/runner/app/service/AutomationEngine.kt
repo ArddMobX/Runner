@@ -243,8 +243,8 @@ object AutomationRuntime {
                         "Skipped: cooldown (${rate.retryAfterSeconds}s left)"
                     )
                     AutomationRunStatus.SKIPPED_DAILY_LIMIT -> tr(
-                        "Пропущено: достигнут дневной лимит (${rule.maxRunsPerDay})",
-                        "Skipped: daily limit reached (${rule.maxRunsPerDay})"
+                        "Пропущено: достигнут дневной лимит (${AutomationPolicy.effectiveMaxRunsPerDay(rule)})",
+                        "Skipped: daily limit reached (${AutomationPolicy.effectiveMaxRunsPerDay(rule)})"
                     )
                     else -> tr("Пропущено по лимиту", "Skipped by rate limit")
                 }
@@ -708,6 +708,8 @@ object AutomationActionExecutor {
                     isError = outcome.isError
                 )
             }
+
+            AutomationActionType.AI_PROMPT -> AutomationAiRunner.execute(context, rule, action, snapshot)
         }
     }
 
@@ -798,7 +800,7 @@ object AutomationActionExecutor {
         }
     }
 
-    private suspend fun speakOneShot(context: Context, text: String): Boolean {
+    internal suspend fun speakOneShot(context: Context, text: String): Boolean {
         val done = CompletableDeferred<Boolean>()
         var ttsRef: TextToSpeech? = null
         val mainHandler = Handler(Looper.getMainLooper())

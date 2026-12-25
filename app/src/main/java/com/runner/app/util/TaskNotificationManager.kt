@@ -238,7 +238,8 @@ object TaskNotificationManager {
         context: Context,
         ruleId: String,
         title: String,
-        body: String
+        body: String,
+        sessionId: String? = null
     ): Boolean {
         if (!canPostNotifications(context)) return false
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -259,6 +260,9 @@ object TaskNotificationManager {
         val notifId = 4000 + ((ruleId.hashCode() and 0x7FFFFFFF) % 900)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!sessionId.isNullOrBlank()) {
+                putExtra("SESSION_ID", sessionId)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,

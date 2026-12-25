@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.content.ContextCompat
+import com.runner.app.data.AutomationPolicy
 import com.runner.app.data.McpProtocol
 import com.runner.app.data.McpToolRegistry
 import com.runner.app.data.WebSource
@@ -1071,6 +1072,117 @@ object ToolDispatcher {
             }
         ))
 
+        // 18k. automation_list
+        tools.put(createToolFunction(
+            name = "automation_list",
+            description = "Возвращает список настроенных правил автоматизации Runner (ID, статус вкл/выкл, триггер, условия, действия).",
+            properties = JSONObject()
+        ))
+
+        // 18l. automation_create
+        tools.put(createToolFunction(
+            name = "automation_create",
+            description = "Создаёт новое правило автоматизации («Триггер -> Условия -> Действия») и сохраняет его в раздел Автоматизации (/auto). " +
+                    "Перед сохранением пользователю всегда показывается карточка подтверждения с предпросмотром правила.",
+            properties = JSONObject().apply {
+                put("name", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Короткое понятное название правила, например: 'Утренний AI-брифинг' или 'Ночной режим на зарядке'.")
+                })
+                put("description", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Необязательное краткое описание.")
+                })
+                put("trigger", JSONObject().apply {
+                    put("type", "object")
+                    put(
+                        "description",
+                        "Триггер запуска. Поля: type ('manual', 'schedule', 'charging_connected', 'charging_disconnected', 'battery_level', 'app_opened', 'wifi_connected', 'wifi_disconnected'); " +
+                            "для schedule: hour (0-23), minute (0-59), days_of_week ([1..7] где 1=Пн..7=Вс, пусто=ежедневно); " +
+                            "для battery_level: battery_threshold (1-100), battery_direction ('below'|'above'); " +
+                            "для app_opened: package_name (или название приложения), app_label."
+                    )
+                    put("properties", JSONObject().apply {
+                        put("type", JSONObject().apply { put("type", "string") })
+                        put("hour", JSONObject().apply { put("type", "integer") })
+                        put("minute", JSONObject().apply { put("type", "integer") })
+                        put("days_of_week", JSONObject().apply {
+                            put("type", "array")
+                            put("items", JSONObject().apply { put("type", "integer") })
+                        })
+                        put("battery_threshold", JSONObject().apply { put("type", "integer") })
+                        put("battery_direction", JSONObject().apply { put("type", "string") })
+                        put("package_name", JSONObject().apply { put("type", "string") })
+                        put("app_label", JSONObject().apply { put("type", "string") })
+                    })
+                    put("required", JSONArray(listOf("type")))
+                })
+                put("conditions", JSONObject().apply {
+                    put("type", "array")
+                    put(
+                        "description",
+                        "Необязательные условия-ограничители: объекты с полем type ('time_window' [start_hour, end_hour], " +
+                            "'days_of_week' [days_of_week], 'charging_state' [require_charging], 'battery_range' [min_battery, max_battery], " +
+                            "'wifi_required' [require_wifi], 'screen_unlocked' [require_unlocked])."
+                    )
+                    put("items", JSONObject().apply { put("type", "object") })
+                })
+                put("actions", JSONObject().apply {
+                    put("type", "array")
+                    put(
+                        "description",
+                        "Цепочка действий (минимум 1). Поле type: " +
+                            "'notify' (title, text), 'speak_tts' (text), 'device_setting' (setting_key: volume_media|volume_ring|volume_alarm|brightness|dnd|ringer_mode, setting_value), " +
+                            "'media_control' (media_action: play|pause|toggle|next|previous|stop|mute|unmute), 'open_app' (app_query), 'open_url' (url), " +
+                            "'wait_delay' (delay_seconds), 'append_file' (file_path, text), 'http_request' (http_method, url, http_body), " +
+                            "'run_macro' (macro_name), 'call_mcp_tool' (mcp_tool_name, mcp_args_json), " +
+                            "'ai_prompt' (ai_prompt, ai_delivery: 'notify'|'chat'|'notify_and_chat'|'speak', ai_allow_tools: true/false, опционально ai_provider_id, ai_model_id). " +
+                            "В текстах и промптах поддерживаются переменные {{time}}, {{date}}, {{battery}}, {{app}}."
+                    )
+                    put("items", JSONObject().apply { put("type", "object") })
+                })
+                put("cooldown_seconds", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Минимальная пауза между срабатываниями в секундах (для ИИ минимум 300).")
+                })
+                put("max_runs_per_day", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Дневной лимит срабатываний (для ИИ по умолчанию 10).")
+                })
+            },
+            required = listOf("name", "trigger", "actions")
+        ))
+
+        // 18m. automation_toggle
+        tools.put(createToolFunction(
+            name = "automation_toggle",
+            description = "Включает или выключает существующее правило автоматизации по его ID или названию.",
+            properties = JSONObject().apply {
+                put("id", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "ID (или префикс ID) либо точное название правила из automation_list.")
+                })
+                put("enabled", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "true — включить правило, false — выключить.")
+                })
+            },
+            required = listOf("id", "enabled")
+        ))
+
+        // 18n. automation_delete
+        tools.put(createToolFunction(
+            name = "automation_delete",
+            description = "Удаляет правило автоматизации по его ID или названию.",
+            properties = JSONObject().apply {
+                put("id", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "ID (или префикс ID) либо название правила из automation_list.")
+                })
+            },
+            required = listOf("id")
+        ))
+
         // 19. ui_inspect
         tools.put(createToolFunction(
             name = "ui_inspect",
@@ -1318,7 +1430,11 @@ object ToolDispatcher {
         "set_device_setting",
         "memory_save",
         "memory_list",
-        "memory_delete"
+        "memory_delete",
+        "automation_list",
+        "automation_create",
+        "automation_toggle",
+        "automation_delete"
     )
 
     /** Инструменты долговременной памяти о пользователе (обрабатываются в MainViewModel через Room). */
@@ -1332,6 +1448,21 @@ object ToolDispatcher {
     val MEMORY_MUTATING_TOOL_NAMES: Set<String> = setOf(
         "memory_save",
         "memory_delete"
+    )
+
+    /** Инструменты управления правилами автоматизации из чата (обрабатываются в MainViewModel). */
+    val AUTOMATION_TOOL_NAMES: Set<String> = setOf(
+        "automation_list",
+        "automation_create",
+        "automation_toggle",
+        "automation_delete"
+    )
+
+    /** Изменяющие операции автоматизаций (всегда требуют подтверждения пользователя). */
+    val AUTOMATION_MUTATING_TOOL_NAMES: Set<String> = setOf(
+        "automation_create",
+        "automation_toggle",
+        "automation_delete"
     )
 
     /**
@@ -4656,6 +4787,10 @@ object ToolDispatcher {
         "calendar_create_event",
         "media_control",
         "set_device_setting",
+        // создание/изменение правил автоматизации (всегда через подтверждение)
+        "automation_create",
+        "automation_toggle",
+        "automation_delete",
         // действия на чужом экране: тап, долгое нажатие, ввод текста, системные кнопки
         "ui_click",
         "ui_long_click",
@@ -5042,6 +5177,52 @@ object ToolDispatcher {
                     )
                 )
             }
+            "automation_create" -> {
+                val parsed = AutomationPolicy.parseRuleFromToolArgs(
+                    argsJson = argsJson,
+                    nowMs = System.currentTimeMillis(),
+                    idGenerator = { "preview" }
+                )
+                val rule = parsed.getOrNull()
+                val ruleName = rule?.name ?: args.optString("name", "").ifBlank { tr("Новое правило", "New rule") }
+                val preview = if (rule != null) {
+                    AutomationPolicy.summarizeRule(rule)
+                } else {
+                    parsed.exceptionOrNull()?.message.orEmpty()
+                }
+                CriticalActionInfo(
+                    title = tr("Создание правила автоматизации", "Create automation rule"),
+                    details = ruleName,
+                    warning = tr(
+                        "Правило будет сохранено в раздел Автоматизации (/auto) и начнёт срабатывать по заданному триггеру. Фоновые ИИ-действия создаются в режиме read-only с защитным лимитом.",
+                        "This rule will be saved in Automations (/auto) and will run automatically when triggered. Background AI actions default to read-only with rate limits."
+                    ),
+                    preview = preview
+                )
+            }
+            "automation_toggle" -> {
+                val target = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                val enabled = args.optBoolean("enabled", true)
+                CriticalActionInfo(
+                    title = if (enabled) tr("Включение автоматизации", "Enable automation") else tr("Выключение автоматизации", "Disable automation"),
+                    details = target.ifBlank { tr("не указано", "not specified") },
+                    warning = tr(
+                        "Агент изменит состояние правила автоматизации.",
+                        "The agent will change the enabled state of an automation rule."
+                    )
+                )
+            }
+            "automation_delete" -> {
+                val target = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                CriticalActionInfo(
+                    title = tr("Удаление автоматизации", "Delete automation"),
+                    details = target.ifBlank { tr("не указано", "not specified") },
+                    warning = tr(
+                        "Правило автоматизации будет удалено.",
+                        "The automation rule will be permanently removed."
+                    )
+                )
+            }
             // Действия на чужом экране. Заголовок и детали важны: это
             // единственное, что пользователь видит перед тапом в чужом
             // приложении, где никакой корзины и отмены не существует.
@@ -5289,6 +5470,14 @@ object ToolDispatcher {
             }
             "memory_list" -> tr("Читаю память о пользователе", "Reading user memory")
             "memory_delete" -> tr("Удаляю факт из памяти", "Removing fact from memory")
+            "automation_list" -> tr("Читаю правила автоматизации", "Listing automation rules")
+            "automation_create" -> {
+                val name = args.optString("name", "").trim()
+                if (name.isNotBlank()) tr("Создаю правило «${name.take(36)}»", "Creating rule \"${name.take(36)}\"")
+                else tr("Создаю правило автоматизации", "Creating automation rule")
+            }
+            "automation_toggle" -> tr("Переключаю правило автоматизации", "Toggling automation rule")
+            "automation_delete" -> tr("Удаляю правило автоматизации", "Deleting automation rule")
             "run_shell_command" -> {
                 val command = args.optString("command", "").trim()
                 if (command.isNotBlank()) tr("Выполняю: ${compactShellCommand(command)}", "Running: ${compactShellCommand(command)}")

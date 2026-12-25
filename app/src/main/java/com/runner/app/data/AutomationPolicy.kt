@@ -136,15 +136,95 @@ object AutomationPolicy {
         }
     }
 
+    /** Содержит ли правило фоновый вызов ИИ-агента. */
+    fun hasAiAction(rule: AutomationRule): Boolean =
+        rule.actions.any { it.type == AutomationActionType.AI_PROMPT }
+
     /**
-     * Проверяет cooldown и дневной лимит запусков.
+     * Эффективный cooldown правила. Для автоматических правил с ИИ действует
+     * минимальный защитный порог [AutomationRule.MIN_AI_COOLDOWN_SECONDS] (5 мин),
+     * чтобы спам системных событий не сжёг лимиты API.
+     */
+    fun effectiveCooldownSeconds(rule: AutomationRule): Int {
+        val raw = rule.cooldownSeconds.coerceAtLeast(0)
+        return if (hasAiAction(rule) && rule.trigger.type != AutomationTriggerType.MANUAL) {
+            maxOf(raw, AutomationRule.MIN_AI_COOLDOWN_SECONDS)
+        } else {
+            raw
+        }
+    }
+
+    /**
+     * Эффективный дневной лимит запусков. Для правил с ИИ, у которых лимит не задан (0),
+     * применяется защитный дефолт [AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY] (10/день).
+     */
+    fun effectiveMaxRunsPerDay(rule: AutomationRule): Int {
+        val raw = rule.maxRunsPerDay.coerceAtLeast(0)
+        return if (hasAiAction(rule) && raw == 0) {
+            AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY
+        } else {
+            raw
+        }
+    }
+
+    /** Безопасный read-only набор встроенных инструментов для фонового ИИ-агента. */
+    val BACKGROUND_READ_ONLY_TOOLS: Set<String> = setOf(
+        "get_storage_summary",
+        "find_largest_files",
+        "find_junk_files",
+        "get_folder_summary",
+        "list_dir",
+        "search_files",
+        "read_file",
+        "web_search",
+        "web_fetch",
+        "calendar_list_events",
+        "device_status",
+        "memory_list",
+        "automation_list"
+    )
+
+    /**
+     * Ограниченный набор изменяющих инструментов, допустимых в фоне ТОЛЬКО при явном
+     * включении [AutomationAction.aiAllowMutations]. Удаление файлов, shell, Termux,
+     * Shizuku, звонки, UI-клики и destructive MCP в фоне запрещены всегда.
+     */
+    val BACKGROUND_OPTIONAL_MUTATING_TOOLS: Set<String> = setOf(
+        "write_file",
+        "calendar_create_event"
+    )
+
+    /**
+     * Формирует список имён инструментов, доступных фоновому ИИ-действию.
+     */
+    fun allowedBackgroundToolNames(
+        allowTools: Boolean,
+        allowMutations: Boolean,
+        activeMcpTools: List<RegisteredMcpTool> = emptyList()
+    ): Set<String> {
+        if (!allowTools) return emptySet()
+        val allowed = LinkedHashSet<String>(BACKGROUND_READ_ONLY_TOOLS)
+        if (allowMutations) {
+            allowed.addAll(BACKGROUND_OPTIONAL_MUTATING_TOOLS)
+        }
+        for (reg in activeMcpTools) {
+            if (reg.tool.annotations.destructiveHint) continue
+            if (reg.tool.annotations.readOnlyHint || allowMutations) {
+                allowed.add(reg.qualifiedName)
+            }
+        }
+        return allowed
+    }
+
+    /**
+     * Проверяет cooldown и дневной лимит запусков (с учётом защитных лимитов для ИИ-правил).
      */
     fun checkRateLimits(
         rule: AutomationRule,
         nowEpochMs: Long,
         dateKey: String
     ): RateLimitResult {
-        val cooldownMs = rule.cooldownSeconds.coerceAtLeast(0).toLong() * 1000L
+        val cooldownMs = effectiveCooldownSeconds(rule).toLong() * 1000L
         if (cooldownMs > 0L && rule.lastTriggeredAt > 0L) {
             val elapsed = nowEpochMs - rule.lastTriggeredAt
             if (elapsed in 0 until cooldownMs) {
@@ -156,9 +236,10 @@ object AutomationPolicy {
                 )
             }
         }
-        if (rule.maxRunsPerDay > 0) {
+        val maxPerDay = effectiveMaxRunsPerDay(rule)
+        if (maxPerDay > 0) {
             val todayRuns = if (rule.runsTodayDate == dateKey) rule.runsTodayCount else 0
-            if (todayRuns >= rule.maxRunsPerDay) {
+            if (todayRuns >= maxPerDay) {
                 return RateLimitResult(
                     allowed = false,
                     status = AutomationRunStatus.SKIPPED_DAILY_LIMIT
@@ -292,10 +373,295 @@ object AutomationPolicy {
                 AutomationActionType.CALL_MCP_TOOL -> if (action.mcpToolName.isBlank()) {
                     return "Выберите инструмент MCP"
                 }
+                AutomationActionType.AI_PROMPT -> if (action.aiPrompt.isBlank()) {
+                    return "Укажите промпт для фонового ИИ"
+                }
                 else -> Unit
             }
         }
         return null
+    }
+
+    /**
+     * Разбирает JSON-аргументы инструмента `automation_create` от LLM в валидированное правило.
+     * Принудительно применяет безопасные ограничения для ИИ-действий (read-only `aiAllowMutations=false`,
+     * минимальный cooldown 300с и дневной лимит по умолчанию).
+     */
+    fun parseRuleFromToolArgs(
+        argsJson: String,
+        nowMs: Long,
+        idGenerator: () -> String
+    ): Result<AutomationRule> {
+        val root = MiniJson.parseObject(argsJson)
+            ?: return Result.failure(IllegalArgumentException("Некорректный JSON аргументов automation_create"))
+
+        val name = root.anyStr("name", "title").trim()
+        val description = root.anyStr("description").trim()
+        val enabled = root.anyBool("enabled", default = true)
+
+        val triggerObj = root["trigger"] as? Map<*, *>
+        val triggerTypeCode = triggerObj?.anyStr("type") ?: root.anyStr("trigger_type", "trigger")
+        val triggerType = AutomationTriggerType.fromCode(triggerTypeCode)
+        val timePair = parseHourMinute(
+            triggerObj?.anyStr("time") ?: root.anyStr("time"),
+            defaultHour = triggerObj?.anyInt("hour") ?: root.anyInt("hour") ?: 8,
+            defaultMinute = triggerObj?.anyInt("minute") ?: root.anyInt("minute") ?: 0
+        )
+        val trigger = AutomationTrigger(
+            type = triggerType,
+            hour = timePair.first.coerceIn(0, 23),
+            minute = timePair.second.coerceIn(0, 59),
+            daysOfWeek = parseDaysOfWeek(
+                triggerObj?.get("days_of_week") ?: triggerObj?.get("daysOfWeek") ?: triggerObj?.get("days")
+                    ?: root["days_of_week"] ?: root["days"]
+            ),
+            batteryThreshold = (triggerObj?.anyInt("battery_threshold", "batteryThreshold", "threshold")
+                ?: root.anyInt("battery_threshold") ?: 20).coerceIn(1, 100),
+            batteryDirection = (triggerObj?.anyStr("battery_direction", "batteryDirection", "direction")
+                ?: root.anyStr("battery_direction")).ifBlank { "below" }.lowercase(Locale.ROOT),
+            packageName = (triggerObj?.anyStr("package_name", "packageName", "package", "app")
+                ?: root.anyStr("package_name", "app")).trim(),
+            appLabel = (triggerObj?.anyStr("app_label", "appLabel", "label")
+                ?: root.anyStr("app_label")).trim()
+        )
+
+        val rawConds = (root["conditions"] as? List<*>).orEmpty()
+        val conditions = rawConds.take(AutomationRule.MAX_CONDITIONS_PER_RULE).mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val cType = AutomationConditionType.fromCode(obj.anyStr("type")) ?: return@mapNotNull null
+            val startPair = parseHourMinute(
+                obj.anyStr("start_time", "start", "from"),
+                defaultHour = obj.anyInt("start_hour", "startHour") ?: 23,
+                defaultMinute = obj.anyInt("start_minute", "startMinute") ?: 0
+            )
+            val endPair = parseHourMinute(
+                obj.anyStr("end_time", "end", "to"),
+                defaultHour = obj.anyInt("end_hour", "endHour") ?: 7,
+                defaultMinute = obj.anyInt("end_minute", "endMinute") ?: 0
+            )
+            AutomationCondition(
+                type = cType,
+                startHour = startPair.first.coerceIn(0, 23),
+                startMinute = startPair.second.coerceIn(0, 59),
+                endHour = endPair.first.coerceIn(0, 23),
+                endMinute = endPair.second.coerceIn(0, 59),
+                daysOfWeek = parseDaysOfWeek(obj["days_of_week"] ?: obj["daysOfWeek"] ?: obj["days"]),
+                requireCharging = obj.anyBool("require_charging", "requireCharging", "charging", default = true),
+                minBattery = obj.anyInt("min_battery", "minBattery")?.coerceIn(0, 100),
+                maxBattery = obj.anyInt("max_battery", "maxBattery")?.coerceIn(0, 100),
+                requireWifi = obj.anyBool("require_wifi", "requireWifi", "wifi", default = true),
+                requireUnlocked = obj.anyBool("require_unlocked", "requireUnlocked", "unlocked", default = true)
+            )
+        }
+
+        val rawActions = (root["actions"] as? List<*>).orEmpty()
+        val actions = rawActions.take(AutomationRule.MAX_ACTIONS_PER_RULE).mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val aType = AutomationActionType.fromCode(obj.anyStr("type")) ?: return@mapNotNull null
+            val rawDelivery = obj.anyStr("ai_delivery", "aiDelivery", "delivery").lowercase(Locale.ROOT)
+            val cleanDelivery = if (rawDelivery in setOf("notify", "chat", "notify_and_chat", "speak")) {
+                rawDelivery
+            } else {
+                "notify_and_chat"
+            }
+            val rawMcpArgs = when (val v = obj["mcp_args_json"] ?: obj["mcpArgsJson"] ?: obj["arguments"]) {
+                is String -> v.ifBlank { "{}" }
+                is Map<*, *> -> McpProtocol.encodeJson(v)
+                else -> "{}"
+            }
+            val rawHttpBody = when (val v = obj["http_body"] ?: obj["httpBody"] ?: obj["body"]) {
+                is String -> v
+                is Map<*, *> -> McpProtocol.encodeJson(v)
+                else -> ""
+            }
+            AutomationAction(
+                id = idGenerator(),
+                type = aType,
+                title = obj.anyStr("title"),
+                text = obj.anyStr("text", "body", "message"),
+                settingKey = obj.anyStr("setting_key", "settingKey", "setting").ifBlank { "volume_media" },
+                settingValue = obj.anyStr("setting_value", "settingValue", "value").ifBlank { "50" },
+                mediaAction = obj.anyStr("media_action", "mediaAction", "action").ifBlank { "pause" },
+                appQuery = obj.anyStr("app_query", "appQuery", "app", "package_name"),
+                url = obj.anyStr("url"),
+                delaySeconds = (obj.anyInt("delay_seconds", "delaySeconds", "seconds") ?: 3).coerceIn(1, 300),
+                filePath = obj.anyStr("file_path", "filePath", "path").ifBlank { "Documents/runner_log.txt" },
+                httpMethod = obj.anyStr("http_method", "httpMethod", "method").ifBlank { "POST" }.uppercase(Locale.ROOT),
+                httpHeaders = obj.anyStr("http_headers", "httpHeaders", "headers"),
+                httpBody = rawHttpBody,
+                macroId = obj.anyStr("macro_id", "macroId"),
+                macroName = obj.anyStr("macro_name", "macroName", "macro"),
+                mcpToolName = obj.anyStr("mcp_tool_name", "mcpToolName", "tool"),
+                mcpArgsJson = rawMcpArgs,
+                aiPrompt = obj.anyStr("ai_prompt", "aiPrompt", "prompt"),
+                aiProviderId = obj.anyStr("ai_provider_id", "aiProviderId", "provider_id"),
+                aiModelId = obj.anyStr("ai_model_id", "aiModelId", "model"),
+                aiDelivery = cleanDelivery,
+                aiAllowTools = obj.anyBool("ai_allow_tools", "aiAllowTools", "allow_tools", default = true),
+                // Из чата ИИ никогда не выдаёт сам себе права на мутации в фоне —
+                // при желании пользователь включит этот тумблер вручную в редакторе правила.
+                aiAllowMutations = false
+            )
+        }
+
+        val hasAi = actions.any { it.type == AutomationActionType.AI_PROMPT }
+        val rawCooldown = root.anyInt("cooldown_seconds", "cooldownSeconds", "cooldown")
+            ?: if (hasAi) AutomationRule.MIN_AI_COOLDOWN_SECONDS else AutomationRule.DEFAULT_COOLDOWN_SECONDS
+        val safeCooldown = if (hasAi && trigger.type != AutomationTriggerType.MANUAL) {
+            rawCooldown.coerceIn(AutomationRule.MIN_AI_COOLDOWN_SECONDS, AutomationRule.MAX_COOLDOWN_SECONDS)
+        } else {
+            rawCooldown.coerceIn(0, AutomationRule.MAX_COOLDOWN_SECONDS)
+        }
+        val rawDaily = root.anyInt("max_runs_per_day", "maxRunsPerDay") ?: 0
+        val safeDaily = if (hasAi) {
+            if (rawDaily <= 0) AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY else rawDaily.coerceIn(1, 50)
+        } else {
+            rawDaily.coerceAtLeast(0)
+        }
+
+        val rule = AutomationRule(
+            id = idGenerator(),
+            name = name,
+            description = description,
+            enabled = enabled,
+            trigger = trigger,
+            conditions = conditions,
+            actions = actions,
+            cooldownSeconds = safeCooldown,
+            maxRunsPerDay = safeDaily,
+            createdAt = nowMs
+        )
+        val validationError = validateRule(rule)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        return Result.success(rule)
+    }
+
+    /** Короткое человекочитаемое описание правила (для превью подтверждения и `automation_list`). */
+    fun summarizeRule(rule: AutomationRule): String = buildString {
+        val trig = when (rule.trigger.type) {
+            AutomationTriggerType.MANUAL -> "вручную"
+            AutomationTriggerType.SCHEDULE -> {
+                val t = formatTime(rule.trigger.hour, rule.trigger.minute)
+                val d = if (rule.trigger.daysOfWeek.isEmpty()) "ежедневно" else "дни ${rule.trigger.daysOfWeek.sorted().joinToString(",")}"
+                "расписание $t ($d)"
+            }
+            AutomationTriggerType.CHARGING_CONNECTED -> "зарядка подключена"
+            AutomationTriggerType.CHARGING_DISCONNECTED -> "зарядка отключена"
+            AutomationTriggerType.BATTERY_LEVEL -> {
+                val op = if (rule.trigger.batteryDirection == "above") "≥" else "≤"
+                "батарея $op ${rule.trigger.batteryThreshold}%"
+            }
+            AutomationTriggerType.APP_OPENED -> "открытие ${rule.trigger.appLabel.ifBlank { rule.trigger.packageName }}"
+            AutomationTriggerType.WIFI_CONNECTED -> "Wi-Fi подключён"
+            AutomationTriggerType.WIFI_DISCONNECTED -> "Wi-Fi отключён"
+        }
+        append("Триггер: ").append(trig)
+        if (rule.conditions.isNotEmpty()) {
+            append("\nУсловий: ").append(rule.conditions.size)
+        }
+        append("\nДействия:")
+        rule.actions.forEachIndexed { idx, a ->
+            append("\n  ").append(idx + 1).append(". ")
+            when (a.type) {
+                AutomationActionType.NOTIFY -> append("Уведомление «${a.title.ifBlank { a.text }.take(60)}»")
+                AutomationActionType.SPEAK_TTS -> append("Озвучить «${a.text.take(60)}»")
+                AutomationActionType.DEVICE_SETTING -> append("Настройка ${a.settingKey} = ${a.settingValue}")
+                AutomationActionType.MEDIA_CONTROL -> append("Медиа: ${a.mediaAction}")
+                AutomationActionType.OPEN_APP -> append("Открыть приложение: ${a.appQuery}")
+                AutomationActionType.OPEN_URL -> append("Открыть URL: ${a.url}")
+                AutomationActionType.WAIT_DELAY -> append("Пауза ${a.delaySeconds}с")
+                AutomationActionType.APPEND_FILE -> append("Дописать в ${a.filePath}")
+                AutomationActionType.HTTP_REQUEST -> append("HTTP ${a.httpMethod} ${a.url}")
+                AutomationActionType.RUN_MACRO -> append("UI-макрос: ${a.macroName.ifBlank { a.macroId }}")
+                AutomationActionType.CALL_MCP_TOOL -> append("MCP: ${a.mcpToolName}")
+                AutomationActionType.AI_PROMPT -> {
+                    val mode = if (a.aiAllowMutations) "с записью" else if (a.aiAllowTools) "read-only" else "без тулов"
+                    append("ИИ ($mode, ${a.aiDelivery}): «${a.aiPrompt.take(70)}»")
+                }
+            }
+        }
+        append("\nЗащита: пауза ${effectiveCooldownSeconds(rule)}с")
+        val daily = effectiveMaxRunsPerDay(rule)
+        if (daily > 0) append(", лимит $daily/день")
+    }
+
+    private fun parseHourMinute(raw: String, defaultHour: Int, defaultMinute: Int): Pair<Int, Int> {
+        val clean = raw.trim()
+        if (clean.contains(':')) {
+            val parts = clean.split(':')
+            val h = parts.getOrNull(0)?.trim()?.toIntOrNull()
+            val m = parts.getOrNull(1)?.trim()?.toIntOrNull()
+            if (h != null && m != null) return h to m
+        }
+        return defaultHour to defaultMinute
+    }
+
+    private fun parseDaysOfWeek(raw: Any?): Set<Int> {
+        val out = LinkedHashSet<Int>()
+        when (raw) {
+            is List<*> -> for (item in raw) {
+                parseSingleDay(item)?.let { out.add(it) }
+            }
+            is String -> {
+                val lower = raw.trim().lowercase(Locale.ROOT)
+                when (lower) {
+                    "weekdays", "будни", "mon-fri", "пн-пт" -> out.addAll(listOf(1, 2, 3, 4, 5))
+                    "weekend", "weekends", "выходные", "сб-вс" -> out.addAll(listOf(6, 7))
+                    "daily", "everyday", "ежедневно" -> Unit
+                    else -> lower.split(',', ' ', ';').forEach { tok -> parseSingleDay(tok)?.let { out.add(it) } }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun parseSingleDay(raw: Any?): Int? = when (raw) {
+        is Number -> raw.toInt().takeIf { it in 1..7 }
+        is String -> when (raw.trim().lowercase(Locale.ROOT)) {
+            "1", "mon", "monday", "пн" -> 1
+            "2", "tue", "tuesday", "вт" -> 2
+            "3", "wed", "wednesday", "ср" -> 3
+            "4", "thu", "thursday", "чт" -> 4
+            "5", "fri", "friday", "пт" -> 5
+            "6", "sat", "saturday", "сб" -> 6
+            "7", "sun", "sunday", "вс" -> 7
+            else -> null
+        }
+        else -> null
+    }
+
+    private fun Map<*, *>.anyStr(vararg keys: String): String {
+        for (k in keys) {
+            val v = this[k]
+            if (v is String && v.isNotBlank()) return v
+            if (v is Number || v is Boolean) return v.toString()
+        }
+        return ""
+    }
+
+    private fun Map<*, *>.anyInt(vararg keys: String): Int? {
+        for (k in keys) {
+            when (val v = this[k]) {
+                is Number -> return v.toInt()
+                is String -> v.trim().toIntOrNull()?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun Map<*, *>.anyBool(vararg keys: String, default: Boolean): Boolean {
+        for (k in keys) {
+            when (val v = this[k]) {
+                is Boolean -> return v
+                is String -> {
+                    if (v.equals("true", ignoreCase = true)) return true
+                    if (v.equals("false", ignoreCase = true)) return false
+                }
+            }
+        }
+        return default
     }
 
     fun formatTime(hour: Int, minute: Int): String =
@@ -451,7 +817,13 @@ object AutomationJsonCodec {
         "macroId" to a.macroId,
         "macroName" to a.macroName,
         "mcpToolName" to a.mcpToolName,
-        "mcpArgsJson" to a.mcpArgsJson
+        "mcpArgsJson" to a.mcpArgsJson,
+        "aiPrompt" to a.aiPrompt,
+        "aiProviderId" to a.aiProviderId,
+        "aiModelId" to a.aiModelId,
+        "aiDelivery" to a.aiDelivery,
+        "aiAllowTools" to a.aiAllowTools,
+        "aiAllowMutations" to a.aiAllowMutations
     )
 
     private fun decodeAction(obj: Map<*, *>): AutomationAction? {
@@ -474,7 +846,13 @@ object AutomationJsonCodec {
             macroId = obj.str("macroId"),
             macroName = obj.str("macroName"),
             mcpToolName = obj.str("mcpToolName"),
-            mcpArgsJson = obj.str("mcpArgsJson", "{}")
+            mcpArgsJson = obj.str("mcpArgsJson", "{}"),
+            aiPrompt = obj.str("aiPrompt"),
+            aiProviderId = obj.str("aiProviderId"),
+            aiModelId = obj.str("aiModelId"),
+            aiDelivery = obj.str("aiDelivery", "notify_and_chat"),
+            aiAllowTools = obj.bool("aiAllowTools", true),
+            aiAllowMutations = obj.bool("aiAllowMutations", false)
         )
     }
 

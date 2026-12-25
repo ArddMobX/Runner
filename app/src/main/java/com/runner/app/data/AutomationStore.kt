@@ -36,6 +36,16 @@ class AutomationStore private constructor(context: Context) {
 
     fun findById(id: String): AutomationRule? = _rules.value.firstOrNull { it.id == id }
 
+    fun findByIdOrName(query: String): AutomationRule? {
+        val clean = query.trim()
+        if (clean.isEmpty()) return null
+        val list = _rules.value
+        return list.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+            ?: list.firstOrNull { it.id.startsWith(clean, ignoreCase = true) }
+            ?: list.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+            ?: list.firstOrNull { it.name.contains(clean, ignoreCase = true) }
+    }
+
     fun upsert(rule: AutomationRule): AutomationRule = synchronized(lock) {
         val current = _rules.value.toMutableList()
         val clean = rule.copy(
@@ -137,6 +147,75 @@ class AutomationStore private constructor(context: Context) {
             }
 
         val TEMPLATES: List<AutomationTemplate> = listOf(
+            AutomationTemplate(
+                id = "morning_ai_briefing",
+                titleRu = "Утренний AI-брифинг (08:30)",
+                titleEn = "Morning AI briefing (08:30)",
+                subtitleRu = "Будни 08:30 → ИИ читает календарь и шлёт краткий план в пуш + чат",
+                subtitleEn = "Weekdays 08:30 → AI reads calendar and sends a brief plan to push + chat",
+                buildRule = { id, nowMs ->
+                    AutomationRule(
+                        id = id,
+                        name = "Утренний AI-брифинг",
+                        description = "В будни в 08:30 ИИ проверяет события календаря на сегодня и присылает короткий план дня",
+                        enabled = true,
+                        trigger = AutomationTrigger(
+                            type = AutomationTriggerType.SCHEDULE,
+                            hour = 8,
+                            minute = 30,
+                            daysOfWeek = setOf(1, 2, 3, 4, 5)
+                        ),
+                        actions = listOf(
+                            AutomationAction(
+                                id = UUID.randomUUID().toString(),
+                                type = AutomationActionType.AI_PROMPT,
+                                aiPrompt = "Сейчас {{time}} ({{date}}), заряд батареи {{battery}}%. " +
+                                    "Проверь мой календарь на сегодня (calendar_list_events) и составь супер-короткую утреннюю сводку в 3–5 пунктов: ключевые дела, время и напоминания.",
+                                aiDelivery = "notify_and_chat",
+                                aiAllowTools = true,
+                                aiAllowMutations = false
+                            )
+                        ),
+                        cooldownSeconds = 300,
+                        maxRunsPerDay = 3,
+                        createdAt = nowMs
+                    )
+                }
+            ),
+            AutomationTemplate(
+                id = "evening_ai_digest",
+                titleRu = "Вечерняя AI-сводка (21:00)",
+                titleEn = "Evening AI digest (21:00)",
+                subtitleRu = "Ежедневно 21:00 → ИИ смотрит планы на завтра и напоминает о важном",
+                subtitleEn = "Daily 21:00 → AI checks tomorrow's schedule and sends a short recap",
+                buildRule = { id, nowMs ->
+                    AutomationRule(
+                        id = id,
+                        name = "Вечерняя AI-сводка",
+                        description = "Каждый вечер в 21:00 ИИ проверяет завтрашние события и даёт краткую сводку",
+                        enabled = true,
+                        trigger = AutomationTrigger(
+                            type = AutomationTriggerType.SCHEDULE,
+                            hour = 21,
+                            minute = 0
+                        ),
+                        actions = listOf(
+                            AutomationAction(
+                                id = UUID.randomUUID().toString(),
+                                type = AutomationActionType.AI_PROMPT,
+                                aiPrompt = "Сейчас вечер {{time}} ({{date}}), заряд телефона {{battery}}%. " +
+                                    "Посмотри события календаря на завтра и коротко (3–4 строки) напиши, что важного запланировано, и напомни поставить телефон на зарядку, если заряд ниже 40%.",
+                                aiDelivery = "notify_and_chat",
+                                aiAllowTools = true,
+                                aiAllowMutations = false
+                            )
+                        ),
+                        cooldownSeconds = 300,
+                        maxRunsPerDay = 3,
+                        createdAt = nowMs
+                    )
+                }
+            ),
             AutomationTemplate(
                 id = "night_charge_dnd",
                 titleRu = "Ночной режим на зарядке",
