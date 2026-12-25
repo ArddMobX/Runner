@@ -5,10 +5,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -53,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -78,7 +83,10 @@ import com.runner.app.data.Provider
 import com.runner.app.data.UiMacro
 import com.runner.app.service.RunnerAccessibilityService
 import com.runner.app.ui.components.RunnerIcons
+import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
+import com.runner.app.ui.theme.Spacing
+import com.runner.app.ui.theme.StatusError
 import com.runner.app.ui.theme.TypeScale
 import com.runner.app.util.tr
 import java.text.SimpleDateFormat
@@ -87,7 +95,7 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Экран «Автоматизации» (правила «Триггер → Условия → Действия»: локальные 0-токенные и фоновый ИИ).
+ * Экран «Автоматизации» (правила: триггер, условия, действия; локальные и с фоновым ИИ).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -115,13 +123,13 @@ fun AutomationsScreen(viewModel: MainViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
             text = tr(
-                "Правила «Триггер → Условия → Действия»: нативные действия за 0 токенов, UI-макросы, MCP и фоновый ИИ-агент. Правила можно создавать прямо из чата словами.",
-                "Rules \"Trigger → Conditions → Actions\": zero-token native actions, UI macros, MCP, and background AI agent. You can also create rules in plain language from chat."
+                "Правила из триггера, условий и действий: системные команды без токенов, UI-макросы, MCP и фоновый ИИ. Правила также можно создавать прямо в чате.",
+                "Rules built from trigger, conditions, and actions: zero-token system commands, UI macros, MCP, and background AI. You can also create rules from chat."
             ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = TypeScale.label,
@@ -129,8 +137,8 @@ fun AutomationsScreen(viewModel: MainViewModel) {
         )
         Text(
             text = tr(
-                "Активно: $activeCount из ${rules.size} · Быстрый вход: /auto · Переменные: {{time}}, {{battery}}, {{app}}",
-                "Active: $activeCount of ${rules.size} · Quick open: /auto · Vars: {{time}}, {{battery}}, {{app}}"
+                "Активно: $activeCount из ${rules.size} · Вход: /auto · Переменные: {{time}}, {{battery}}, {{app}}",
+                "Active: $activeCount of ${rules.size} · Open: /auto · Vars: {{time}}, {{battery}}, {{app}}"
             ),
             color = MaterialTheme.colorScheme.outline,
             fontSize = TypeScale.caption,
@@ -139,11 +147,12 @@ fun AutomationsScreen(viewModel: MainViewModel) {
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             FilterChip(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
+                shape = RunnerShapes.pill,
                 label = {
                     Text(
                         tr("Правила (${rules.size})", "Rules (${rules.size})"),
@@ -154,6 +163,7 @@ fun AutomationsScreen(viewModel: MainViewModel) {
             FilterChip(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
+                shape = RunnerShapes.pill,
                 label = {
                     Text(
                         tr("Журнал (${logs.size})", "Log (${logs.size})"),
@@ -168,11 +178,12 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                 Surface(
                     shape = RunnerShapes.medium,
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -183,7 +194,7 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                         )
                         Text(
                             text = tr(
-                                "Для триггера «Открытие приложения» включи Спецвозможности Runner в разделе Доступы.",
+                                "Для триггера «Открытие приложения» включите Спецвозможности Runner в разделе Доступы.",
                                 "Enable Runner Accessibility Service in Permissions for \"App opened\" triggers."
                             ),
                             color = MaterialTheme.colorScheme.onErrorContainer,
@@ -194,25 +205,26 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                 }
             }
 
-            OutlinedButton(
+            Button(
                 onClick = {
                     editingRule = null
                     showEditor = true
                 },
+                shape = RunnerShapes.pill,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
                     imageVector = RunnerIcons.Add,
                     contentDescription = null,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(18.dp)
                 )
-                Spacer(modifier = Modifier.width(7.dp))
+                Spacer(modifier = Modifier.width(Spacing.sm))
                 Text(tr("Создать правило", "Create rule"))
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 Text(
-                    text = tr("Готовые шаблоны (в 1 тап)", "Quick templates (1 tap)"),
+                    text = tr("Шаблоны", "Templates"),
                     color = MaterialTheme.colorScheme.outline,
                     fontSize = TypeScale.caption,
                     fontWeight = FontWeight.Medium
@@ -233,6 +245,7 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                                 )
                                 showEditor = true
                             },
+                            shape = RunnerShapes.pill,
                             label = {
                                 Text(tr(tpl.titleRu, tpl.titleEn), fontSize = TypeScale.caption)
                             },
@@ -252,14 +265,11 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                 Surface(
                     shape = RunnerShapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        0.7.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                    ),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
+                        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
@@ -268,18 +278,18 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                             tint = MaterialTheme.colorScheme.outline,
                             modifier = Modifier.size(26.dp)
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(Spacing.sm))
                         Text(
                             text = tr("Автоматизаций пока нет", "No automations yet"),
                             color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = TypeScale.label,
+                            fontSize = TypeScale.body,
                             fontWeight = FontWeight.Medium
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(Spacing.xs))
                         Text(
                             text = tr(
-                                "Выбери готовый шаблон сверху или нажми «Создать правило» — каждое правило можно сразу проверить кнопкой «Тест».",
-                                "Pick a quick template above or tap \"Create rule\" — every rule can be verified immediately with the Test button."
+                                "Выберите шаблон сверху или нажмите «Создать правило». Любое правило можно сразу проверить кнопкой «Тест».",
+                                "Pick a template above or tap \"Create rule\". Any rule can be checked right away with Test."
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.caption,
@@ -313,10 +323,13 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = { viewModel.clearAutomationLogs() }) {
+                    TextButton(
+                        onClick = { viewModel.clearAutomationLogs() },
+                        shape = RunnerShapes.pill
+                    ) {
                         Text(
                             text = tr("Очистить журнал", "Clear log"),
-                            color = MaterialTheme.colorScheme.error,
+                            color = StatusError,
                             fontSize = TypeScale.caption
                         )
                     }
@@ -328,14 +341,11 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                 Surface(
                     shape = RunnerShapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        0.7.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                    ),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
+                        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
@@ -348,9 +358,10 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                         Text(
                             text = tr("Журнал срабатываний пуст", "Run log is empty"),
                             color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = TypeScale.label,
+                            fontSize = TypeScale.body,
                             fontWeight = FontWeight.Medium
                         )
+                        Spacer(modifier = Modifier.height(Spacing.xs))
                         Text(
                             text = tr(
                                 "Здесь появятся все срабатывания, пропуски по условиям и результаты тестовых запусков.",
@@ -364,7 +375,7 @@ fun AutomationsScreen(viewModel: MainViewModel) {
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(Spacing.xl))
     }
 
     if (showEditor) {
@@ -395,6 +406,8 @@ fun AutomationsScreen(viewModel: MainViewModel) {
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RunnerShapes.extraLarge,
             title = { Text(tr("Удалить правило?", "Delete rule?")) },
             text = {
                 Text(
@@ -411,7 +424,7 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                         deleteTarget = null
                     }
                 ) {
-                    Text(tr("Удалить", "Delete"), color = MaterialTheme.colorScheme.error)
+                    Text(tr("Удалить", "Delete"), color = StatusError)
                 }
             },
             dismissButton = {
@@ -436,17 +449,14 @@ private fun AutomationRuleCard(
     Surface(
         shape = RunnerShapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            0.7.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-        ),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (rule.enabled) 1f else 0.65f)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -472,7 +482,7 @@ private fun AutomationRuleCard(
                             text = rule.name,
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = TypeScale.body,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -502,7 +512,7 @@ private fun AutomationRuleCard(
             if (rule.conditions.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
                 ) {
                     rule.conditions.forEach { cond ->
                         AutoBadge(
@@ -514,7 +524,7 @@ private fun AutomationRuleCard(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
                 rule.actions.forEachIndexed { idx, action ->
                     Text(
                         text = "${idx + 1}. ${formatActionShort(action)}",
@@ -535,7 +545,7 @@ private fun AutomationRuleCard(
                         }
                     },
                     color = MaterialTheme.colorScheme.outline,
-                    fontSize = 11.sp,
+                    fontSize = TypeScale.micro,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -545,24 +555,38 @@ private fun AutomationRuleCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(
+                Surface(
+                    shape = RunnerShapes.pill,
+                    color = MaterialTheme.colorScheme.primaryContainer,
                     onClick = onTest,
                     enabled = !isTesting
                 ) {
-                    if (isTesting) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = RunnerIcons.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = Spacing.md, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                    ) {
+                        if (isTesting) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = RunnerIcons.PlayArrow,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = tr("Тест", "Test"),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontSize = TypeScale.caption,
+                            fontWeight = FontWeight.Medium
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(tr("Тест", "Test"), fontSize = TypeScale.caption)
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 IconButton(onClick = onEdit) {
@@ -619,15 +643,12 @@ private fun AutomationLogCard(log: AutomationRunLog) {
     Surface(
         shape = RunnerShapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            0.7.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-        ),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -649,7 +670,7 @@ private fun AutomationLogCard(log: AutomationRunLog) {
                 text = "${timeFmt.format(Date(log.timestampMs))} · ${log.triggerSummary}" +
                     if (log.durationMs > 0L) " · ${log.durationMs} мс" else "",
                 color = MaterialTheme.colorScheme.outline,
-                fontSize = 11.sp
+                fontSize = TypeScale.micro
             )
             if (log.summary.isNotBlank()) {
                 Text(
@@ -670,15 +691,15 @@ private fun AutoBadge(
     contentColor: Color
 ) {
     Surface(
-        shape = RunnerShapes.small,
+        shape = RunnerShapes.pill,
         color = containerColor
     ) {
         Text(
             text = text,
             color = contentColor,
-            fontSize = 10.5.sp,
+            fontSize = TypeScale.micro,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            modifier = Modifier.padding(horizontal = Spacing.sm, vertical = Spacing.xxs)
         )
     }
 }
@@ -742,16 +763,30 @@ private fun AutomationRuleEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f),
+        shape = RunnerShapes.sheet,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 10.dp)
+                    .width(32.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+            )
+        }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp)
+                .imePadding()
                 .navigationBarsPadding()
-                .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = Spacing.lg)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
             Text(
                 text = if (initial != null && initial.createdAt > 0L) {
@@ -760,7 +795,7 @@ private fun AutomationRuleEditorSheet(
                     tr("Новое правило", "New rule")
                 },
                 fontSize = TypeScale.title,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface
             )
 
@@ -769,18 +804,20 @@ private fun AutomationRuleEditorSheet(
                 onValueChange = { name = it },
                 label = { Text(tr("Название правила", "Rule name")) },
                 placeholder = { Text(tr("Например: Ночной режим", "E.g., Night mode")) },
+                shape = RunnerShapes.small,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
                 OutlinedTextField(
                     value = cooldownText,
                     onValueChange = { cooldownText = it.filter { ch -> ch.isDigit() }.take(5) },
                     label = { Text(tr("Пауза (сек)", "Cooldown (s)")) },
+                    shape = RunnerShapes.small,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -788,7 +825,8 @@ private fun AutomationRuleEditorSheet(
                 OutlinedTextField(
                     value = maxPerDayText,
                     onValueChange = { maxPerDayText = it.filter { ch -> ch.isDigit() }.take(4) },
-                    label = { Text(tr("Лимит/день (0=∞)", "Max/day (0=∞)")) },
+                    label = { Text(tr("Лимит/день (0 = нет)", "Max/day (0 = none)")) },
+                    shape = RunnerShapes.small,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -801,17 +839,18 @@ private fun AutomationRuleEditorSheet(
             Text(
                 text = tr("1. Триггер (когда запускать)", "1. Trigger (when to run)"),
                 fontSize = TypeScale.label,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs)
             ) {
                 AutomationTriggerType.entries.forEach { tType ->
                     FilterChip(
                         selected = trigger.type == tType,
                         onClick = { trigger = trigger.copy(type = tType) },
+                        shape = RunnerShapes.pill,
                         label = { Text(triggerTypeLabel(tType), fontSize = TypeScale.caption) }
                     )
                 }
@@ -821,7 +860,7 @@ private fun AutomationRuleEditorSheet(
                 AutomationTriggerType.SCHEDULE -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
                     ) {
                         OutlinedTextField(
                             value = trigger.hour.toString(),
@@ -830,7 +869,8 @@ private fun AutomationRuleEditorSheet(
                                 if (h != null) trigger = trigger.copy(hour = h.coerceIn(0, 23))
                                 else if (raw.isEmpty()) trigger = trigger.copy(hour = 0)
                             },
-                            label = { Text(tr("Час (0–23)", "Hour (0–23)")) },
+                            label = { Text(tr("Час (0-23)", "Hour (0-23)")) },
+                            shape = RunnerShapes.small,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -842,7 +882,8 @@ private fun AutomationRuleEditorSheet(
                                 if (m != null) trigger = trigger.copy(minute = m.coerceIn(0, 59))
                                 else if (raw.isEmpty()) trigger = trigger.copy(minute = 0)
                             },
-                            label = { Text(tr("Минута (0–59)", "Minute (0–59)")) },
+                            label = { Text(tr("Минута (0-59)", "Minute (0-59)")) },
+                            shape = RunnerShapes.small,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -862,7 +903,7 @@ private fun AutomationRuleEditorSheet(
                 AutomationTriggerType.BATTERY_LEVEL -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedTextField(
@@ -872,6 +913,7 @@ private fun AutomationRuleEditorSheet(
                                 if (pct != null) trigger = trigger.copy(batteryThreshold = pct.coerceIn(1, 100))
                             },
                             label = { Text(tr("Порог (%)", "Threshold (%)")) },
+                            shape = RunnerShapes.small,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -879,12 +921,14 @@ private fun AutomationRuleEditorSheet(
                         FilterChip(
                             selected = trigger.batteryDirection != "above",
                             onClick = { trigger = trigger.copy(batteryDirection = "below") },
-                            label = { Text("≤ %", fontSize = TypeScale.caption) }
+                            shape = RunnerShapes.pill,
+                            label = { Text("<= %", fontSize = TypeScale.caption) }
                         )
                         FilterChip(
                             selected = trigger.batteryDirection == "above",
                             onClick = { trigger = trigger.copy(batteryDirection = "above") },
-                            label = { Text("≥ %", fontSize = TypeScale.caption) }
+                            shape = RunnerShapes.pill,
+                            label = { Text(">= %", fontSize = TypeScale.caption) }
                         )
                     }
                 }
@@ -895,11 +939,13 @@ private fun AutomationRuleEditorSheet(
                         onValueChange = { trigger = trigger.copy(packageName = it, appLabel = "") },
                         label = { Text(tr("Пакет или название приложения", "App package or name")) },
                         placeholder = { Text("com.google.android.youtube") },
+                        shape = RunnerShapes.small,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedButton(
                         onClick = { showAppPicker = true },
+                        shape = RunnerShapes.pill,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(RunnerIcons.Search, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -917,7 +963,7 @@ private fun AutomationRuleEditorSheet(
             Text(
                 text = tr("2. Условия (необязательно)", "2. Conditions (optional)"),
                 fontSize = TypeScale.label,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             conditions.forEachIndexed { idx, cond ->
@@ -934,7 +980,7 @@ private fun AutomationRuleEditorSheet(
             if (conditions.size < AutomationRule.MAX_CONDITIONS_PER_RULE) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
                 ) {
                     AutomationConditionType.entries.forEach { cType ->
                         FilterChip(
@@ -942,6 +988,7 @@ private fun AutomationRuleEditorSheet(
                             onClick = {
                                 conditions = conditions + AutomationCondition(type = cType)
                             },
+                            shape = RunnerShapes.pill,
                             label = { Text("+ ${conditionTypeLabel(cType)}", fontSize = TypeScale.caption) }
                         )
                     }
@@ -954,7 +1001,7 @@ private fun AutomationRuleEditorSheet(
             Text(
                 text = tr("3. Действия (выполняются по порядку)", "3. Actions (run in sequence)"),
                 fontSize = TypeScale.label,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             actions.forEachIndexed { idx, action ->
@@ -988,7 +1035,7 @@ private fun AutomationRuleEditorSheet(
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
                 ) {
                     AutomationActionType.entries.forEach { aType ->
                         FilterChip(
@@ -1004,6 +1051,7 @@ private fun AutomationRuleEditorSheet(
                                     }
                                 }
                             },
+                            shape = RunnerShapes.pill,
                             label = { Text("+ ${actionTypeLabel(aType)}", fontSize = TypeScale.caption) }
                         )
                     }
@@ -1017,7 +1065,7 @@ private fun AutomationRuleEditorSheet(
                         "AI safeguards: min cooldown ${AutomationPolicy.effectiveCooldownSeconds(draft)}s and daily cap ${AutomationPolicy.effectiveMaxRunsPerDay(draft)}/day."
                     ),
                     color = MaterialTheme.colorScheme.outline,
-                    fontSize = 11.sp,
+                    fontSize = TypeScale.micro,
                     lineHeight = 15.sp
                 )
             }
@@ -1033,9 +1081,10 @@ private fun AutomationRuleEditorSheet(
             Button(
                 onClick = { onSave(draft) },
                 enabled = validationError == null,
+                shape = RunnerShapes.pill,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 16.dp)
+                    .padding(top = Spacing.xs)
             ) {
                 Icon(RunnerIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -1073,7 +1122,7 @@ private fun WeekdaySelectorRow(
     )
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
     ) {
         labels.forEach { (dayNum, label) ->
             val active = dayNum in selected
@@ -1083,6 +1132,7 @@ private fun WeekdaySelectorRow(
                     val next = if (active) selected - dayNum else selected + dayNum
                     onChange(next)
                 },
+                shape = RunnerShapes.pill,
                 label = { Text(label, fontSize = TypeScale.caption) }
             )
         }
@@ -1096,14 +1146,14 @@ private fun ConditionEditorCard(
     onRemove: () -> Unit
 ) {
     Surface(
-        shape = RunnerShapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        shape = RunnerShapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1112,7 +1162,7 @@ private fun ConditionEditorCard(
                 Text(
                     text = conditionTypeLabel(condition.type),
                     fontSize = TypeScale.caption,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
@@ -1123,7 +1173,7 @@ private fun ConditionEditorCard(
 
             when (condition.type) {
                 AutomationConditionType.TIME_WINDOW -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                         OutlinedTextField(
                             value = condition.startHour.toString(),
                             onValueChange = { v ->
@@ -1132,6 +1182,7 @@ private fun ConditionEditorCard(
                                 }
                             },
                             label = { Text(tr("От (ч)", "From h")) },
+                            shape = RunnerShapes.small,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -1144,6 +1195,7 @@ private fun ConditionEditorCard(
                                 }
                             },
                             label = { Text(tr("До (ч)", "To h")) },
+                            shape = RunnerShapes.small,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -1157,21 +1209,23 @@ private fun ConditionEditorCard(
                     )
                 }
                 AutomationConditionType.CHARGING_STATE -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                         FilterChip(
                             selected = condition.requireCharging,
                             onClick = { onChange(condition.copy(requireCharging = true)) },
+                            shape = RunnerShapes.pill,
                             label = { Text(tr("На зарядке", "Charging"), fontSize = TypeScale.caption) }
                         )
                         FilterChip(
                             selected = !condition.requireCharging,
                             onClick = { onChange(condition.copy(requireCharging = false)) },
+                            shape = RunnerShapes.pill,
                             label = { Text(tr("От батареи", "On battery"), fontSize = TypeScale.caption) }
                         )
                     }
                 }
                 AutomationConditionType.BATTERY_RANGE -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                         OutlinedTextField(
                             value = condition.minBattery?.toString().orEmpty(),
                             onValueChange = { v ->
@@ -1179,6 +1233,7 @@ private fun ConditionEditorCard(
                                 onChange(condition.copy(minBattery = num))
                             },
                             label = { Text(tr("Мин %", "Min %")) },
+                            shape = RunnerShapes.small,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -1190,6 +1245,7 @@ private fun ConditionEditorCard(
                                 onChange(condition.copy(maxBattery = num))
                             },
                             label = { Text(tr("Макс %", "Max %")) },
+                            shape = RunnerShapes.small,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -1197,29 +1253,33 @@ private fun ConditionEditorCard(
                     }
                 }
                 AutomationConditionType.WIFI_REQUIRED -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                         FilterChip(
                             selected = condition.requireWifi,
                             onClick = { onChange(condition.copy(requireWifi = true)) },
+                            shape = RunnerShapes.pill,
                             label = { Text(tr("Wi-Fi включён", "Wi-Fi on"), fontSize = TypeScale.caption) }
                         )
                         FilterChip(
                             selected = !condition.requireWifi,
                             onClick = { onChange(condition.copy(requireWifi = false)) },
+                            shape = RunnerShapes.pill,
                             label = { Text(tr("Без Wi-Fi", "No Wi-Fi"), fontSize = TypeScale.caption) }
                         )
                     }
                 }
                 AutomationConditionType.SCREEN_UNLOCKED -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                         FilterChip(
                             selected = condition.requireUnlocked,
                             onClick = { onChange(condition.copy(requireUnlocked = true)) },
+                            shape = RunnerShapes.pill,
                             label = { Text(tr("Разблокирован", "Unlocked"), fontSize = TypeScale.caption) }
                         )
                         FilterChip(
                             selected = !condition.requireUnlocked,
                             onClick = { onChange(condition.copy(requireUnlocked = false)) },
+                            shape = RunnerShapes.pill,
                             label = { Text(tr("Заблокирован", "Locked"), fontSize = TypeScale.caption) }
                         )
                     }
@@ -1244,14 +1304,14 @@ private fun ActionEditorCard(
     onRemove: () -> Unit
 ) {
     Surface(
-        shape = RunnerShapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        shape = RunnerShapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1260,7 +1320,7 @@ private fun ActionEditorCard(
                 Text(
                     text = "${index + 1}. ${actionTypeLabel(action.type)}",
                     fontSize = TypeScale.caption,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
@@ -1282,6 +1342,7 @@ private fun ActionEditorCard(
                         value = action.title,
                         onValueChange = { onChange(action.copy(title = it)) },
                         label = { Text(tr("Заголовок", "Title")) },
+                        shape = RunnerShapes.small,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1289,6 +1350,7 @@ private fun ActionEditorCard(
                         value = action.text,
                         onValueChange = { onChange(action.copy(text = it)) },
                         label = { Text(tr("Текст ({{time}}, {{battery}}, {{app}})", "Body ({{time}}, {{battery}}, {{app}})")) },
+                        shape = RunnerShapes.small,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -1298,6 +1360,7 @@ private fun ActionEditorCard(
                         value = action.text,
                         onValueChange = { onChange(action.copy(text = it)) },
                         label = { Text(tr("Фраза для озвучки", "Text to speak")) },
+                        shape = RunnerShapes.small,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -1312,8 +1375,8 @@ private fun ActionEditorCard(
                         "ringer_mode" to tr("Звук", "Ringer")
                     )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.xxs)
                     ) {
                         settingKeys.forEach { (key, label) ->
                             FilterChip(
@@ -1326,18 +1389,23 @@ private fun ActionEditorCard(
                                     }
                                     onChange(action.copy(settingKey = key, settingValue = defaultVal))
                                 },
-                                label = { Text(label, fontSize = 11.sp) }
+                                shape = RunnerShapes.pill,
+                                label = { Text(label, fontSize = TypeScale.micro) }
                             )
                         }
                     }
                     when (action.settingKey) {
                         "dnd" -> {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(Spacing.xxs)
+                            ) {
                                 listOf("off", "priority", "alarms", "total_silence").forEach { v ->
                                     FilterChip(
                                         selected = action.settingValue == v,
                                         onClick = { onChange(action.copy(settingValue = v)) },
-                                        label = { Text(v, fontSize = 11.sp) }
+                                        shape = RunnerShapes.pill,
+                                        label = { Text(v, fontSize = TypeScale.micro) }
                                     )
                                 }
                             }
@@ -1348,7 +1416,8 @@ private fun ActionEditorCard(
                                     FilterChip(
                                         selected = action.settingValue == v,
                                         onClick = { onChange(action.copy(settingValue = v)) },
-                                        label = { Text(v, fontSize = 11.sp) }
+                                        shape = RunnerShapes.pill,
+                                        label = { Text(v, fontSize = TypeScale.micro) }
                                     )
                                 }
                             }
@@ -1360,12 +1429,13 @@ private fun ActionEditorCard(
                                 label = {
                                     Text(
                                         if (action.settingKey == "brightness") {
-                                            tr("Значение (0–100 или auto)", "Value (0–100 or auto)")
+                                            tr("Значение (0-100 или auto)", "Value (0-100 or auto)")
                                         } else {
-                                            tr("Процент (0–100)", "Percent (0–100)")
+                                            tr("Процент (0-100)", "Percent (0-100)")
                                         }
                                     )
                                 },
+                                shape = RunnerShapes.small,
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1375,14 +1445,15 @@ private fun ActionEditorCard(
 
                 AutomationActionType.MEDIA_CONTROL -> {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.xxs)
                     ) {
                         listOf("play", "pause", "toggle", "next", "previous", "stop", "mute", "unmute").forEach { m ->
                             FilterChip(
                                 selected = action.mediaAction == m,
                                 onClick = { onChange(action.copy(mediaAction = m)) },
-                                label = { Text(m, fontSize = 11.sp) }
+                                shape = RunnerShapes.pill,
+                                label = { Text(m, fontSize = TypeScale.micro) }
                             )
                         }
                     }
@@ -1394,6 +1465,7 @@ private fun ActionEditorCard(
                         onValueChange = { onChange(action.copy(appQuery = it)) },
                         label = { Text(tr("Название или пакет приложения", "App name or package")) },
                         placeholder = { Text("YouTube / com.spotify.music") },
+                        shape = RunnerShapes.small,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1405,6 +1477,7 @@ private fun ActionEditorCard(
                         onValueChange = { onChange(action.copy(url = it)) },
                         label = { Text("URL") },
                         placeholder = { Text("https://example.com") },
+                        shape = RunnerShapes.small,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1417,7 +1490,8 @@ private fun ActionEditorCard(
                             val s = v.filter { it.isDigit() }.take(3).toIntOrNull()
                             if (s != null) onChange(action.copy(delaySeconds = s.coerceIn(1, 300)))
                         },
-                        label = { Text(tr("Пауза в секундах (1–300)", "Delay seconds (1–300)")) },
+                        label = { Text(tr("Пауза в секундах (1-300)", "Delay seconds (1-300)")) },
+                        shape = RunnerShapes.small,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -1429,6 +1503,7 @@ private fun ActionEditorCard(
                         value = action.filePath,
                         onValueChange = { onChange(action.copy(filePath = it)) },
                         label = { Text(tr("Путь к файлу", "File path")) },
+                        shape = RunnerShapes.small,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1436,7 +1511,8 @@ private fun ActionEditorCard(
                         value = action.text,
                         onValueChange = { onChange(action.copy(text = it)) },
                         label = { Text(tr("Строка для записи", "Line to append")) },
-                        placeholder = { Text("{{date}} {{time}} — battery {{battery}}%") },
+                        placeholder = { Text("{{date}} {{time}} | battery {{battery}}%") },
+                        shape = RunnerShapes.small,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -1447,7 +1523,8 @@ private fun ActionEditorCard(
                             FilterChip(
                                 selected = action.httpMethod.equals(m, ignoreCase = true),
                                 onClick = { onChange(action.copy(httpMethod = m)) },
-                                label = { Text(m, fontSize = 11.sp) }
+                                shape = RunnerShapes.pill,
+                                label = { Text(m, fontSize = TypeScale.micro) }
                             )
                         }
                     }
@@ -1456,6 +1533,7 @@ private fun ActionEditorCard(
                         onValueChange = { onChange(action.copy(url = it)) },
                         label = { Text("Webhook URL") },
                         placeholder = { Text("http://192.168.1.10:5678/webhook/...") },
+                        shape = RunnerShapes.small,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1465,6 +1543,7 @@ private fun ActionEditorCard(
                             onValueChange = { onChange(action.copy(httpBody = it)) },
                             label = { Text(tr("JSON тело (необязательно)", "JSON body (optional)")) },
                             placeholder = { Text("""{"battery":"{{battery}}","time":"{{time}}"}""") },
+                            shape = RunnerShapes.small,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -1473,20 +1552,21 @@ private fun ActionEditorCard(
                 AutomationActionType.RUN_MACRO -> {
                     if (macros.isEmpty()) {
                         Text(
-                            text = tr("Нет записанных UI-макросов. Сначала запиши макрос в разделе «Макросы».", "No UI macros yet. Record one in Macros first."),
+                            text = tr("Нет записанных UI-макросов. Сначала запишите макрос в разделе «Макросы».", "No UI macros yet. Record one in Macros first."),
                             color = MaterialTheme.colorScheme.outline,
                             fontSize = TypeScale.caption
                         )
                     } else {
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.xxs)
                         ) {
                             macros.forEach { m ->
                                 FilterChip(
                                     selected = action.macroId == m.id,
                                     onClick = { onChange(action.copy(macroId = m.id, macroName = m.name)) },
-                                    label = { Text(m.name, fontSize = 11.sp) }
+                                    shape = RunnerShapes.pill,
+                                    label = { Text(m.name, fontSize = TypeScale.micro) }
                                 )
                             }
                         }
@@ -1496,20 +1576,21 @@ private fun ActionEditorCard(
                 AutomationActionType.CALL_MCP_TOOL -> {
                     if (mcpToolNames.isEmpty()) {
                         Text(
-                            text = tr("Нет активных MCP-инструментов. Подключи сервер в разделе «MCP-серверы» (/mcp).", "No active MCP tools. Connect a server in MCP servers (/mcp)."),
+                            text = tr("Нет активных MCP-инструментов. Подключите сервер в разделе «MCP-серверы» (/mcp).", "No active MCP tools. Connect a server in MCP servers (/mcp)."),
                             color = MaterialTheme.colorScheme.outline,
                             fontSize = TypeScale.caption
                         )
                     } else {
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.xxs)
                         ) {
                             mcpToolNames.take(16).forEach { (qualName, display) ->
                                 FilterChip(
                                     selected = action.mcpToolName == qualName,
                                     onClick = { onChange(action.copy(mcpToolName = qualName)) },
-                                    label = { Text(display, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    shape = RunnerShapes.pill,
+                                    label = { Text(display, fontSize = TypeScale.micro, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 )
                             }
                         }
@@ -1519,6 +1600,7 @@ private fun ActionEditorCard(
                         onValueChange = { onChange(action.copy(mcpArgsJson = it)) },
                         label = { Text(tr("JSON аргументы", "JSON arguments")) },
                         placeholder = { Text("{}") },
+                        shape = RunnerShapes.small,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -1529,6 +1611,7 @@ private fun ActionEditorCard(
                         onValueChange = { onChange(action.copy(aiPrompt = it)) },
                         label = { Text(tr("Промпт для ИИ ({{time}}, {{date}}, {{battery}})", "AI prompt ({{time}}, {{date}}, {{battery}})")) },
                         placeholder = { Text(tr("Собери краткий план дня по календарю…", "Summarize today's calendar events…")) },
+                        shape = RunnerShapes.small,
                         minLines = 3,
                         maxLines = 6,
                         modifier = Modifier.fillMaxWidth()
@@ -1536,11 +1619,11 @@ private fun ActionEditorCard(
                     Text(
                         text = tr("Доставка ответа:", "Deliver result to:"),
                         color = MaterialTheme.colorScheme.outline,
-                        fontSize = 11.sp
+                        fontSize = TypeScale.micro
                     )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.xxs)
                     ) {
                         listOf(
                             "notify_and_chat" to tr("Пуш + чат", "Push + chat"),
@@ -1551,29 +1634,32 @@ private fun ActionEditorCard(
                             FilterChip(
                                 selected = action.aiDelivery == code,
                                 onClick = { onChange(action.copy(aiDelivery = code)) },
-                                label = { Text(label, fontSize = 11.sp) }
+                                shape = RunnerShapes.pill,
+                                label = { Text(label, fontSize = TypeScale.micro) }
                             )
                         }
                     }
                     Text(
-                        text = tr("Провайдер (опционально — можно выбрать быструю/локальную модель):", "Provider (optional — pick a fast/local model):"),
+                        text = tr("Провайдер (необязательно):", "Provider (optional):"),
                         color = MaterialTheme.colorScheme.outline,
-                        fontSize = 11.sp
+                        fontSize = TypeScale.micro
                     )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.xxs)
                     ) {
                         FilterChip(
                             selected = action.aiProviderId.isBlank(),
                             onClick = { onChange(action.copy(aiProviderId = "", aiModelId = "")) },
-                            label = { Text(tr("Активный", "Active"), fontSize = 11.sp) }
+                            shape = RunnerShapes.pill,
+                            label = { Text(tr("Активный", "Active"), fontSize = TypeScale.micro) }
                         )
                         readyProviders.forEach { p ->
                             FilterChip(
                                 selected = action.aiProviderId == p.id,
                                 onClick = { onChange(action.copy(aiProviderId = p.id)) },
-                                label = { Text(p.name, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                shape = RunnerShapes.pill,
+                                label = { Text(p.name, fontSize = TypeScale.micro, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             )
                         }
                     }
@@ -1581,18 +1667,19 @@ private fun ActionEditorCard(
                         value = action.aiModelId,
                         onValueChange = { onChange(action.copy(aiModelId = it)) },
                         label = { Text(tr("Модель (пусто = модель провайдера)", "Model override (blank = provider default)")) },
+                        shape = RunnerShapes.small,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
                     ) {
                         Text(
                             text = tr("Инструменты чтения (календарь, файлы, веб, MCP)", "Read-only tools (calendar, files, web, MCP)"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.5.sp,
+                            fontSize = TypeScale.caption,
                             modifier = Modifier.weight(1f)
                         )
                         Switch(
@@ -1602,22 +1689,26 @@ private fun ActionEditorCard(
                             }
                         )
                     }
-                    if (action.aiAllowTools) {
+                    AnimatedVisibility(
+                        visible = action.aiAllowTools,
+                        enter = MotionTokens.expandSectionEnter(),
+                        exit = MotionTokens.expandSectionExit()
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = tr("Разрешить запись (write_file, non-destructive MCP)", "Allow writes (write_file, non-destructive MCP)"),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 11.5.sp
+                                    fontSize = TypeScale.caption
                                 )
                                 Text(
-                                    text = tr("По умолчанию выкл (read-only). Удаление и shell в фоне всегда запрещены.", "Off by default (read-only). Delete & shell are always blocked in background."),
+                                    text = tr("По умолчанию выкл (read-only). Удаление и shell в фоне всегда запрещены.", "Off by default (read-only). Delete and shell are always blocked in background."),
                                     color = MaterialTheme.colorScheme.outline,
-                                    fontSize = 10.5.sp
+                                    fontSize = TypeScale.micro
                                 )
                             }
                             Switch(
@@ -1666,13 +1757,16 @@ private fun InstalledAppPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RunnerShapes.extraLarge,
         title = { Text(tr("Выбрать приложение", "Pick app")) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = { Text(tr("Поиск…", "Search…")) },
+                    shape = RunnerShapes.small,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1681,14 +1775,15 @@ private fun InstalledAppPickerDialog(
                         .fillMaxWidth()
                         .heightIn(max = 320.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xxs)
                 ) {
                     filtered.forEach { (pkg, label) ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RunnerShapes.small)
                                 .clickable { onSelect(pkg, label) }
-                                .padding(vertical = 7.dp, horizontal = 4.dp)
+                                .padding(vertical = 7.dp, horizontal = 6.dp)
                         ) {
                             Text(
                                 text = label,
@@ -1701,7 +1796,7 @@ private fun InstalledAppPickerDialog(
                             Text(
                                 text = pkg,
                                 color = MaterialTheme.colorScheme.outline,
-                                fontSize = 11.sp,
+                                fontSize = TypeScale.micro,
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1816,7 +1911,7 @@ private fun formatTriggerBadge(t: AutomationTrigger): String = when (t.type) {
     AutomationTriggerType.CHARGING_CONNECTED -> tr("Когда подключена зарядка", "When charger connected")
     AutomationTriggerType.CHARGING_DISCONNECTED -> tr("Когда отключена зарядка", "When charger disconnected")
     AutomationTriggerType.BATTERY_LEVEL -> {
-        val op = if (t.batteryDirection == "above") "≥" else "≤"
+        val op = if (t.batteryDirection == "above") ">=" else "<="
         tr("Когда батарея $op ${t.batteryThreshold}%", "When battery $op ${t.batteryThreshold}%")
     }
     AutomationTriggerType.APP_OPENED -> {
@@ -1829,14 +1924,14 @@ private fun formatTriggerBadge(t: AutomationTrigger): String = when (t.type) {
 
 private fun formatConditionShort(c: AutomationCondition): String = when (c.type) {
     AutomationConditionType.TIME_WINDOW ->
-        "${AutomationPolicy.formatTime(c.startHour, c.startMinute)}–${AutomationPolicy.formatTime(c.endHour, c.endMinute)}"
+        "${AutomationPolicy.formatTime(c.startHour, c.startMinute)}-${AutomationPolicy.formatTime(c.endHour, c.endMinute)}"
     AutomationConditionType.DAYS_OF_WEEK -> formatDaysShort(c.daysOfWeek)
     AutomationConditionType.CHARGING_STATE ->
         if (c.requireCharging) tr("На зарядке", "Charging") else tr("От батареи", "On battery")
     AutomationConditionType.BATTERY_RANGE -> buildString {
         append(tr("Батарея ", "Battery "))
-        c.minBattery?.let { append("≥$it% ") }
-        c.maxBattery?.let { append("≤$it%") }
+        c.minBattery?.let { append(">=$it% ") }
+        c.maxBattery?.let { append("<=$it%") }
     }.trim()
     AutomationConditionType.WIFI_REQUIRED ->
         if (c.requireWifi) tr("С Wi-Fi", "Wi-Fi on") else tr("Без Wi-Fi", "No Wi-Fi")
@@ -1847,7 +1942,7 @@ private fun formatConditionShort(c: AutomationCondition): String = when (c.type)
 private fun formatActionShort(a: AutomationAction): String = when (a.type) {
     AutomationActionType.NOTIFY -> "${tr("Уведомление", "Notify")}: ${a.title.ifBlank { a.text }}"
     AutomationActionType.SPEAK_TTS -> "${tr("Озвучить", "Speak")}: ${a.text.take(40)}"
-    AutomationActionType.DEVICE_SETTING -> "${a.settingKey} → ${a.settingValue}"
+    AutomationActionType.DEVICE_SETTING -> "${a.settingKey} = ${a.settingValue}"
     AutomationActionType.MEDIA_CONTROL -> "${tr("Медиа", "Media")}: ${a.mediaAction}"
     AutomationActionType.OPEN_APP -> "${tr("Открыть", "Open")}: ${a.appQuery}"
     AutomationActionType.OPEN_URL -> "${tr("Ссылка", "URL")}: ${a.url}"

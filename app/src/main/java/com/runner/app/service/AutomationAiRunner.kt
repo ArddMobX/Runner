@@ -243,7 +243,7 @@ object AutomationAiRunner {
                     context = appCtx,
                     ruleId = rule.id,
                     title = rule.name,
-                    body = tr("Готово — открой чат: ", "Ready — open chat: ") + answerText.replace('\n', ' ').take(120),
+                    body = tr("Готово, открой чат: ", "Ready, open chat: ") + answerText.replace('\n', ' ').take(120),
                     sessionId = createdSessionId
                 )
             }
@@ -310,8 +310,8 @@ object AutomationAiRunner {
         allowMutations: Boolean,
         memorySection: String
     ): String = buildString {
-        appendLine("Ты — ИИ-агент Runner, запущенный в фоне правилом автоматизации «${rule.name}».")
-        appendLine("Пользователь сейчас не в чате и не может подтверждать диалоги — отвечай кратко, по делу и структурированно (удобно для уведомления на телефоне).")
+        appendLine("Ты ИИ-агент Runner, запущенный в фоне правилом автоматизации «${rule.name}».")
+        appendLine("Пользователь сейчас не в чате и не может подтверждать диалоги. Отвечай кратко, по делу и без воды (текст пойдёт в уведомление).")
         appendLine(
             "Текущий контекст устройства: время ${AutomationPolicy.formatTime(snapshot.hour, snapshot.minute)}, " +
                 "дата ${snapshot.dateKey}, заряд ${snapshot.batteryPercent}% " +
@@ -319,7 +319,7 @@ object AutomationAiRunner {
                 "Wi-Fi ${if (snapshot.isWifiConnected) "подключён" else "отключён"}."
         )
         if (!allowTools) {
-            appendLine("Инструменты отключены для этого правила — отвечай сразу текстом.")
+            appendLine("Инструменты для этого правила отключены, отвечай сразу текстом.")
         } else if (!allowMutations) {
             appendLine("Режим безопасности: ТОЛЬКО ЧТЕНИЕ (read-only). Ты можешь вызывать только доступные инструменты чтения и вернуть текстовый результат.")
         } else {
@@ -411,7 +411,7 @@ object AutomationAiRunner {
         conversationMessages: JSONArray
     ): String {
         val now = System.currentTimeMillis()
-        val session = repository.createSession(title = "⚡ ${ruleName.take(48)}")
+        val session = repository.createSession(title = tr("Авто: ", "Auto: ") + ruleName.take(42))
         repository.saveMessage(
             MessageEntity(
                 id = UUID.randomUUID().toString(),

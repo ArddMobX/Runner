@@ -179,7 +179,7 @@ object AutomationRuntime {
 
     /**
      * Ручной запуск / кнопка «Тест» из UI.
-     * При [bypassRateLimits] = true игнорирует cooldown и дневной лимит, а при [bypassConditions] = true — и условия.
+     * При [bypassRateLimits] = true игнорирует cooldown и дневной лимит, а при [bypassConditions] = true пропускает и условия.
      */
     suspend fun runRuleManually(
         context: Context,
@@ -513,7 +513,7 @@ object AutomationRuntime {
 
     private fun describeConditionShort(cond: AutomationCondition): String = when (cond.type) {
         AutomationConditionType.TIME_WINDOW ->
-            "${AutomationPolicy.formatTime(cond.startHour, cond.startMinute)}–${AutomationPolicy.formatTime(cond.endHour, cond.endMinute)}"
+            "${AutomationPolicy.formatTime(cond.startHour, cond.startMinute)}-${AutomationPolicy.formatTime(cond.endHour, cond.endMinute)}"
         AutomationConditionType.DAYS_OF_WEEK -> tr("день недели", "day of week")
         AutomationConditionType.CHARGING_STATE ->
             if (cond.requireCharging) tr("на зарядке", "charging") else tr("от батареи", "on battery")

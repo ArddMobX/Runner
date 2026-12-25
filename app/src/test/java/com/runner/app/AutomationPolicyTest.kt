@@ -73,7 +73,7 @@ class AutomationPolicyTest {
                 batteryDirection = "below"
             )
         )
-        // 16 -> 15 пересечение сверху вниз — должно сработать
+        // 16 -> 15 пересечение сверху вниз: должно сработать
         assertTrue(
             AutomationPolicy.matchesTrigger(
                 lowBatteryRule,
@@ -84,7 +84,7 @@ class AutomationPolicyTest {
                 )
             )
         )
-        // 15 -> 14 уже ниже порога — не должно спамить повторно
+        // 15 -> 14 уже ниже порога: не должно спамить повторно
         assertFalse(
             AutomationPolicy.matchesTrigger(
                 lowBatteryRule,
@@ -206,7 +206,7 @@ class AutomationPolicyTest {
         assertFalse(dailyRes.allowed)
         assertEquals(AutomationRunStatus.SKIPPED_DAILY_LIMIT, dailyRes.status)
 
-        // Следующий день — счётчик сбрасывается
+        // Следующий день: счётчик сбрасывается
         val nextDay = AutomationPolicy.checkRateLimits(hitDaily, now, "2026-12-26")
         assertTrue(nextDay.allowed)
     }
@@ -338,8 +338,8 @@ class AutomationPolicyTest {
             actions = listOf(
                 AutomationAction(type = AutomationActionType.AI_PROMPT, aiPrompt = "Summarize day")
             ),
-            cooldownSeconds = 10, // слишком мало — должно подняться до 300с
-            maxRunsPerDay = 0     // 0 — должно стать 10/день
+            cooldownSeconds = 10, // слишком мало: должно подняться до 300с
+            maxRunsPerDay = 0     // 0: должно стать 10/день
         )
         assertTrue(AutomationPolicy.hasAiAction(aiRule))
         assertEquals(AutomationRule.MIN_AI_COOLDOWN_SECONDS, AutomationPolicy.effectiveCooldownSeconds(aiRule))

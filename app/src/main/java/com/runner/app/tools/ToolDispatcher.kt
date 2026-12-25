@@ -1164,7 +1164,7 @@ object ToolDispatcher {
                 })
                 put("enabled", JSONObject().apply {
                     put("type", "boolean")
-                    put("description", "true — включить правило, false — выключить.")
+                    put("description", "true: включить правило, false: выключить.")
                 })
             },
             required = listOf("id", "enabled")
@@ -1620,7 +1620,7 @@ object ToolDispatcher {
             val desc = reg.tool.description.ifBlank {
                 tr("Инструмент MCP (${reg.server.name})", "MCP tool (${reg.server.name})")
             }
-            rest.add("${reg.qualifiedName} — [MCP: ${reg.server.name}] ${firstSentence(desc)}")
+            rest.add("${reg.qualifiedName}: [MCP: ${reg.server.name}] ${firstSentence(desc)}")
         }
 
         return buildString {

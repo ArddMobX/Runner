@@ -2808,7 +2808,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshSystemPrompt()
                     onResult(
                         tr(
-                            "${updatedServer.name}: загружено инструментов — ${sync.tools.size}",
+                            "${updatedServer.name}: загружено инструментов: ${sync.tools.size}",
                             "${updatedServer.name}: synced ${sync.tools.size} tools"
                         )
                     )

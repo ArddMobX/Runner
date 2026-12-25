@@ -149,14 +149,14 @@ class AutomationStore private constructor(context: Context) {
         val TEMPLATES: List<AutomationTemplate> = listOf(
             AutomationTemplate(
                 id = "morning_ai_briefing",
-                titleRu = "Утренний AI-брифинг (08:30)",
+                titleRu = "Утренняя ИИ-сводка (08:30)",
                 titleEn = "Morning AI briefing (08:30)",
-                subtitleRu = "Будни 08:30 → ИИ читает календарь и шлёт краткий план в пуш + чат",
-                subtitleEn = "Weekdays 08:30 → AI reads calendar and sends a brief plan to push + chat",
+                subtitleRu = "Будни 08:30: ИИ читает календарь и шлёт план в пуш и чат",
+                subtitleEn = "Weekdays 08:30: AI reads calendar and sends a plan to push and chat",
                 buildRule = { id, nowMs ->
                     AutomationRule(
                         id = id,
-                        name = "Утренний AI-брифинг",
+                        name = "Утренняя ИИ-сводка",
                         description = "В будни в 08:30 ИИ проверяет события календаря на сегодня и присылает короткий план дня",
                         enabled = true,
                         trigger = AutomationTrigger(
@@ -170,7 +170,7 @@ class AutomationStore private constructor(context: Context) {
                                 id = UUID.randomUUID().toString(),
                                 type = AutomationActionType.AI_PROMPT,
                                 aiPrompt = "Сейчас {{time}} ({{date}}), заряд батареи {{battery}}%. " +
-                                    "Проверь мой календарь на сегодня (calendar_list_events) и составь супер-короткую утреннюю сводку в 3–5 пунктов: ключевые дела, время и напоминания.",
+                                    "Проверь календарь на сегодня (calendar_list_events) и коротко, в 3-5 пунктах, перечисли главные дела со временем.",
                                 aiDelivery = "notify_and_chat",
                                 aiAllowTools = true,
                                 aiAllowMutations = false
@@ -184,14 +184,14 @@ class AutomationStore private constructor(context: Context) {
             ),
             AutomationTemplate(
                 id = "evening_ai_digest",
-                titleRu = "Вечерняя AI-сводка (21:00)",
+                titleRu = "Вечерняя ИИ-сводка (21:00)",
                 titleEn = "Evening AI digest (21:00)",
-                subtitleRu = "Ежедневно 21:00 → ИИ смотрит планы на завтра и напоминает о важном",
-                subtitleEn = "Daily 21:00 → AI checks tomorrow's schedule and sends a short recap",
+                subtitleRu = "Ежедневно 21:00: ИИ смотрит планы на завтра",
+                subtitleEn = "Daily 21:00: AI checks tomorrow's schedule",
                 buildRule = { id, nowMs ->
                     AutomationRule(
                         id = id,
-                        name = "Вечерняя AI-сводка",
+                        name = "Вечерняя ИИ-сводка",
                         description = "Каждый вечер в 21:00 ИИ проверяет завтрашние события и даёт краткую сводку",
                         enabled = true,
                         trigger = AutomationTrigger(
@@ -203,8 +203,8 @@ class AutomationStore private constructor(context: Context) {
                             AutomationAction(
                                 id = UUID.randomUUID().toString(),
                                 type = AutomationActionType.AI_PROMPT,
-                                aiPrompt = "Сейчас вечер {{time}} ({{date}}), заряд телефона {{battery}}%. " +
-                                    "Посмотри события календаря на завтра и коротко (3–4 строки) напиши, что важного запланировано, и напомни поставить телефон на зарядку, если заряд ниже 40%.",
+                                aiPrompt = "Сейчас вечер {{time}} ({{date}}), заряд {{battery}}%. " +
+                                    "Посмотри события календаря на завтра и в 3-4 строках напиши, что запланировано. Если заряд ниже 40%, напомни поставить телефон на зарядку.",
                                 aiDelivery = "notify_and_chat",
                                 aiAllowTools = true,
                                 aiAllowMutations = false
@@ -220,8 +220,8 @@ class AutomationStore private constructor(context: Context) {
                 id = "night_charge_dnd",
                 titleRu = "Ночной режим на зарядке",
                 titleEn = "Night DND on charge",
-                subtitleRu = "Зарядка в 23:00–07:00 → Не беспокоить + громкость 10%",
-                subtitleEn = "Charging 23:00–07:00 → DND + media volume 10%",
+                subtitleRu = "Зарядка в 23:00-07:00: Не беспокоить и громкость 10%",
+                subtitleEn = "Charging 23:00-07:00: DND and media volume 10%",
                 buildRule = { id, nowMs ->
                     AutomationRule(
                         id = id,
@@ -267,8 +267,8 @@ class AutomationStore private constructor(context: Context) {
                 id = "low_battery_alert",
                 titleRu = "Низкий заряд < 15%",
                 titleEn = "Low battery < 15%",
-                subtitleRu = "Батарея ≤ 15% → пауза медиа и уведомление",
-                subtitleEn = "Battery ≤ 15% → pause media & notify",
+                subtitleRu = "Батарея <= 15%: пауза медиа и уведомление",
+                subtitleEn = "Battery <= 15%: pause media and notify",
                 buildRule = { id, nowMs ->
                     AutomationRule(
                         id = id,
@@ -296,7 +296,7 @@ class AutomationStore private constructor(context: Context) {
                                 id = UUID.randomUUID().toString(),
                                 type = AutomationActionType.NOTIFY,
                                 title = "Низкий заряд ({{battery}}%)",
-                                text = "Медиа поставлено на паузу в {{time}} — подключи зарядку."
+                                text = "Медиа на паузе ({{time}}), подключи зарядку."
                             )
                         ),
                         cooldownSeconds = 1800,
@@ -308,8 +308,8 @@ class AutomationStore private constructor(context: Context) {
                 id = "morning_schedule",
                 titleRu = "Утренний подъём (08:00)",
                 titleEn = "Morning routine (08:00)",
-                subtitleRu = "Будни в 08:00 → выключить DND + громкость звонка 70%",
-                subtitleEn = "Weekdays 08:00 → DND off + ring volume 70%",
+                subtitleRu = "Будни 08:00: выключить DND и громкость звонка 70%",
+                subtitleEn = "Weekdays 08:00: DND off and ring volume 70%",
                 buildRule = { id, nowMs ->
                     AutomationRule(
                         id = id,
@@ -338,7 +338,7 @@ class AutomationStore private constructor(context: Context) {
                             AutomationAction(
                                 id = UUID.randomUUID().toString(),
                                 type = AutomationActionType.NOTIFY,
-                                title = "Доброе утро!",
+                                title = "Доброе утро",
                                 text = "Сейчас {{time}}, заряд батареи {{battery}}%."
                             )
                         ),
@@ -351,13 +351,13 @@ class AutomationStore private constructor(context: Context) {
                 id = "youtube_volume",
                 titleRu = "Громкость для YouTube",
                 titleEn = "YouTube volume preset",
-                subtitleRu = "Открыл YouTube → выставить громкость медиа 50%",
-                subtitleEn = "Open YouTube → set media volume to 50%",
+                subtitleRu = "Открыл YouTube: громкость медиа 50%",
+                subtitleEn = "Open YouTube: set media volume to 50%",
                 buildRule = { id, nowMs ->
                     AutomationRule(
                         id = id,
-                        name = "Комфортная громкость YouTube",
-                        description = "При открытии YouTube автоматически ставит громкость медиа на 50%",
+                        name = "Громкость для YouTube",
+                        description = "При открытии YouTube ставит громкость медиа на 50%",
                         enabled = true,
                         trigger = AutomationTrigger(
                             type = AutomationTriggerType.APP_OPENED,
@@ -379,10 +379,10 @@ class AutomationStore private constructor(context: Context) {
             ),
             AutomationTemplate(
                 id = "wifi_home_hook",
-                titleRu = "Wi-Fi → уведомление / MCP",
-                titleEn = "Wi-Fi connected → notify / MCP",
-                subtitleRu = "Подключился к Wi-Fi → можно добавить MCP или webhook",
-                subtitleEn = "On Wi-Fi connect → add MCP tool or webhook",
+                titleRu = "Wi-Fi: уведомление или MCP",
+                titleEn = "Wi-Fi: notify or MCP",
+                subtitleRu = "Подключение к Wi-Fi: можно добавить MCP или webhook",
+                subtitleEn = "On Wi-Fi connect: add MCP tool or webhook",
                 buildRule = { id, nowMs ->
                     AutomationRule(
                         id = id,
