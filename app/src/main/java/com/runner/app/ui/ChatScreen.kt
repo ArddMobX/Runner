@@ -243,6 +243,8 @@ fun ChatScreen(
     onOpenProvider: (String?) -> Unit = { onOpenSettings() },
     onOpenMacros: () -> Unit = {},
     onOpenMemory: () -> Unit = {},
+    onOpenMcp: () -> Unit = {},
+    onOpenAutomations: () -> Unit = {},
     onOpenStorageSettings: () -> Unit
 ) {
     val messages by viewModel.messages.collectAsState()
@@ -660,6 +662,14 @@ fun ChatScreen(
                         Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                     }
                 }
+                true
+            }
+            "mcp" -> {
+                onOpenMcp()
+                true
+            }
+            "auto" -> {
+                onOpenAutomations()
                 true
             }
             "status" -> {

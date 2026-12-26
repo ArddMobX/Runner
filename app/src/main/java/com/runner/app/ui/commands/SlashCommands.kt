@@ -286,6 +286,26 @@ object SlashCommands {
             availableWhileRunning = true
         ),
         SlashCommand(
+            name = "mcp",
+            title = "MCP-серверы",
+            titleEn = "MCP servers",
+            description = "Подключить внешние MCP-инструменты (HTTP/SSE)",
+            descriptionEn = "Manage external MCP tool servers (HTTP/SSE)",
+            group = SlashCommandGroup.CHAT,
+            aliases = listOf("мцп"),
+            availableWhileRunning = true
+        ),
+        SlashCommand(
+            name = "auto",
+            title = "Автоматизации",
+            titleEn = "Automations",
+            description = "Правила: триггеры, условия и действия",
+            descriptionEn = "Rules: triggers, conditions, and actions",
+            group = SlashCommandGroup.CHAT,
+            aliases = listOf("авто", "automation", "rules"),
+            availableWhileRunning = true
+        ),
+        SlashCommand(
             name = "readonly",
             title = "Только чтение",
             titleEn = "Read-only",

@@ -39,10 +39,17 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- Bluetooth-триггеры автоматизаций (подключение и отключение устройств). -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!-- Termux RUN_COMMAND: команды в окружении Termux (pkg, apt, python, ffmpeg). -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
@@ -133,6 +140,18 @@
             </intent-filter>
         </service>
 
+        <!-- Плитка быстрых настроек для запуска привязанного правила автоматизации -->
+        <service
+            android:name=".service.AutomationTileService"
+            android:label="@string/automation_tile_name"
+            android:icon="@drawable/ic_qs_runner"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- Фоновая служба для снимков экрана MediaProjection в Android 14+ -->
         <service
             android:name=".service.ScreenCaptureService"
@@ -149,6 +168,34 @@
         <receiver
             android:name=".service.TermuxResultReceiver"
             android:exported="false" />
+
+        <!-- Внутренние будильники расписания автоматизаций (неэкспортируемый). -->
+        <receiver
+            android:name=".service.AutomationReceiver"
+            android:exported="false" />
+
+        <!-- Восстановление расписаний автоматизаций после перезагрузки и смены времени. -->
+        <receiver
+            android:name=".service.AutomationBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Служба чтения входящих уведомлений для триггеров автоматизаций -->
+        <service
+            android:name=".service.RunnerNotificationListenerService"
+            android:label="@string/notification_listener_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <!-- Служба специальных возможностей для Live-режима агента Runner -->
         <service

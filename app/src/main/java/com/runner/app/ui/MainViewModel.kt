@@ -9,6 +9,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.runner.app.service.AgentExecutionService
+import com.runner.app.service.AutomationRuntime
+import com.runner.app.service.AutomationScheduler
 import com.runner.app.service.MacroPlayResult
 import com.runner.app.service.MacroPlayer
 import com.runner.app.service.RunnerAccessibilityService
@@ -25,6 +27,7 @@ import com.runner.app.util.SetOfMarkOverlay
 import com.runner.app.util.SharedIntakePayload
 import com.runner.app.util.SomVisionPolicy
 import com.runner.app.util.TaskNotificationManager
+import com.runner.app.util.UrlSanitizer
 import com.runner.app.util.VoiceManager
 import com.runner.app.util.VoiceOption
 import com.runner.app.util.tr
@@ -32,6 +35,10 @@ import com.runner.app.data.AIResponseResult
 import com.runner.app.data.ApiKeyPoolPolicy
 import com.runner.app.data.AppSettings
 import com.runner.app.data.AppThemeMode
+import com.runner.app.data.AutomationPolicy
+import com.runner.app.data.AutomationRule
+import com.runner.app.data.AutomationRunLog
+import com.runner.app.data.AutomationStore
 import com.runner.app.data.InstructionProfile
 import com.runner.app.data.ChatAttachment
 import com.runner.app.data.ChatRepository
@@ -46,6 +53,11 @@ import com.runner.app.data.LocalEndpointPolicy
 import com.runner.app.data.MacroCompiler
 import com.runner.app.data.MacroStep
 import com.runner.app.data.MacroStore
+import com.runner.app.data.McpClient
+import com.runner.app.data.McpProtocol
+import com.runner.app.data.McpServerConfig
+import com.runner.app.data.McpServerStore
+import com.runner.app.data.McpToolRegistry
 import com.runner.app.data.MemoryCategory
 import com.runner.app.data.MemorySavedBanner
 import com.runner.app.data.ModelCatalog
@@ -612,8 +624,44 @@ private fun argValues(argsJson: String, keys: List<String>): List<String> {
 /** Значения критичных аргументов вызова: строки и элементы массивов. */
 private fun criticalArgValues(toolName: String, argsJson: String): List<String> {
     // Блочное тело, а не выражение: в функции с expression body `return` запрещён.
-    val keys = CRITICAL_ARGS_BY_TOOL[toolName] ?: return emptyList()
+    val clean = toolName.substringAfterLast(":")
+    if (McpProtocol.isMcpToolName(clean)) {
+        return collectMcpArgLeafValues(argsJson)
+    }
+    val keys = CRITICAL_ARGS_BY_TOOL[clean] ?: return emptyList()
     return argValues(argsJson, keys)
+}
+
+private fun collectMcpArgLeafValues(argsJson: String, limit: Int = 24): List<String> {
+    if (argsJson.isBlank()) return emptyList()
+    val root = try {
+        JSONObject(argsJson)
+    } catch (_: Exception) {
+        return emptyList()
+    }
+    val out = ArrayList<String>()
+    fun walk(value: Any?, depth: Int) {
+        if (out.size >= limit || depth > 4 || value == null || value === JSONObject.NULL) return
+        when (value) {
+            is String -> value.trim().takeIf { it.isNotBlank() }?.let { out.add(it) }
+            is Number, is Boolean -> out.add(value.toString())
+            is JSONObject -> {
+                val iter = value.keys()
+                while (iter.hasNext() && out.size < limit) {
+                    val key = iter.next()
+                    walk(value.opt(key), depth + 1)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until value.length()) {
+                    if (out.size >= limit) break
+                    walk(value.opt(i), depth + 1)
+                }
+            }
+        }
+    }
+    walk(root, 0)
+    return out
 }
 
 /** Инструменты, у которых путь обязателен: без пути в плане не предодобряем. */
@@ -914,9 +962,16 @@ private fun isDerivedFromUntrusted(untrusted: Set<String>, toolName: String, arg
     val clean = toolName.substringAfterLast(":")
 
     // Аргументы места назначения - путь, команда, ссылка, имя приложения:
-    // сверяем значение целиком.
+    // сверяем значение целиком. Для MCP-инструментов дополнительно сверяем
+    // построчно, потому что их схемы произвольны и полезная нагрузка может
+    // лежать в любом строковом поле.
     val targets = criticalArgValues(clean, argsJson)
     if (targets.any { matchesUntrustedLine(it, untrusted) }) return true
+    if (McpProtocol.isMcpToolName(clean) &&
+        targets.any { value -> value.lineSequence().any { matchesUntrustedLine(it, untrusted) } }
+    ) {
+        return true
+    }
 
     // Нагрузку (что именно записываем) сверяем построчно. Целое значение здесь
     // не работает: модель почти всегда составляет текст из нескольких строк,
@@ -1074,10 +1129,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val providerStore = ProviderStore(application)
     private val settingsStore = SettingsStore(application)
     private val macroStore = MacroStore(application)
+    private val mcpServerStore = McpServerStore(application)
+    private val automationStore = AutomationStore.get(application)
     private val usageStore = UsageStore.get(application)
     private val repository = ChatRepository(ChatDatabase.get(application).chatDao())
     val usageEvents = usageStore.events
     val uiMacros: StateFlow<List<UiMacro>> = macroStore.macros
+    val automationRules: StateFlow<List<AutomationRule>> = automationStore.rules
+    val automationLogs: StateFlow<List<AutomationRunLog>> = automationStore.logs
+    val automationQuickTileRuleId: StateFlow<String?> = automationStore.quickTileRuleId
+    private val _automationTestingIds = MutableStateFlow<Set<String>>(emptySet())
+    val automationTestingIds: StateFlow<Set<String>> = _automationTestingIds.asStateFlow()
     private val apiClient = OpenAIClient()
     val voiceManager = VoiceManager(application)
     val hapticManager = HapticManager(application)
@@ -1089,6 +1151,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _providers = MutableStateFlow(providerStore.loadProviders())
     val providers: StateFlow<List<Provider>> = _providers.asStateFlow()
+
+    // --- MCP-серверы ---
+
+    private val _mcpServers = MutableStateFlow(
+        mcpServerStore.loadServers().also { McpToolRegistry.updateServers(it) }
+    )
+    val mcpServers: StateFlow<List<McpServerConfig>> = _mcpServers.asStateFlow()
+
+    /** id MCP-серверов, у которых сейчас идёт синхронизация (`initialize` + `tools/list`). */
+    private val _mcpSyncingIds = MutableStateFlow<Set<String>>(emptySet())
+    val mcpSyncingIds: StateFlow<Set<String>> = _mcpSyncingIds.asStateFlow()
 
     private val _activeProviderId = MutableStateFlow(providerStore.activeProviderId())
     val activeProviderId: StateFlow<String> = _activeProviderId.asStateFlow()
@@ -2640,6 +2713,288 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             else -> "Ошибка: неизвестный инструмент памяти '$toolName'."
+        }
+    }
+
+    // --- MCP-серверы (Model Context Protocol) ---
+
+    fun saveMcpServer(
+        server: McpServerConfig,
+        syncAfter: Boolean = false,
+        onSyncResult: (String) -> Unit = {}
+    ) {
+        val cleanUrl = UrlSanitizer.sanitizeBaseUrl(server.url)
+        val cleanId = server.id.trim().ifBlank { UUID.randomUUID().toString() }
+        val existing = _mcpServers.value.firstOrNull { it.id == cleanId }
+        val endpointChanged = existing != null && (
+            existing.url != cleanUrl ||
+                existing.authToken != server.authToken.trim() ||
+                existing.customHeaders != server.customHeaders.trim()
+        )
+        val clean = server.copy(
+            id = cleanId,
+            name = server.name.trim().ifBlank {
+                com.runner.app.data.extractHost(cleanUrl).ifBlank { McpServerStore.defaultNewName() }
+            },
+            url = cleanUrl,
+            authToken = server.authToken.trim(),
+            customHeaders = server.customHeaders.trim(),
+            tools = if (endpointChanged) emptyList() else server.tools,
+            lastError = if (endpointChanged) "" else server.lastError
+        )
+        if (endpointChanged) {
+            McpClient.clearSession(clean.id)
+        }
+        val updated = mcpServerStore.upsert(clean)
+        _mcpServers.value = updated
+        McpToolRegistry.updateServers(updated)
+        updateToolScope()
+        viewModelScope.launch { refreshSystemPrompt() }
+        if (syncAfter) {
+            syncMcpServer(clean.id, onSyncResult)
+        }
+    }
+
+    fun toggleMcpServer(serverId: String, enabled: Boolean) {
+        val target = _mcpServers.value.firstOrNull { it.id == serverId } ?: return
+        val updated = mcpServerStore.upsert(target.copy(enabled = enabled))
+        _mcpServers.value = updated
+        McpToolRegistry.updateServers(updated)
+        updateToolScope()
+        viewModelScope.launch { refreshSystemPrompt() }
+    }
+
+    fun deleteMcpServer(serverId: String) {
+        McpClient.clearSession(serverId)
+        val updated = mcpServerStore.remove(serverId)
+        _mcpServers.value = updated
+        McpToolRegistry.updateServers(updated)
+        updateToolScope()
+        viewModelScope.launch { refreshSystemPrompt() }
+    }
+
+    fun syncMcpServer(
+        serverId: String,
+        onResult: (String) -> Unit = {}
+    ) {
+        val server = _mcpServers.value.firstOrNull { it.id == serverId } ?: return
+        if (serverId in _mcpSyncingIds.value) return
+        viewModelScope.launch {
+            _mcpSyncingIds.value = _mcpSyncingIds.value + serverId
+            try {
+                val settings = _settings.value
+                val res = McpClient.syncServer(
+                    server = server,
+                    connectTimeoutSeconds = settings.connectTimeoutSeconds,
+                    readTimeoutSeconds = settings.responseTimeoutSeconds.coerceAtLeast(30)
+                )
+                val latest = _mcpServers.value.firstOrNull { it.id == serverId } ?: return@launch
+                if (res.isSuccess) {
+                    val sync = res.getOrThrow()
+                    val resolvedName = if (latest.name == McpServerStore.defaultNewName() && !sync.serverName.isNullOrBlank()) {
+                        sync.serverName
+                    } else {
+                        latest.name
+                    }
+                    val updatedServer = latest.copy(
+                        name = resolvedName,
+                        tools = sync.tools,
+                        lastSyncedAt = System.currentTimeMillis(),
+                        lastError = ""
+                    )
+                    val list = mcpServerStore.upsert(updatedServer)
+                    _mcpServers.value = list
+                    McpToolRegistry.updateServers(list)
+                    updateToolScope()
+                    refreshSystemPrompt()
+                    onResult(
+                        tr(
+                            "${updatedServer.name}: загружено инструментов: ${sync.tools.size}",
+                            "${updatedServer.name}: synced ${sync.tools.size} tools"
+                        )
+                    )
+                } else {
+                    val err = SecretRedactor.redact(
+                        res.exceptionOrNull()?.message.orEmpty()
+                    ).ifBlank { tr("Не удалось подключиться", "Connection failed") }
+                    val updatedServer = latest.copy(lastError = err.take(300))
+                    val list = mcpServerStore.upsert(updatedServer)
+                    _mcpServers.value = list
+                    McpToolRegistry.updateServers(list)
+                    onResult(
+                        tr(
+                            "Ошибка MCP (${latest.name}): $err",
+                            "MCP error (${latest.name}): $err"
+                        )
+                    )
+                }
+            } finally {
+                _mcpSyncingIds.value = _mcpSyncingIds.value - serverId
+            }
+        }
+    }
+
+    private suspend fun executeMcpTool(qualifiedName: String, argumentsJson: String): String {
+        val registered = McpToolRegistry.resolve(qualifiedName)
+            ?: return tr(
+                "Ошибка MCP: инструмент «$qualifiedName» недоступен (сервер отключён или удалён).",
+                "MCP error: tool \"$qualifiedName\" is unavailable (server disabled or removed)."
+            )
+        val settings = _settings.value
+        val outcome = McpClient.callTool(
+            server = registered.server,
+            rawToolName = registered.tool.name,
+            argumentsJson = argumentsJson,
+            connectTimeoutSeconds = settings.connectTimeoutSeconds,
+            readTimeoutSeconds = settings.responseTimeoutSeconds.coerceAtLeast(30)
+        )
+        return if (outcome.isError) {
+            "Ошибка MCP (${registered.server.name}/${registered.tool.name}): ${outcome.text}"
+        } else {
+            ToolDispatcher.wrapUntrusted(outcome.text)
+        }
+    }
+
+    // --- Автоматизации (Триггер -> Условия -> Действия) ---
+
+    fun saveAutomationRule(rule: AutomationRule): String? {
+        val error = AutomationPolicy.validateRule(rule)
+        if (error != null) return error
+        val saved = automationStore.upsert(rule)
+        AutomationScheduler.scheduleRule(getApplication(), saved)
+        com.runner.app.service.AutomationTileService.requestTileUpdate(getApplication())
+        return null
+    }
+
+    fun toggleAutomationRule(ruleId: String, enabled: Boolean) {
+        val updated = automationStore.setEnabled(ruleId, enabled) ?: return
+        if (updated.enabled) {
+            AutomationScheduler.scheduleRule(getApplication(), updated)
+        } else {
+            AutomationScheduler.cancelRule(getApplication(), ruleId)
+        }
+    }
+
+    fun deleteAutomationRule(ruleId: String) {
+        AutomationScheduler.cancelRule(getApplication(), ruleId)
+        automationStore.delete(ruleId)
+        com.runner.app.service.AutomationTileService.requestTileUpdate(getApplication())
+    }
+
+    fun setAutomationQuickTileRule(ruleId: String?) {
+        automationStore.setQuickTileRuleId(ruleId)
+        com.runner.app.service.AutomationTileService.requestTileUpdate(getApplication())
+    }
+
+    fun exportAutomationRulesJson(): String = automationStore.exportRulesJson()
+
+    fun importAutomationRulesJson(json: String): AutomationPolicy.ImportMergeResult {
+        val res = automationStore.importRulesJson(json)
+        if (res.error == null && res.addedCount > 0) {
+            AutomationScheduler.syncAll(getApplication())
+        }
+        return res
+    }
+
+    fun testAutomationRule(
+        ruleId: String,
+        bypassConditions: Boolean = true,
+        onResult: (String) -> Unit = {}
+    ) {
+        if (ruleId in _automationTestingIds.value) return
+        viewModelScope.launch {
+            _automationTestingIds.value = _automationTestingIds.value + ruleId
+            try {
+                val log = AutomationRuntime.runRuleManually(
+                    context = getApplication(),
+                    ruleId = ruleId,
+                    bypassConditions = bypassConditions,
+                    bypassRateLimits = true
+                )
+                if (log != null) {
+                    onResult("${log.ruleName}: ${log.summary}")
+                }
+            } finally {
+                _automationTestingIds.value = _automationTestingIds.value - ruleId
+            }
+        }
+    }
+
+    fun clearAutomationLogs() {
+        automationStore.clearLogs()
+    }
+
+    /**
+     * Исполняет инструменты управления правилами автоматизации из чата
+     * (`automation_list`, `automation_create`, `automation_toggle`, `automation_delete`).
+     */
+    private fun executeAutomationTool(toolName: String, argsJson: String): String {
+        val args = try {
+            if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        return when (toolName) {
+            "automation_list" -> {
+                val rules = automationStore.allRules()
+                if (rules.isEmpty()) {
+                    "Правил автоматизации пока нет. Можно создать правило через automation_create или в разделе Автоматизации (/auto)."
+                } else {
+                    buildString {
+                        appendLine("Правила автоматизации (${rules.size}):")
+                        for (rule in rules) {
+                            val state = if (rule.enabled) "ВКЛ" else "ВЫКЛ"
+                            appendLine("- [${rule.id.take(8)}] «${rule.name}» ($state, запусков: ${rule.totalRuns})")
+                            appendLine("  ${AutomationPolicy.summarizeRule(rule).replace("\n", " | ")}")
+                        }
+                    }.trimEnd()
+                }
+            }
+
+            "automation_create" -> {
+                val parsed = AutomationPolicy.parseRuleFromToolArgs(
+                    argsJson = argsJson,
+                    nowMs = System.currentTimeMillis(),
+                    idGenerator = { UUID.randomUUID().toString() }
+                )
+                val rule = parsed.getOrElse { err ->
+                    return "Ошибка создания правила: ${err.message}"
+                }
+                val saved = automationStore.upsert(rule)
+                AutomationScheduler.scheduleRule(getApplication(), saved)
+                "Правило автоматизации сохранено и ${if (saved.enabled) "включено" else "выключено"} " +
+                    "(id: ${saved.id.take(8)}): «${saved.name}».\n${AutomationPolicy.summarizeRule(saved)}\n" +
+                    "Управлять или протестировать его можно в разделе Автоматизации (/auto)."
+            }
+
+            "automation_toggle" -> {
+                val query = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                if (query.isEmpty()) {
+                    return "Ошибка: укажи id или название правила для переключения."
+                }
+                val target = automationStore.findByIdOrName(query)
+                    ?: return "Правило «$query» не найдено. Проверь список через automation_list."
+                val enabled = args.optBoolean("enabled", !target.enabled)
+                toggleAutomationRule(target.id, enabled)
+                if (enabled) {
+                    "Правило «${target.name}» (id: ${target.id.take(8)}) включено."
+                } else {
+                    "Правило «${target.name}» (id: ${target.id.take(8)}) выключено."
+                }
+            }
+
+            "automation_delete" -> {
+                val query = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                if (query.isEmpty()) {
+                    return "Ошибка: укажи id или название правила для удаления."
+                }
+                val target = automationStore.findByIdOrName(query)
+                    ?: return "Правило «$query» не найдено. Проверь список через automation_list."
+                deleteAutomationRule(target.id)
+                "Правило «${target.name}» (id: ${target.id.take(8)}) удалено."
+            }
+
+            else -> "Ошибка: неизвестный инструмент автоматизаций '$toolName'."
         }
     }
 
@@ -6176,6 +6531,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (cleanName in ToolDispatcher.MEMORY_TOOL_NAMES) {
             return executeMemoryTool(cleanName, call.arguments)
         }
+        if (cleanName in ToolDispatcher.AUTOMATION_TOOL_NAMES) {
+            return executeAutomationTool(cleanName, call.arguments)
+        }
+        if (McpProtocol.isMcpToolName(cleanName)) {
+            return executeMcpTool(cleanName, call.arguments)
+        }
         val allIds = info.items.map { it.id }
         val selected = decision.selectedIds
 
@@ -6239,9 +6600,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cleanToolNameForGate = call.name.substringAfterLast(":")
         val isMemoryTool = cleanToolNameForGate in ToolDispatcher.MEMORY_TOOL_NAMES
         val isMemoryMutating = cleanToolNameForGate in ToolDispatcher.MEMORY_MUTATING_TOOL_NAMES
+        val isAutomationTool = cleanToolNameForGate in ToolDispatcher.AUTOMATION_TOOL_NAMES
+        val isAutomationMutating = cleanToolNameForGate in ToolDispatcher.AUTOMATION_MUTATING_TOOL_NAMES
+        val registeredMcp = McpToolRegistry.resolve(cleanToolNameForGate)
+        val isMcpTool = registeredMcp != null || McpProtocol.isMcpToolName(cleanToolNameForGate)
+        val isMcpMutating = registeredMcp != null && McpProtocol.isMutatingTool(registeredMcp.tool)
         val isDangerous = ToolDispatcher.isCriticalOperation(call.name)
         val preApproved = isDangerous && isPreApproved(approvedPlanSteps, call.name, call.arguments)
-        val fromUntrusted = (isDangerous || isMemoryMutating) &&
+        val fromUntrusted = (isDangerous || isMemoryMutating || isMcpMutating || isAutomationMutating) &&
                 isDerivedFromUntrusted(untrustedLines, call.name, call.arguments)
         val memoryContentArg = if (cleanToolNameForGate == "memory_save") {
             try {
@@ -6273,12 +6639,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 criticalArgValues(call.name, call.arguments).isNotEmpty()
 
         // Режим «только чтение» блокирует ровно те же операции, что считаются
-        // опасными, а также изменение постоянной памяти.
-        val blockedByReadOnly = _settings.value.readOnlyMode && (isDangerous || isMemoryMutating)
+        // опасными, а также изменение постоянной памяти и мутирующие MCP-инструменты.
+        val blockedByReadOnly = _settings.value.readOnlyMode &&
+            (isDangerous || isMemoryMutating || isMcpMutating)
 
         // Сухой прогон - тот же набор операций, но по другой причине: не «нельзя»,
         // а «покажи, что будет сделано». Тексты ответов поэтому разные.
-        val blockedByDryRun = dryRunActive && (isDangerous || isMemoryMutating)
+        val blockedByDryRun = dryRunActive &&
+            (isDangerous || isMemoryMutating || isMcpMutating)
 
         // Управление чужим экраном существует только в Live-режиме. Схемы этих
         // инструментов при выключенном режиме в запрос не уходят (см.
@@ -6376,8 +6744,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (workingDirFile != null) {
                         when {
-                            // Termux и Shizuku выполняются в чужой среде / с правами ADB
-                            // и никогда не автоодобряются по рабочей папке.
+                            // Termux, Shizuku, автоматизации и внешние MCP-серверы работают вне
+                            // файловой песочницы рабочей папки и никогда не автоодобряются по ней.
+                            isMcpTool || isAutomationTool -> false
                             isShellCall && !isAndroidShellCall -> false
                             isAndroidShellCall -> isShellCommandStrictlyInsideWorkingDir(
                                 commandLine = commandLine,
@@ -6582,10 +6951,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // shellOutsideStorage, поэтому тумблеры «Shell от root» и
             // «Полный доступ в Live» работали лишь тогда, когда операция шла
             // через подтверждение, а без подтверждений молча игнорировались.
-            val result = if (isMemoryTool) {
-                executeMemoryTool(cleanToolNameForGate, call.arguments)
-            } else {
-                ToolDispatcher.execute(
+            val result = when {
+                isMemoryTool -> executeMemoryTool(cleanToolNameForGate, call.arguments)
+                isAutomationTool -> executeAutomationTool(cleanToolNameForGate, call.arguments)
+                isMcpTool -> executeMcpTool(cleanToolNameForGate, call.arguments)
+                else -> ToolDispatcher.execute(
                     toolName = call.name,
                     argumentsJson = call.arguments,
                     context = getApplication(),
@@ -6613,10 +6983,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        // Содержимое read_file / list_dir / clipboard_read запоминаем: если
-        // следующий опасный вызов возьмёт аргумент прямо оттуда, он снова
-        // уйдёт на подтверждение, даже если попал в утверждённый план.
-        if (!declined && call.name.substringAfterLast(":") in UNTRUSTED_OUTPUT_TOOLS) {
+        // Содержимое read_file / list_dir / clipboard_read и внешних MCP-серверов
+        // запоминаем: если следующий опасный вызов возьмёт аргумент прямо оттуда,
+        // он снова уйдёт на подтверждение, даже если попал в утверждённый план.
+        if (!declined && (cleanToolNameForGate in UNTRUSTED_OUTPUT_TOOLS || isMcpTool)) {
             untrustedReadInTurn = true
             val lines = output.lineSequence()
                 .map { it.trim() }
@@ -6990,6 +7360,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!_settings.value.liveModeEnabled) {
             content = content.trimEnd() + "\n\n" + WebAppRuntimePolicy.SYSTEM_PROMPT_GUIDANCE
         }
+        val mcpNote = McpToolRegistry.systemPromptNote()
+        if (mcpNote.isNotBlank()) {
+            content = content.trimEnd() + "\n\n" + mcpNote
+        }
         // Пояснение к урезанному набору. Без него модель просто не знает, что
         // инструмент существует, и отвечает «не могу» вместо подключения.
         activeToolScope?.let { scope ->
@@ -7077,6 +7451,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val scope = mutableSetOf<String>()
             scope.addAll(ToolDispatcher.LIVE_TOOL_NAMES)
             scope.addAll(ToolDispatcher.CORE_TOOL_NAMES)
+            scope.addAll(McpToolRegistry.activeToolNames(limit = McpProtocol.MAX_GENTLE_MODE_TOOLS))
             approvedPlanSteps?.map { it.tool }?.let { scope.addAll(it) }
             scope.addAll(enabledToolNames)
             scope.add(ToolDispatcher.ENABLE_TOOLS)
@@ -7094,6 +7469,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val scope = mutableSetOf<String>()
         scope.addAll(ToolDispatcher.CORE_TOOL_NAMES)
+        scope.addAll(
+            McpToolRegistry.activeToolNames(
+                limit = if (gentleActive) McpProtocol.MAX_GENTLE_MODE_TOOLS else Int.MAX_VALUE
+            )
+        )
         scope.addAll(planTools)
         scope.addAll(enabledToolNames)
         scope.add(ToolDispatcher.ENABLE_TOOLS)
@@ -7161,7 +7541,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val liveMode = _settings.value.liveModeEnabled
         val known = ToolDispatcher.ALL_TOOL_NAMES
             .filter { liveMode || it !in ToolDispatcher.LIVE_ONLY_TOOL_NAMES }
-            .toSet()
+            .toSet() + McpToolRegistry.activeToolNames()
         val accepted = requested.filter { it in known }.distinct()
         val unknown = requested.filterNot { it in known }.distinct()
         val hiddenByMode = if (liveMode) {

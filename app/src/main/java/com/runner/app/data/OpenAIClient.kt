@@ -375,7 +375,8 @@ class OpenAIClient {
          */
         maxRetries: Int = MAX_RETRIES
     ): AIResponseResult = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
+        val effectiveBaseUrl = baseUrl.ifBlank { "https://openrouter.ai/api/v1" }
+        if (apiKey.isBlank() && !LocalEndpointPolicy.isLocalOrLanUrl(effectiveBaseUrl)) {
             return@withContext AIResponseResult.Error(
                 tr(
                     "API ключ не задан. Открой настройки и укажи ключ провайдера.",
@@ -383,8 +384,6 @@ class OpenAIClient {
                 )
             )
         }
-
-        val effectiveBaseUrl = baseUrl.ifBlank { "https://openrouter.ai/api/v1" }
         val endpoint = resolveChatEndpoint(effectiveBaseUrl, reverseProxyUrl)
         val endpointHost = extractHost(endpoint)
         val baseHost = extractHost(effectiveBaseUrl)

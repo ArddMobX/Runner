@@ -61,24 +61,26 @@ class LiveGateInvariantsTest {
         assertFalse(ToolDispatcher.isCriticalOperation("ui_finish"))
         assertFalse(ToolDispatcher.isCriticalOperation("read_file"))
         assertFalse(ToolDispatcher.isCriticalOperation("list_dir"))
+        assertFalse(ToolDispatcher.isCriticalOperation("automation_list"))
     }
 
     @Test
     fun dangerousSetCoversFilesAndDevice() {
         val dangerous = ToolDispatcher.DANGEROUS_OPERATIONS
-        assertEquals(23, dangerous.size)
+        assertEquals(26, dangerous.size)
         // Файловые операции и shell — на месте: список расширяли, а не заменяли.
         assertTrue(
             dangerous.containsAll(
                 setOf("delete_file", "write_file", "run_shell_command", "termux_run", "shizuku_run")
             )
         )
-        // Действия на экране и системные изменения, меняющие состояние, входят целиком.
+        // Действия на экране, системные изменения и мутации автоматизаций входят целиком.
         assertTrue(
             dangerous.containsAll(
                 setOf(
                     "ui_click", "ui_long_click", "ui_type", "ui_global_action", "call_phone",
-                    "set_alarm", "set_timer", "calendar_create_event", "media_control", "set_device_setting"
+                    "set_alarm", "set_timer", "calendar_create_event", "media_control", "set_device_setting",
+                    "automation_create", "automation_toggle", "automation_delete"
                 )
             )
         )

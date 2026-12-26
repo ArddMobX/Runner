@@ -6,4 +6,6 @@
     <string name="assistant_service_name">Runner Assistant</string>
     <string name="accessibility_service_name">Runner Live: Autopilot</string>
     <string name="accessibility_service_description">Lets Runner inspect the screen and perform actions on your behalf when Live mode is enabled.</string>
+    <string name="notification_listener_name">Runner Automations: Notifications</string>
+    <string name="automation_tile_name">Runner Automation</string>
 </resources>

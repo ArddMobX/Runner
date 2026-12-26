@@ -177,6 +177,8 @@ enum class SettingsInitialSection {
     COMMANDS,
     MACROS,
     MEMORY,
+    MCP,
+    AUTOMATIONS,
     PROFILES,
     TRASH,
     USAGE
@@ -192,6 +194,8 @@ internal sealed interface SettingsRoute {
     data object Commands : SettingsRoute
     data object Macros : SettingsRoute
     data object Memory : SettingsRoute
+    data object Mcp : SettingsRoute
+    data object Automations : SettingsRoute
     data object Access : SettingsRoute
     data object Security : SettingsRoute
     data object Appearance : SettingsRoute
@@ -221,6 +225,8 @@ internal fun buildInitialSettingsStack(
     initialSection == SettingsInitialSection.COMMANDS -> listOf(SettingsRoute.Commands)
     initialSection == SettingsInitialSection.MACROS -> listOf(SettingsRoute.Macros)
     initialSection == SettingsInitialSection.MEMORY -> listOf(SettingsRoute.Memory)
+    initialSection == SettingsInitialSection.MCP -> listOf(SettingsRoute.Mcp)
+    initialSection == SettingsInitialSection.AUTOMATIONS -> listOf(SettingsRoute.Automations)
     initialSection == SettingsInitialSection.PROFILES -> listOf(SettingsRoute.AgentBehavior)
     initialSection == SettingsInitialSection.TRASH -> listOf(SettingsRoute.Trash)
     initialSection == SettingsInitialSection.USAGE -> listOf(SettingsRoute.Usage)
@@ -269,6 +275,8 @@ fun SettingsScreen(
         SettingsRoute.Commands -> tr("Свои команды", "Custom commands")
         SettingsRoute.Macros -> tr("Макросы", "Macros")
         SettingsRoute.Memory -> tr("Память о пользователе", "User memory")
+        SettingsRoute.Mcp -> tr("MCP-серверы", "MCP servers")
+        SettingsRoute.Automations -> tr("Автоматизации", "Automations")
         SettingsRoute.Access -> tr("Доступы", "Permissions")
         SettingsRoute.Security -> tr("Безопасность", "Security")
         SettingsRoute.Appearance -> tr("Внешний вид", "Appearance")
@@ -376,6 +384,8 @@ fun SettingsScreen(
                         onRunStarted = onBackClick
                     )
                     SettingsRoute.Memory -> MemoryScreen(viewModel)
+                    SettingsRoute.Mcp -> McpScreen(viewModel)
+                    SettingsRoute.Automations -> AutomationsScreen(viewModel)
 
                     SettingsRoute.Access -> AccessSettings(viewModel, onOpenStorageSettings, onOpenAppSettings)
 
@@ -432,6 +442,14 @@ private fun SettingsRoot(
     val customCommands by viewModel.customCommands.collectAsState()
     val uiMacros by viewModel.uiMacros.collectAsState()
     val userMemories by viewModel.userMemories.collectAsState()
+    val mcpServers by viewModel.mcpServers.collectAsState()
+    val mcpActiveToolCount = remember(mcpServers) {
+        mcpServers.filter { it.enabled }.sumOf { it.tools.size }
+    }
+    val automationRules by viewModel.automationRules.collectAsState()
+    val activeAutomationCount = remember(automationRules) {
+        automationRules.count { it.enabled }
+    }
     val context = LocalContext.current
 
     var searchQuery by remember { mutableStateOf("") }
@@ -614,6 +632,36 @@ private fun SettingsRoot(
             keywords = "память факты предпочтения запомнить memory remember facts profile",
             icon = RunnerIcons.Psychology,
             route = SettingsRoute.Memory
+        ),
+        SearchableSetting(
+            title = tr("MCP-серверы", "MCP servers"),
+            section = tr("Агент", "Agent"),
+            description = if (mcpServers.isEmpty()) {
+                tr("Внешние инструменты по HTTP/SSE", "External HTTP/SSE tool servers")
+            } else {
+                tr(
+                    "Серверов: ${mcpServers.size} · Инструментов: $mcpActiveToolCount",
+                    "Servers: ${mcpServers.size} · Tools: $mcpActiveToolCount"
+                )
+            },
+            keywords = "mcp мцп серверы инструменты tools sse http context7 home assistant n8n",
+            icon = RunnerIcons.Functions,
+            route = SettingsRoute.Mcp
+        ),
+        SearchableSetting(
+            title = tr("Автоматизации", "Automations"),
+            section = tr("Агент", "Agent"),
+            description = if (automationRules.isEmpty()) {
+                tr("Триггеры, условия и действия", "Triggers, conditions, and actions")
+            } else {
+                tr(
+                    "Активно: $activeAutomationCount из ${automationRules.size}",
+                    "Active: $activeAutomationCount of ${automationRules.size}"
+                )
+            },
+            keywords = "автоматизации правила триггеры расписание macrodroid tasker battery wifi auto",
+            icon = RunnerIcons.Schedule,
+            route = SettingsRoute.Automations
         ),
         SearchableSetting(
             title = tr("Разрешения и доступы", "Permissions & access"),
@@ -1119,6 +1167,34 @@ private fun SettingsRoot(
                 },
                 onClick = { onNavigate(SettingsRoute.Memory) },
                 icon = RunnerIcons.Psychology
+            )
+            SettingsDivider()
+            SettingsRow(
+                label = tr("MCP-серверы", "MCP servers"),
+                value = if (mcpServers.isEmpty()) {
+                    tr("Не подключены", "None")
+                } else {
+                    tr(
+                        "Серверов: ${mcpServers.size} · Инстр.: $mcpActiveToolCount",
+                        "Servers: ${mcpServers.size} · Tools: $mcpActiveToolCount"
+                    )
+                },
+                onClick = { onNavigate(SettingsRoute.Mcp) },
+                icon = RunnerIcons.Functions
+            )
+            SettingsDivider()
+            SettingsRow(
+                label = tr("Автоматизации", "Automations"),
+                value = if (automationRules.isEmpty()) {
+                    tr("Нет правил", "No rules")
+                } else {
+                    tr(
+                        "Активно: $activeAutomationCount из ${automationRules.size}",
+                        "Active: $activeAutomationCount of ${automationRules.size}"
+                    )
+                },
+                onClick = { onNavigate(SettingsRoute.Automations) },
+                icon = RunnerIcons.Schedule
             )
         }
 
@@ -7561,6 +7637,128 @@ private fun AccessSettings(
                 }
             )
             Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        // 6. Автоматизации: уведомления и Bluetooth
+        var hasNotificationListener by remember {
+            mutableStateOf(com.runner.app.service.RunnerNotificationListenerService.isEnabled(context))
+        }
+        var hasBluetoothConnect by remember {
+            mutableStateOf(com.runner.app.service.AutomationRuntime.hasBluetoothConnectPermission(context))
+        }
+        val btPermissionLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) {
+            hasBluetoothConnect = com.runner.app.service.AutomationRuntime.hasBluetoothConnectPermission(context)
+        }
+        DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    hasNotificationListener = com.runner.app.service.RunnerNotificationListenerService.isEnabled(context)
+                    hasBluetoothConnect = com.runner.app.service.AutomationRuntime.hasBluetoothConnectPermission(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        SettingsGroup(title = tr("Автоматизации: триггеры", "Automations: triggers")) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (hasNotificationListener) RunnerIcons.CheckCircle else RunnerIcons.Error,
+                        contentDescription = null,
+                        tint = if (hasNotificationListener) StatusSuccess else StatusWarning,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = if (hasNotificationListener) {
+                            tr("Доступ к уведомлениям включён", "Notification access enabled")
+                        } else {
+                            tr("Доступ к уведомлениям отключён", "Notification access disabled")
+                        },
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = TypeScale.body,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = tr(
+                        "Нужен только для правил по входящим уведомлениям. Текст для фонового ИИ изолируется в UNTRUSTED-блок (только чтение).",
+                        "Needed only for incoming notification rules. Text passed to background AI is isolated in an UNTRUSTED read-only block."
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption,
+                    lineHeight = 16.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { com.runner.app.service.RunnerNotificationListenerService.openSettings(context) },
+                    shape = RunnerShapes.pill,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (hasNotificationListener) {
+                            tr("Настройки доступа к уведомлениям", "Notification access settings")
+                        } else {
+                            tr("Включить доступ к уведомлениям", "Enable notification access")
+                        },
+                        fontSize = TypeScale.label,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    SettingsDivider()
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (hasBluetoothConnect) RunnerIcons.CheckCircle else RunnerIcons.Error,
+                            contentDescription = null,
+                            tint = if (hasBluetoothConnect) StatusSuccess else StatusWarning,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = if (hasBluetoothConnect) {
+                                tr("Доступ к Bluetooth-устройствам разрешён", "Bluetooth devices access allowed")
+                            } else {
+                                tr("Доступ к Bluetooth-устройствам не выдан", "Bluetooth devices access not granted")
+                            },
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = TypeScale.body,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = tr(
+                            "Позволяет определять имя подключённых наушников, часов или авто в правилах автоматизации.",
+                            "Lets automations read connected headset, watch, or car Bluetooth device names."
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = TypeScale.caption,
+                        lineHeight = 16.sp
+                    )
+                    if (!hasBluetoothConnect) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = { btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) },
+                            shape = RunnerShapes.pill,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = tr("Разрешить доступ к Bluetooth", "Allow Bluetooth access"),
+                                fontSize = TypeScale.label,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

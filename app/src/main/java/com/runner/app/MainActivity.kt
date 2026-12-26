@@ -177,6 +177,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        val shortcutRuleId = com.runner.app.service.AutomationShortcuts.extractVerifiedRuleId(this, intent)
+        if (!shortcutRuleId.isNullOrBlank()) {
+            viewModel.testAutomationRule(shortcutRuleId, bypassConditions = true) { msg ->
+                Toast.makeText(this, msg.take(120), Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         val sessionId = intent?.getStringExtra("SESSION_ID")
         if (!sessionId.isNullOrBlank()) {
             viewModel.openSession(sessionId)
@@ -290,6 +297,8 @@ fun AppNavigation(viewModel: MainViewModel) {
     val trashState by viewModel.trashState.collectAsState()
     val uiMacros by viewModel.uiMacros.collectAsState()
     val userMemories by viewModel.userMemories.collectAsState()
+    val mcpServers by viewModel.mcpServers.collectAsState()
+    val automationRules by viewModel.automationRules.collectAsState()
     val recorderState by MacroRecorder.state.collectAsState()
     val pendingSharedIntake by viewModel.pendingSharedIntake.collectAsState()
 
@@ -472,6 +481,8 @@ fun AppNavigation(viewModel: MainViewModel) {
                             memoryCount = userMemories.count {
                                 it.enabled && (it.profileId.isEmpty() || it.profileId == appSettings.activeInstructionProfileId)
                             },
+                            mcpToolsCount = mcpServers.filter { it.enabled }.sumOf { it.tools.size },
+                            automationsCount = automationRules.count { it.enabled },
                             trashCount = trashState.count,
                             onOpenCommands = {
                                 scope.launch { drawerState.closeRespectingMotion() }
@@ -489,6 +500,18 @@ fun AppNavigation(viewModel: MainViewModel) {
                                 scope.launch { drawerState.closeRespectingMotion() }
                                 pendingProviderId = null
                                 pendingSettingsSection = SettingsInitialSection.MEMORY
+                                currentScreen = Screen.SETTINGS
+                            },
+                            onOpenMcp = {
+                                scope.launch { drawerState.closeRespectingMotion() }
+                                pendingProviderId = null
+                                pendingSettingsSection = SettingsInitialSection.MCP
+                                currentScreen = Screen.SETTINGS
+                            },
+                            onOpenAutomations = {
+                                scope.launch { drawerState.closeRespectingMotion() }
+                                pendingProviderId = null
+                                pendingSettingsSection = SettingsInitialSection.AUTOMATIONS
                                 currentScreen = Screen.SETTINGS
                             },
                             onOpenProfiles = {
@@ -541,6 +564,16 @@ fun AppNavigation(viewModel: MainViewModel) {
                 onOpenMemory = {
                     pendingProviderId = null
                     pendingSettingsSection = SettingsInitialSection.MEMORY
+                    currentScreen = Screen.SETTINGS
+                },
+                onOpenMcp = {
+                    pendingProviderId = null
+                    pendingSettingsSection = SettingsInitialSection.MCP
+                    currentScreen = Screen.SETTINGS
+                },
+                onOpenAutomations = {
+                    pendingProviderId = null
+                    pendingSettingsSection = SettingsInitialSection.AUTOMATIONS
                     currentScreen = Screen.SETTINGS
                 },
                 onOpenStorageSettings = { openStorageSettings(context) }
