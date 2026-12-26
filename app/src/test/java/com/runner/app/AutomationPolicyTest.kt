@@ -967,5 +967,42 @@ class AutomationPolicyTest {
         assertTrue(prompt.contains("Спецвозможности: ВКЛ"))
         assertTrue(AutomationPolicy.COMPACT_CHAT_GUIDANCE.contains("automation_context"))
         assertTrue(AutomationPolicy.COMPACT_CHAT_GUIDANCE.contains("automation_create"))
+
+        // Режим правки конкретного правила фиксирует ID и инструкцию на automation_update
+        val editPrompt = AutomationPolicy.buildBuilderSystemPrompt(
+            rules = listOf(rule),
+            flags = flags,
+            targetRule = rule
+        )
+        assertTrue(editPrompt.contains("РЕДАКТИРУЕМОЕ ПРАВИЛО"))
+        assertTrue(editPrompt.contains("abc12345-rule"))
+        assertTrue(editPrompt.contains("automation_update"))
+
+        // Типизированные подсказки разрешений возвращают точные MissingPermissionKind в порядке приоритета
+        val notifHints = AutomationPolicy.detectMissingPermissionHints(
+            rule = AutomationRule(
+                id = "r-hint",
+                name = "Пуш-правило",
+                trigger = AutomationTrigger(type = AutomationTriggerType.NOTIFICATION_RECEIVED),
+                actions = listOf(AutomationAction(type = AutomationActionType.NOTIFY, title = "Алерт", text = "ок"))
+            ),
+            flags = AutomationPolicy.PermissionFlags(
+                ignoringBatteryOptimizations = false,
+                canScheduleExactAlarms = true,
+                notificationsAllowed = false,
+                notificationListenerEnabled = false,
+                accessibilityEnabled = true,
+                bluetoothConnectGranted = true
+            )
+        )
+        assertEquals(
+            listOf(
+                AutomationPolicy.MissingPermissionKind.NOTIFICATION_LISTENER,
+                AutomationPolicy.MissingPermissionKind.POST_NOTIFICATIONS,
+                AutomationPolicy.MissingPermissionKind.BATTERY_OPTIMIZATION
+            ),
+            notifHints.map { it.kind }
+        )
+        assertTrue(AutomationPolicy.summarizeTriggerLine(rule.trigger).contains("23:00"))
     }
 }

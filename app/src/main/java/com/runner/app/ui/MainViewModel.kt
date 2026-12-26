@@ -41,6 +41,7 @@ import com.runner.app.data.AppThemeMode
 import com.runner.app.data.AutomationPolicy
 import com.runner.app.data.AutomationRule
 import com.runner.app.data.AutomationRunLog
+import com.runner.app.data.AutomationSavedBanner
 import com.runner.app.data.AutomationStore
 import com.runner.app.data.InstructionProfile
 import com.runner.app.data.ChatAttachment
@@ -1144,8 +1145,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _automationTestingIds = MutableStateFlow<Set<String>>(emptySet())
     val automationTestingIds: StateFlow<Set<String>> = _automationTestingIds.asStateFlow()
     private val _automationBuilderSessionId = MutableStateFlow<String?>(null)
+    private val _automationBuilderTargetRuleId = MutableStateFlow<String?>(null)
+    private val _automationBuilderTargetRuleName = MutableStateFlow<String?>(null)
+    val automationBuilderTargetRuleName: StateFlow<String?> = _automationBuilderTargetRuleName.asStateFlow()
     private val _isAutomationBuilderMode = MutableStateFlow(false)
     val isAutomationBuilderMode: StateFlow<Boolean> = _isAutomationBuilderMode.asStateFlow()
+    private val automationBannerSeq = AtomicLong(0L)
+    private val _recentAutomationBanner = MutableStateFlow<AutomationSavedBanner?>(null)
+    val recentAutomationBanner: StateFlow<AutomationSavedBanner?> = _recentAutomationBanner.asStateFlow()
     private val apiClient = OpenAIClient()
     val voiceManager = VoiceManager(application)
     val hapticManager = HapticManager(application)
@@ -2295,14 +2302,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Открывает чистый чат в режиме конструктора правил автоматизации (0 токенов до первого сообщения).
+     * Если передан [editRuleId], фиксирует контекст редактирования именно этого правила через `automation_update`.
      * Возвращает false, если агент сейчас занят выполнением другого ответа.
      */
-    fun startAutomationBuilderSession(): Boolean {
+    fun startAutomationBuilderSession(editRuleId: String? = null): Boolean {
         if (_isRunning.value) return false
         if (_settings.value.liveModeEnabled) {
             updateAppSettings { copy(liveModeEnabled = false) }
         }
-        val builderTitle = tr("Конструктор правил", "Rule builder")
+        val targetRule = editRuleId?.let { id -> automationStore.allRules().firstOrNull { it.id == id } }
+        val builderTitle = if (targetRule != null) {
+            tr("Правка: ${targetRule.name.take(22)}", "Edit: ${targetRule.name.take(22)}")
+        } else {
+            tr("Конструктор правил", "Rule builder")
+        }
+        _recentAutomationBanner.value = null
         viewModelScope.launch {
             sessionSwitchLock.withLock {
                 if (_isRunning.value) return@withLock
@@ -2310,8 +2324,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val currentIsEmpty = currentId != null && _messages.value.none { it.role != MessageRole.SYSTEM_INFO }
                 if (currentIsEmpty && currentId != null) {
                     _automationBuilderSessionId.value = currentId
+                    _automationBuilderTargetRuleId.value = targetRule?.id
+                    _automationBuilderTargetRuleName.value = targetRule?.name
                     _isAutomationBuilderMode.value = true
-                    if (_currentSessionTitle.value.isBlank() ||
+                    if (targetRule != null ||
+                        _currentSessionTitle.value.isBlank() ||
                         _currentSessionTitle.value == ChatRepository.defaultNewChatTitle()
                     ) {
                         repository.renameSession(currentId, builderTitle)
@@ -2324,6 +2341,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         repository.renameSession(session.id, builderTitle)
                     }
                     _automationBuilderSessionId.value = session.id
+                    _automationBuilderTargetRuleId.value = targetRule?.id
+                    _automationBuilderTargetRuleName.value = targetRule?.name
                     loadSession(session.id)
                 }
             }
@@ -2333,6 +2352,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exitAutomationBuilderMode() {
         _automationBuilderSessionId.value = null
+        _automationBuilderTargetRuleId.value = null
+        _automationBuilderTargetRuleName.value = null
         _isAutomationBuilderMode.value = false
     }
 
@@ -2932,12 +2953,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteAutomationRule(ruleId: String) {
         AutomationScheduler.cancelRule(getApplication(), ruleId)
         automationStore.delete(ruleId)
-        com.runner.app.service.AutomationTileService.requestTileUpdate(getApplication())
+        AutomationTileService.requestTileUpdate(getApplication())
+        if (_recentAutomationBanner.value?.ruleId == ruleId) {
+            _recentAutomationBanner.value = null
+        }
+        if (_automationBuilderTargetRuleId.value == ruleId) {
+            _automationBuilderTargetRuleId.value = null
+            _automationBuilderTargetRuleName.value = null
+        }
+    }
+
+    fun dismissAutomationBanner() {
+        _recentAutomationBanner.value = null
+    }
+
+    fun refreshAutomationBannerPermissions() {
+        val banner = _recentAutomationBanner.value ?: return
+        val rule = automationStore.allRules().firstOrNull { it.id == banner.ruleId }
+        if (rule == null) {
+            _recentAutomationBanner.value = null
+            return
+        }
+        val diag = AutomationRuntime.collectDiagnostics(getApplication())
+        val firstMissing = AutomationPolicy.detectMissingPermissionHints(rule, diag.toPermissionFlags())
+            .firstOrNull()?.kind
+        if (firstMissing != banner.missingPermission || rule.name != banner.ruleName) {
+            _recentAutomationBanner.value = banner.copy(
+                ruleName = rule.name,
+                triggerSummary = AutomationPolicy.summarizeTriggerLine(rule.trigger),
+                missingPermission = firstMissing
+            )
+        }
+    }
+
+    private fun publishAutomationBanner(context: Context, rule: AutomationRule, isUpdated: Boolean) {
+        val diag = AutomationRuntime.collectDiagnostics(context)
+        val firstMissing = AutomationPolicy.detectMissingPermissionHints(rule, diag.toPermissionFlags())
+            .firstOrNull()?.kind
+        _recentAutomationBanner.value = AutomationSavedBanner(
+            eventId = automationBannerSeq.incrementAndGet(),
+            ruleId = rule.id,
+            ruleName = rule.name,
+            isUpdated = isUpdated,
+            triggerSummary = AutomationPolicy.summarizeTriggerLine(rule.trigger),
+            missingPermission = firstMissing
+        )
     }
 
     fun setAutomationQuickTileRule(ruleId: String?) {
         automationStore.setQuickTileRuleId(ruleId)
-        com.runner.app.service.AutomationTileService.requestTileUpdate(getApplication())
+        AutomationTileService.requestTileUpdate(getApplication())
     }
 
     fun exportAutomationRulesJson(): String = automationStore.exportRulesJson()
@@ -3025,6 +3090,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     AutomationScheduler.cancelRule(appCtx, saved.id)
                 }
                 AutomationTileService.requestTileUpdate(appCtx)
+                publishAutomationBanner(appCtx, saved, isUpdated = false)
                 val permBlock = formatMissingPermissionsBlock(appCtx, saved)
                 buildString {
                     append("Правило автоматизации сохранено и ")
@@ -3059,6 +3125,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     AutomationScheduler.cancelRule(appCtx, saved.id)
                 }
                 AutomationTileService.requestTileUpdate(appCtx)
+                if (_automationBuilderTargetRuleId.value == saved.id) {
+                    _automationBuilderTargetRuleName.value = saved.name
+                }
+                publishAutomationBanner(appCtx, saved, isUpdated = true)
                 val permBlock = formatMissingPermissionsBlock(appCtx, saved)
                 buildString {
                     append("Правило обновлено (id: ${saved.id.take(8)}): «${saved.name}» ")
@@ -3933,12 +4003,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun loadSession(sessionId: String) {
         val session = repository.getSession(sessionId) ?: return
+        val switchedSession = _currentSessionId.value != session.id
         _currentSessionId.value = session.id
         _currentSessionTitle.value = session.title
         if (_automationBuilderSessionId.value != null && _automationBuilderSessionId.value != session.id) {
             _automationBuilderSessionId.value = null
+            _automationBuilderTargetRuleId.value = null
+            _automationBuilderTargetRuleName.value = null
         }
         _isAutomationBuilderMode.value = (_automationBuilderSessionId.value == session.id)
+        if (switchedSession) {
+            _recentAutomationBanner.value = null
+        }
         compactSummary = session.compactSummary
         dryRunActive = false
         dryRunBannerShown = false
@@ -7650,9 +7726,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_isAutomationBuilderMode.value) {
             val builderNote = withContext(Dispatchers.IO) {
                 val diag = AutomationRuntime.collectDiagnostics(getApplication())
+                val allRules = automationStore.allRules()
+                val targetId = _automationBuilderTargetRuleId.value
+                val targetRule = if (targetId != null) allRules.firstOrNull { it.id == targetId } else null
                 AutomationPolicy.buildBuilderSystemPrompt(
-                    rules = automationStore.allRules(),
-                    flags = diag.toPermissionFlags()
+                    rules = allRules,
+                    flags = diag.toPermissionFlags(),
+                    targetRule = targetRule
                 )
             }
             content = content.trimEnd() + "\n\n" + builderNote

@@ -273,3 +273,16 @@ data class AutomationTemplate(
     val subtitleEn: String,
     val buildRule: (id: String, nowMs: Long) -> AutomationRule
 )
+
+/**
+ * Компактное уведомление в чате после создания или правки правила агентом
+ * с быстрыми действиями (тест, переход в /auto, переход к недостающему разрешению).
+ */
+data class AutomationSavedBanner(
+    val eventId: Long,
+    val ruleId: String,
+    val ruleName: String,
+    val isUpdated: Boolean,
+    val triggerSummary: String,
+    val missingPermission: AutomationPolicy.MissingPermissionKind? = null
+)

@@ -570,6 +570,18 @@ fun AutomationsScreen(
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             }
                         },
+                        onEditWithAgent = {
+                            val started = viewModel.startAutomationBuilderSession(editRuleId = rule.id)
+                            if (started) {
+                                onOpenBuilderChat()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    tr("Дождитесь завершения текущего ответа агента", "Wait for the current agent response to finish"),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
                         onPinShortcut = {
                             val ok = AutomationShortcuts.pinRuleShortcut(context, rule)
                             Toast.makeText(
@@ -731,6 +743,7 @@ private fun AutomationRuleCard(
     isBoundToTile: Boolean,
     onToggle: (Boolean) -> Unit,
     onTest: () -> Unit,
+    onEditWithAgent: () -> Unit,
     onPinShortcut: () -> Unit,
     onToggleQuickTile: () -> Unit,
     onEdit: () -> Unit,
@@ -902,6 +915,25 @@ private fun AutomationRuleCard(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         shape = RunnerShapes.medium
                     ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = tr("Изменить с агентом", "Edit with agent"),
+                                    fontSize = TypeScale.label
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = RunnerIcons.SmartToy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onEditWithAgent()
+                            }
+                        )
                         DropdownMenuItem(
                             text = {
                                 Text(

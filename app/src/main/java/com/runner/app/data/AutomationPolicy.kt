@@ -36,6 +36,20 @@ object AutomationPolicy {
         val bluetoothConnectGranted: Boolean
     )
 
+    enum class MissingPermissionKind {
+        ACCESSIBILITY,
+        NOTIFICATION_LISTENER,
+        BLUETOOTH_CONNECT,
+        POST_NOTIFICATIONS,
+        EXACT_ALARMS,
+        BATTERY_OPTIMIZATION
+    }
+
+    data class MissingPermissionHint(
+        val kind: MissingPermissionKind,
+        val message: String
+    )
+
     internal const val TEMPLATE_VAR_PATTERN = """\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}"""
     private val TEMPLATE_VAR_REGEX = Regex(TEMPLATE_VAR_PATTERN)
 
@@ -49,14 +63,26 @@ object AutomationPolicy {
     /**
      * Сфокусированный системный промпт для сессии конструктора правил автоматизации.
      * Передаёт текущий список правил и статусы разрешений, чтобы агент не плодил дубли
-     * и сразу подбирал рабочую конфигурацию.
+     * и сразу подбирал рабочую конфигурацию. Если передан [targetRule], фиксирует контекст
+     * редактирования именно этого правила через `automation_update`.
      */
     fun buildBuilderSystemPrompt(
         rules: List<AutomationRule>,
-        flags: PermissionFlags
+        flags: PermissionFlags,
+        targetRule: AutomationRule? = null
     ): String = buildString {
         appendLine("РЕЖИМ КОНСТРУКТОРА АВТОМАТИЗАЦИЙ (/auto):")
-        appendLine("Пользователь перешёл из раздела Автоматизации, чтобы настроить или изменить правило словами.")
+        if (targetRule != null) {
+            appendLine("Пользователь открыл редактирование конкретного правила автоматизации словами.")
+            appendLine()
+            appendLine("РЕДАКТИРУЕМОЕ ПРАВИЛО:")
+            appendLine("- id: ${targetRule.id}")
+            appendLine("- Название: «${targetRule.name}» (${if (targetRule.enabled) "ВКЛ" else "ВЫКЛ"})")
+            appendLine(summarizeRule(targetRule))
+            appendLine("Для изменений используй `automation_update` с `id = \"${targetRule.id}\"`, не создавай дубликат через `automation_create` без явной просьбы.")
+        } else {
+            appendLine("Пользователь перешёл из раздела Автоматизации, чтобы настроить или изменить правило словами.")
+        }
         appendLine()
         appendLine("Как работать в этом режиме:")
         appendLine("1. Если вводных достаточно (понятно, когда запускать и что делать), сразу собирай правило и вызывай `automation_create` (или `automation_update` для правки) без лишних вопросов.")
@@ -807,28 +833,32 @@ object AutomationPolicy {
     }
 
     /**
-     * Возвращает список предупреждений о выключенных системных разрешениях,
+     * Возвращает типизированный список выключенных системных разрешений (в порядке приоритета),
      * которые реально нужны конкретному правилу [rule].
      */
-    fun detectMissingPermissions(rule: AutomationRule, flags: PermissionFlags): List<String> {
-        val warnings = mutableListOf<String>()
+    fun detectMissingPermissionHints(rule: AutomationRule, flags: PermissionFlags): List<MissingPermissionHint> {
+        val hints = mutableListOf<MissingPermissionHint>()
         val needsAccessibility = rule.trigger.type == AutomationTriggerType.APP_OPENED ||
             rule.actions.any { it.type == AutomationActionType.RUN_MACRO }
         if (needsAccessibility && !flags.accessibilityEnabled) {
-            warnings += "Спецвозможности Runner выключены (нужны для триггера «Открытие приложения» и UI-макросов)"
+            hints += MissingPermissionHint(
+                kind = MissingPermissionKind.ACCESSIBILITY,
+                message = "Спецвозможности Runner выключены (нужны для триггера «Открытие приложения» и UI-макросов)"
+            )
         }
         if (rule.trigger.type == AutomationTriggerType.NOTIFICATION_RECEIVED && !flags.notificationListenerEnabled) {
-            warnings += "Доступ к уведомлениям выключен (нужен для триггера «Уведомление»)"
+            hints += MissingPermissionHint(
+                kind = MissingPermissionKind.NOTIFICATION_LISTENER,
+                message = "Доступ к уведомлениям выключен (нужен для триггера «Уведомление»)"
+            )
         }
         val needsBt = rule.trigger.type == AutomationTriggerType.BLUETOOTH_CONNECTED ||
             rule.trigger.type == AutomationTriggerType.BLUETOOTH_DISCONNECTED
         if (needsBt && !flags.bluetoothConnectGranted) {
-            warnings += "Нет разрешения Bluetooth (нужно для определения имени подключённого устройства)"
-        }
-        val needsExact = rule.trigger.type == AutomationTriggerType.SCHEDULE ||
-            rule.trigger.type == AutomationTriggerType.PERIODIC
-        if (needsExact && !flags.canScheduleExactAlarms) {
-            warnings += "Не выдано разрешение на точные будильники (расписание или интервал могут срабатывать с задержкой)"
+            hints += MissingPermissionHint(
+                kind = MissingPermissionKind.BLUETOOTH_CONNECT,
+                message = "Нет разрешения Bluetooth (нужно для определения имени подключённого устройства)"
+            )
         }
         val needsPostNotify = rule.actions.any { action ->
             action.type == AutomationActionType.NOTIFY ||
@@ -836,13 +866,37 @@ object AutomationPolicy {
                     (action.aiDelivery == "notify" || action.aiDelivery == "notify_and_chat"))
         }
         if (needsPostNotify && !flags.notificationsAllowed) {
-            warnings += "Показ уведомлений Runner запрещён (пуш-уведомления этого правила не появятся)"
+            hints += MissingPermissionHint(
+                kind = MissingPermissionKind.POST_NOTIFICATIONS,
+                message = "Показ уведомлений Runner запрещён (пуш-уведомления этого правила не появятся)"
+            )
+        }
+        val needsExact = rule.trigger.type == AutomationTriggerType.SCHEDULE ||
+            rule.trigger.type == AutomationTriggerType.PERIODIC
+        if (needsExact && !flags.canScheduleExactAlarms) {
+            hints += MissingPermissionHint(
+                kind = MissingPermissionKind.EXACT_ALARMS,
+                message = "Не выдано разрешение на точные будильники (расписание или интервал могут срабатывать с задержкой)"
+            )
         }
         if (rule.trigger.type != AutomationTriggerType.MANUAL && !flags.ignoringBatteryOptimizations) {
-            warnings += "Не сняты ограничения батареи для Runner (Android может останавливать фоновые правила в режиме сна)"
+            hints += MissingPermissionHint(
+                kind = MissingPermissionKind.BATTERY_OPTIMIZATION,
+                message = "Не сняты ограничения батареи для Runner (Android может останавливать фоновые правила в режиме сна)"
+            )
         }
-        return warnings
+        return hints
     }
+
+    /**
+     * Возвращает список предупреждений о выключенных системных разрешениях,
+     * которые реально нужны конкретному правилу [rule].
+     */
+    fun detectMissingPermissions(rule: AutomationRule, flags: PermissionFlags): List<String> =
+        detectMissingPermissionHints(rule, flags).map { it.message }
+
+    /** Короткая строка-сводка триггера для баннеров и логов. */
+    fun summarizeTriggerLine(trigger: AutomationTrigger): String = formatTriggerShort(trigger)
 
     /**
      * Формирует читаемый предпросмотр изменений для карточки подтверждения `automation_update`.
