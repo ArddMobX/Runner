@@ -745,4 +745,35 @@ class AutomationPolicyTest {
         assertEquals(0, bad.addedCount)
         assertEquals(1, bad.merged.size)
     }
+
+    @Test
+    fun templateVarRegex_escapesCurlyBracesForAndroidIcu() {
+        val pattern = AutomationPolicy.TEMPLATE_VAR_PATTERN
+        // Android ICU PatternNative rejects unescaped literal '{' or '}' outside quantifiers.
+        var i = 0
+        while (i < pattern.length) {
+            val ch = pattern[i]
+            if (ch == '\\') {
+                i += 2
+                continue
+            }
+            assertFalse("Unescaped curly brace at index $i in $pattern", ch == '{' || ch == '}')
+            i++
+        }
+        val rendered = AutomationPolicy.renderTemplate(
+            "Заряд {{ battery }}% в {{time}} ({{unknown}})",
+            AutomationDeviceSnapshot(
+                nowEpochMs = 1_700_000_000_000L,
+                hour = 9,
+                minute = 5,
+                dayOfWeekIso = 1,
+                dateKey = "2026-12-26",
+                batteryPercent = 84,
+                isCharging = false,
+                isWifiConnected = true,
+                isScreenUnlocked = true
+            )
+        )
+        assertEquals("Заряд 84% в 09:05 ({{unknown}})", rendered)
+    }
 }

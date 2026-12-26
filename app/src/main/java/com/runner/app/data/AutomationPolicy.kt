@@ -27,7 +27,8 @@ object AutomationPolicy {
         val retryAfterSeconds: Long = 0L
     )
 
-    private val TEMPLATE_VAR_REGEX = Regex("""\{\{\s*([a-zA-Z0-9_.-]+)\s*}}""")
+    internal const val TEMPLATE_VAR_PATTERN = """\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}"""
+    private val TEMPLATE_VAR_REGEX = Regex(TEMPLATE_VAR_PATTERN)
 
     /**
      * Проверяет, подходит ли событие [event] под триггер правила [rule].
