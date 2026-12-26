@@ -95,7 +95,7 @@ class RunnerSandboxPythonHarnessTest {
                 print("HARNESS_ALL_OK")
             """.trimIndent()
 
-            val proc = ProcessBuilder("python3", "-c", driver, pyDir!!.absolutePath, tempRoot.absolutePath)
+            val proc = ProcessBuilder("python3", "-B", "-c", driver, pyDir!!.absolutePath, tempRoot.absolutePath)
                 .redirectErrorStream(true)
                 .start()
             val output = proc.inputStream.bufferedReader().readText()
