@@ -385,7 +385,10 @@ fun SettingsScreen(
                     )
                     SettingsRoute.Memory -> MemoryScreen(viewModel)
                     SettingsRoute.Mcp -> McpScreen(viewModel)
-                    SettingsRoute.Automations -> AutomationsScreen(viewModel)
+                    SettingsRoute.Automations -> AutomationsScreen(
+                        viewModel = viewModel,
+                        onOpenBuilderChat = onBackClick
+                    )
 
                     SettingsRoute.Access -> AccessSettings(viewModel, onOpenStorageSettings, onOpenAppSettings)
 

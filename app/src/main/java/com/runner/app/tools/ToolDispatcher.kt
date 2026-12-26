@@ -1079,6 +1079,23 @@ object ToolDispatcher {
             properties = JSONObject()
         ))
 
+        // 18k2. automation_context
+        tools.put(createToolFunction(
+            name = "automation_context",
+            description = "Read-only контекст устройства для точной настройки правил автоматизации: поиск установленных приложений по названию/пакету (app_query), сопряжённые Bluetooth-устройства, записанные UI-макросы, активные MCP-инструменты и статусы системных разрешений. Вызывай перед automation_create / automation_update, если пользователь упомянул приложение, наушники/BT, макрос или MCP.",
+            properties = JSONObject().apply {
+                put("app_query", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Необязательный фильтр поиска установленных приложений по названию или пакету (например: 'telegram', 'навигатор', 'youtube', 'музыка').")
+                })
+                put("include", JSONObject().apply {
+                    put("type", "array")
+                    put("items", JSONObject().apply { put("type", "string") })
+                    put("description", "Необязательный список секций: 'apps', 'bluetooth', 'macros', 'mcp', 'permissions', 'rules'. По умолчанию: ['bluetooth', 'macros', 'mcp', 'permissions'] (плюс 'apps', если задан app_query).")
+                })
+            }
+        ))
+
         // 18l. automation_create
         tools.put(createToolFunction(
             name = "automation_create",
@@ -1157,6 +1174,70 @@ object ToolDispatcher {
                 })
             },
             required = listOf("name", "trigger", "actions")
+        ))
+
+        // 18l2. automation_update
+        tools.put(createToolFunction(
+            name = "automation_update",
+            description = "Частично обновляет существующее правило автоматизации по его ID или названию без удаления и потери статистики. Передавай только те поля, которые нужно изменить.",
+            properties = JSONObject().apply {
+                put("id", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "ID (или префикс ID) либо название правила из automation_list.")
+                })
+                put("name", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Новое название правила (если нужно переименовать).")
+                })
+                put("description", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Новое описание правила.")
+                })
+                put("enabled", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "Включить или выключить правило.")
+                })
+                put("trigger", JSONObject().apply {
+                    put("type", "object")
+                    put("description", "Новый триггер или частичная правка полей текущего триггера (например, только {hour: 9, minute: 0} или {days_of_week: [1,2,3,4,5]}).")
+                })
+                put("conditions", JSONObject().apply {
+                    put("type", "array")
+                    put("items", JSONObject().apply { put("type", "object") })
+                    put("description", "Новый список условий (передай [], чтобы убрать все условия).")
+                })
+                put("actions", JSONObject().apply {
+                    put("type", "array")
+                    put("items", JSONObject().apply { put("type", "object") })
+                    put("description", "Новый список действий (формат как в automation_create).")
+                })
+                put("cooldown_seconds", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Новая минимальная пауза между срабатываниями в секундах.")
+                })
+                put("max_runs_per_day", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Новый дневной лимит срабатываний (0 = без лимита для локальных правил).")
+                })
+            },
+            required = listOf("id")
+        ))
+
+        // 18l3. automation_test
+        tools.put(createToolFunction(
+            name = "automation_test",
+            description = "Выполняет тестовый запуск существующего правила автоматизации и возвращает статус и сводку выполнения. Требует подтверждения пользователя.",
+            properties = JSONObject().apply {
+                put("id", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "ID (или префикс ID) либо название правила из automation_list.")
+                })
+                put("bypass_conditions", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "Пропускать ли условия-ограничители (например, окно времени) на время теста. По умолчанию true.")
+                })
+            },
+            required = listOf("id")
         ))
 
         // 18m. automation_toggle
@@ -1438,7 +1519,10 @@ object ToolDispatcher {
         "memory_list",
         "memory_delete",
         "automation_list",
+        "automation_context",
         "automation_create",
+        "automation_update",
+        "automation_test",
         "automation_toggle",
         "automation_delete"
     )
@@ -1459,7 +1543,10 @@ object ToolDispatcher {
     /** Инструменты управления правилами автоматизации из чата (обрабатываются в MainViewModel). */
     val AUTOMATION_TOOL_NAMES: Set<String> = setOf(
         "automation_list",
+        "automation_context",
         "automation_create",
+        "automation_update",
+        "automation_test",
         "automation_toggle",
         "automation_delete"
     )
@@ -1467,6 +1554,8 @@ object ToolDispatcher {
     /** Изменяющие операции автоматизаций (всегда требуют подтверждения пользователя). */
     val AUTOMATION_MUTATING_TOOL_NAMES: Set<String> = setOf(
         "automation_create",
+        "automation_update",
+        "automation_test",
         "automation_toggle",
         "automation_delete"
     )
@@ -4793,8 +4882,10 @@ object ToolDispatcher {
         "calendar_create_event",
         "media_control",
         "set_device_setting",
-        // создание/изменение правил автоматизации (всегда через подтверждение)
+        // создание/изменение/тест правил автоматизации (всегда через подтверждение)
         "automation_create",
+        "automation_update",
+        "automation_test",
         "automation_toggle",
         "automation_delete",
         // действия на чужом экране: тап, долгое нажатие, ввод текста, системные кнопки
@@ -5206,6 +5297,36 @@ object ToolDispatcher {
                     preview = preview
                 )
             }
+            "automation_update" -> {
+                val target = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                val preview = AutomationPolicy.summarizeUpdatePatchArgs(argsJson)
+                CriticalActionInfo(
+                    title = tr("Изменение правила автоматизации", "Update automation rule"),
+                    details = target.ifBlank { tr("не указано", "not specified") },
+                    warning = tr(
+                        "Агент обновит существующее правило автоматизации. Новые ИИ-действия из чата всегда создаются в режиме read-only с защитным лимитом.",
+                        "The agent will update an existing automation rule. New background AI actions from chat always default to read-only with rate limits."
+                    ),
+                    preview = preview
+                )
+            }
+            "automation_test" -> {
+                val target = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                val bypass = args.optBoolean("bypass_conditions", true)
+                CriticalActionInfo(
+                    title = tr("Тестовый запуск автоматизации", "Test automation rule"),
+                    details = target.ifBlank { tr("не указано", "not specified") },
+                    warning = tr(
+                        "Действия этого правила будут выполнены прямо сейчас на устройстве.",
+                        "This rule's actions will execute immediately on your device."
+                    ),
+                    preview = if (bypass) {
+                        tr("Условия-ограничители на время теста будут пропущены.", "Conditions will be bypassed for this test run.")
+                    } else {
+                        tr("С проверкой всех условий правила.", "All rule conditions will be checked.")
+                    }
+                )
+            }
             "automation_toggle" -> {
                 val target = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
                 val enabled = args.optBoolean("enabled", true)
@@ -5477,10 +5598,21 @@ object ToolDispatcher {
             "memory_list" -> tr("Читаю память о пользователе", "Reading user memory")
             "memory_delete" -> tr("Удаляю факт из памяти", "Removing fact from memory")
             "automation_list" -> tr("Читаю правила автоматизации", "Listing automation rules")
+            "automation_context" -> tr("Проверяю контекст устройства для правила", "Reading device context for rule")
             "automation_create" -> {
                 val name = args.optString("name", "").trim()
                 if (name.isNotBlank()) tr("Создаю правило «${name.take(36)}»", "Creating rule \"${name.take(36)}\"")
                 else tr("Создаю правило автоматизации", "Creating automation rule")
+            }
+            "automation_update" -> {
+                val target = args.optString("name", "").ifBlank { args.optString("id", "") }.trim()
+                if (target.isNotBlank()) tr("Обновляю правило «${target.take(36)}»", "Updating rule \"${target.take(36)}\"")
+                else tr("Обновляю правило автоматизации", "Updating automation rule")
+            }
+            "automation_test" -> {
+                val target = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                if (target.isNotBlank()) tr("Тестирую правило «${target.take(36)}»", "Testing rule \"${target.take(36)}\"")
+                else tr("Тестирую правило автоматизации", "Testing automation rule")
             }
             "automation_toggle" -> tr("Переключаю правило автоматизации", "Toggling automation rule")
             "automation_delete" -> tr("Удаляю правило автоматизации", "Deleting automation rule")

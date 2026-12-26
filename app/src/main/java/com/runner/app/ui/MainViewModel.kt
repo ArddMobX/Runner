@@ -2,6 +2,8 @@ package com.runner.app.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.runner.app.service.AgentExecutionService
 import com.runner.app.service.AutomationRuntime
 import com.runner.app.service.AutomationScheduler
+import com.runner.app.service.AutomationTileService
 import com.runner.app.service.MacroPlayResult
 import com.runner.app.service.MacroPlayer
 import com.runner.app.service.RunnerAccessibilityService
@@ -38,6 +41,7 @@ import com.runner.app.data.AppThemeMode
 import com.runner.app.data.AutomationPolicy
 import com.runner.app.data.AutomationRule
 import com.runner.app.data.AutomationRunLog
+import com.runner.app.data.AutomationSavedBanner
 import com.runner.app.data.AutomationStore
 import com.runner.app.data.InstructionProfile
 import com.runner.app.data.ChatAttachment
@@ -1140,6 +1144,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val automationQuickTileRuleId: StateFlow<String?> = automationStore.quickTileRuleId
     private val _automationTestingIds = MutableStateFlow<Set<String>>(emptySet())
     val automationTestingIds: StateFlow<Set<String>> = _automationTestingIds.asStateFlow()
+    private val _automationBuilderSessionId = MutableStateFlow<String?>(null)
+    private val _automationBuilderTargetRuleId = MutableStateFlow<String?>(null)
+    private val _automationBuilderTargetRuleName = MutableStateFlow<String?>(null)
+    val automationBuilderTargetRuleName: StateFlow<String?> = _automationBuilderTargetRuleName.asStateFlow()
+    private val _isAutomationBuilderMode = MutableStateFlow(false)
+    val isAutomationBuilderMode: StateFlow<Boolean> = _isAutomationBuilderMode.asStateFlow()
+    private val automationBannerSeq = AtomicLong(0L)
+    private val _recentAutomationBanner = MutableStateFlow<AutomationSavedBanner?>(null)
+    val recentAutomationBanner: StateFlow<AutomationSavedBanner?> = _recentAutomationBanner.asStateFlow()
     private val apiClient = OpenAIClient()
     val voiceManager = VoiceManager(application)
     val hapticManager = HapticManager(application)
@@ -2273,13 +2286,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (_isRunning.value) return@withLock
                 // Если в текущем чате ещё нет пользовательских сообщений - не создаём дубликат
                 if (_messages.value.none { it.role != MessageRole.SYSTEM_INFO }) {
+                    if (_isAutomationBuilderMode.value) {
+                        exitAutomationBuilderMode()
+                    }
                     return@withLock
                 }
+                _automationBuilderSessionId.value = null
+                _isAutomationBuilderMode.value = false
                 val emptySession = repository.getRecentEmptySession()
                 val session = emptySession ?: repository.createSession()
                 loadSession(session.id)
             }
         }
+    }
+
+    /**
+     * Открывает чистый чат в режиме конструктора правил автоматизации (0 токенов до первого сообщения).
+     * Если передан [editRuleId], фиксирует контекст редактирования именно этого правила через `automation_update`.
+     * Возвращает false, если агент сейчас занят выполнением другого ответа.
+     */
+    fun startAutomationBuilderSession(editRuleId: String? = null): Boolean {
+        if (_isRunning.value) return false
+        if (_settings.value.liveModeEnabled) {
+            updateAppSettings { copy(liveModeEnabled = false) }
+        }
+        val targetRule = editRuleId?.let { id -> automationStore.allRules().firstOrNull { it.id == id } }
+        val builderTitle = if (targetRule != null) {
+            tr("Правка: ${targetRule.name.take(22)}", "Edit: ${targetRule.name.take(22)}")
+        } else {
+            tr("Конструктор правил", "Rule builder")
+        }
+        _recentAutomationBanner.value = null
+        viewModelScope.launch {
+            sessionSwitchLock.withLock {
+                if (_isRunning.value) return@withLock
+                val currentId = _currentSessionId.value
+                val currentIsEmpty = currentId != null && _messages.value.none { it.role != MessageRole.SYSTEM_INFO }
+                if (currentIsEmpty && currentId != null) {
+                    _automationBuilderSessionId.value = currentId
+                    _automationBuilderTargetRuleId.value = targetRule?.id
+                    _automationBuilderTargetRuleName.value = targetRule?.name
+                    _isAutomationBuilderMode.value = true
+                    if (targetRule != null ||
+                        _currentSessionTitle.value.isBlank() ||
+                        _currentSessionTitle.value == ChatRepository.defaultNewChatTitle()
+                    ) {
+                        repository.renameSession(currentId, builderTitle)
+                        _currentSessionTitle.value = builderTitle
+                    }
+                } else {
+                    val emptySession = repository.getRecentEmptySession()
+                    val session = emptySession ?: repository.createSession(builderTitle)
+                    if (session.title != builderTitle) {
+                        repository.renameSession(session.id, builderTitle)
+                    }
+                    _automationBuilderSessionId.value = session.id
+                    _automationBuilderTargetRuleId.value = targetRule?.id
+                    _automationBuilderTargetRuleName.value = targetRule?.name
+                    loadSession(session.id)
+                }
+            }
+        }
+        return true
+    }
+
+    fun exitAutomationBuilderMode() {
+        _automationBuilderSessionId.value = null
+        _automationBuilderTargetRuleId.value = null
+        _automationBuilderTargetRuleName.value = null
+        _isAutomationBuilderMode.value = false
     }
 
     /**
@@ -2878,12 +2953,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteAutomationRule(ruleId: String) {
         AutomationScheduler.cancelRule(getApplication(), ruleId)
         automationStore.delete(ruleId)
-        com.runner.app.service.AutomationTileService.requestTileUpdate(getApplication())
+        AutomationTileService.requestTileUpdate(getApplication())
+        if (_recentAutomationBanner.value?.ruleId == ruleId) {
+            _recentAutomationBanner.value = null
+        }
+        if (_automationBuilderTargetRuleId.value == ruleId) {
+            _automationBuilderTargetRuleId.value = null
+            _automationBuilderTargetRuleName.value = null
+        }
+    }
+
+    fun dismissAutomationBanner() {
+        _recentAutomationBanner.value = null
+    }
+
+    fun refreshAutomationBannerPermissions() {
+        val banner = _recentAutomationBanner.value ?: return
+        val rule = automationStore.allRules().firstOrNull { it.id == banner.ruleId }
+        if (rule == null) {
+            _recentAutomationBanner.value = null
+            return
+        }
+        val diag = AutomationRuntime.collectDiagnostics(getApplication())
+        val firstMissing = AutomationPolicy.detectMissingPermissionHints(rule, diag.toPermissionFlags())
+            .firstOrNull()?.kind
+        if (firstMissing != banner.missingPermission || rule.name != banner.ruleName) {
+            _recentAutomationBanner.value = banner.copy(
+                ruleName = rule.name,
+                triggerSummary = AutomationPolicy.summarizeTriggerLine(rule.trigger),
+                missingPermission = firstMissing
+            )
+        }
+    }
+
+    private fun publishAutomationBanner(context: Context, rule: AutomationRule, isUpdated: Boolean) {
+        val diag = AutomationRuntime.collectDiagnostics(context)
+        val firstMissing = AutomationPolicy.detectMissingPermissionHints(rule, diag.toPermissionFlags())
+            .firstOrNull()?.kind
+        _recentAutomationBanner.value = AutomationSavedBanner(
+            eventId = automationBannerSeq.incrementAndGet(),
+            ruleId = rule.id,
+            ruleName = rule.name,
+            isUpdated = isUpdated,
+            triggerSummary = AutomationPolicy.summarizeTriggerLine(rule.trigger),
+            missingPermission = firstMissing
+        )
     }
 
     fun setAutomationQuickTileRule(ruleId: String?) {
         automationStore.setQuickTileRuleId(ruleId)
-        com.runner.app.service.AutomationTileService.requestTileUpdate(getApplication())
+        AutomationTileService.requestTileUpdate(getApplication())
     }
 
     fun exportAutomationRulesJson(): String = automationStore.exportRulesJson()
@@ -2926,14 +3045,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Исполняет инструменты управления правилами автоматизации из чата
-     * (`automation_list`, `automation_create`, `automation_toggle`, `automation_delete`).
+     * (`automation_list`, `automation_context`, `automation_create`, `automation_update`,
+     * `automation_test`, `automation_toggle`, `automation_delete`).
      */
-    private fun executeAutomationTool(toolName: String, argsJson: String): String {
+    private suspend fun executeAutomationTool(toolName: String, argsJson: String): String {
         val args = try {
             if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
         } catch (_: Exception) {
             JSONObject()
         }
+        val appCtx = getApplication<Application>()
         return when (toolName) {
             "automation_list" -> {
                 val rules = automationStore.allRules()
@@ -2951,6 +3072,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            "automation_context" -> buildAutomationContextResponse(appCtx, args)
+
             "automation_create" -> {
                 val parsed = AutomationPolicy.parseRuleFromToolArgs(
                     argsJson = argsJson,
@@ -2961,10 +3084,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return "Ошибка создания правила: ${err.message}"
                 }
                 val saved = automationStore.upsert(rule)
-                AutomationScheduler.scheduleRule(getApplication(), saved)
-                "Правило автоматизации сохранено и ${if (saved.enabled) "включено" else "выключено"} " +
-                    "(id: ${saved.id.take(8)}): «${saved.name}».\n${AutomationPolicy.summarizeRule(saved)}\n" +
-                    "Управлять или протестировать его можно в разделе Автоматизации (/auto)."
+                if (saved.enabled) {
+                    AutomationScheduler.scheduleRule(appCtx, saved)
+                } else {
+                    AutomationScheduler.cancelRule(appCtx, saved.id)
+                }
+                AutomationTileService.requestTileUpdate(appCtx)
+                publishAutomationBanner(appCtx, saved, isUpdated = false)
+                val permBlock = formatMissingPermissionsBlock(appCtx, saved)
+                buildString {
+                    append("Правило автоматизации сохранено и ")
+                    append(if (saved.enabled) "включено" else "выключено")
+                    append(" (id: ${saved.id.take(8)}): «${saved.name}».\n")
+                    append(AutomationPolicy.summarizeRule(saved))
+                    if (permBlock.isNotBlank()) {
+                        append("\n").append(permBlock)
+                    }
+                    append("\nУправлять или протестировать его можно здесь через automation_test / automation_update либо в разделе /auto.")
+                }
+            }
+
+            "automation_update" -> {
+                val query = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                if (query.isEmpty()) {
+                    return "Ошибка: укажи id или название правила для обновления."
+                }
+                val target = automationStore.findByIdOrName(query)
+                    ?: return "Правило «$query» не найдено. Проверь список через automation_list."
+                val patched = AutomationPolicy.applyPatchFromToolArgs(
+                    existing = target,
+                    argsJson = argsJson,
+                    idGenerator = { UUID.randomUUID().toString() }
+                ).getOrElse { err ->
+                    return "Ошибка обновления правила: ${err.message}"
+                }
+                val saved = automationStore.upsert(patched)
+                if (saved.enabled) {
+                    AutomationScheduler.scheduleRule(appCtx, saved)
+                } else {
+                    AutomationScheduler.cancelRule(appCtx, saved.id)
+                }
+                AutomationTileService.requestTileUpdate(appCtx)
+                if (_automationBuilderTargetRuleId.value == saved.id) {
+                    _automationBuilderTargetRuleName.value = saved.name
+                }
+                publishAutomationBanner(appCtx, saved, isUpdated = true)
+                val permBlock = formatMissingPermissionsBlock(appCtx, saved)
+                buildString {
+                    append("Правило обновлено (id: ${saved.id.take(8)}): «${saved.name}» ")
+                    append(if (saved.enabled) "(ВКЛ)" else "(ВЫКЛ)").append(".\n")
+                    append(AutomationPolicy.summarizeRule(saved))
+                    if (permBlock.isNotBlank()) {
+                        append("\n").append(permBlock)
+                    }
+                }
+            }
+
+            "automation_test" -> {
+                val query = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                if (query.isEmpty()) {
+                    return "Ошибка: укажи id или название правила для тестирования."
+                }
+                val target = automationStore.findByIdOrName(query)
+                    ?: return "Правило «$query» не найдено. Проверь список через automation_list."
+                val bypassConditions = args.optBoolean("bypass_conditions", true)
+                _automationTestingIds.value = _automationTestingIds.value + target.id
+                val log = try {
+                    withContext(Dispatchers.IO) {
+                        AutomationRuntime.runRuleManually(
+                            context = appCtx,
+                            ruleId = target.id,
+                            bypassConditions = bypassConditions,
+                            bypassRateLimits = true
+                        )
+                    }
+                } finally {
+                    _automationTestingIds.value = _automationTestingIds.value - target.id
+                }
+                if (log == null) {
+                    "Не удалось запустить тест: правило «${target.name}» не найдено."
+                } else {
+                    val durPart = if (log.durationMs > 0L) " (${log.durationMs} мс)" else ""
+                    "Тест правила «${log.ruleName}» завершён: ${log.status.name}$durPart.\n${log.summary}"
+                }
             }
 
             "automation_toggle" -> {
@@ -2997,6 +3199,153 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> "Ошибка: неизвестный инструмент автоматизаций '$toolName'."
         }
     }
+
+    private fun formatMissingPermissionsBlock(context: Context, rule: AutomationRule): String {
+        val diag = AutomationRuntime.collectDiagnostics(context)
+        val missing = AutomationPolicy.detectMissingPermissions(rule, diag.toPermissionFlags())
+        if (missing.isEmpty()) return ""
+        return buildString {
+            appendLine("Внимание (проверь в /auto -> Диагностика фона):")
+            missing.forEach { appendLine("- $it") }
+        }.trimEnd()
+    }
+
+    private suspend fun buildAutomationContextResponse(context: Context, args: JSONObject): String {
+        val appQuery = args.optString("app_query", "").trim()
+        val requestedSections = mutableSetOf<String>()
+        val rawInclude = args.optJSONArray("include")
+        if (rawInclude != null && rawInclude.length() > 0) {
+            for (i in 0 until rawInclude.length()) {
+                val item = rawInclude.optString(i, "").trim().lowercase(java.util.Locale.ROOT)
+                if (item.isNotEmpty()) requestedSections += item
+            }
+        } else {
+            requestedSections += listOf("bluetooth", "macros", "mcp", "permissions")
+        }
+        if (appQuery.isNotEmpty()) {
+            requestedSections += "apps"
+        }
+
+        return withContext(Dispatchers.IO) {
+            buildString {
+                if ("permissions" in requestedSections) {
+                    val diag = AutomationRuntime.collectDiagnostics(context)
+                    fun flag(ok: Boolean) = if (ok) "ВКЛ" else "ВЫКЛ"
+                    appendLine("Системные разрешения (${diag.passedCount}/${diag.totalCount}):")
+                    appendLine("- Без ограничений батареи: ${flag(diag.ignoringBatteryOptimizations)}")
+                    appendLine("- Точные будильники: ${flag(diag.canScheduleExactAlarms)}")
+                    appendLine("- Показ уведомлений: ${flag(diag.notificationsAllowed)}")
+                    appendLine("- Доступ к уведомлениям: ${flag(diag.notificationListenerEnabled)}")
+                    appendLine("- Спецвозможности: ${flag(diag.accessibilityEnabled)}")
+                    appendLine("- Bluetooth-устройства: ${flag(diag.bluetoothConnectGranted)}")
+                }
+
+                if ("apps" in requestedSections) {
+                    val apps = findInstalledLauncherApps(context, appQuery, limit = 15)
+                    if (isNotEmpty()) appendLine()
+                    if (appQuery.isNotEmpty()) {
+                        appendLine("Установленные приложения по запросу «$appQuery» (${apps.size}):")
+                    } else {
+                        appendLine("Установленные приложения (первые ${apps.size}):")
+                    }
+                    if (apps.isEmpty()) {
+                        appendLine("- совпадений не найдено")
+                    } else {
+                        apps.forEach { (pkg, label) -> appendLine("- $label ($pkg)") }
+                    }
+                }
+
+                if ("bluetooth" in requestedSections) {
+                    if (isNotEmpty()) appendLine()
+                    if (!AutomationRuntime.hasBluetoothConnectPermission(context)) {
+                        appendLine("Bluetooth-устройства: нет разрешения BLUETOOTH_CONNECT (имя можно задать вручную).")
+                    } else {
+                        val devices = AutomationRuntime.listPairedBluetoothDevices(context)
+                        appendLine("Сопряжённые Bluetooth-устройства (${devices.size}):")
+                        if (devices.isEmpty()) {
+                            appendLine("- нет сопряжённых устройств или Bluetooth выключен")
+                        } else {
+                            devices.take(20).forEach { (name, addr) ->
+                                val suffix = if (addr.isNotBlank() && addr != name) " ($addr)" else ""
+                                appendLine("- $name$suffix")
+                            }
+                        }
+                    }
+                }
+
+                if ("macros" in requestedSections) {
+                    if (isNotEmpty()) appendLine()
+                    val macros = uiMacros.value
+                    appendLine("UI-макросы (${macros.size}):")
+                    if (macros.isEmpty()) {
+                        appendLine("- записанных макросов нет")
+                    } else {
+                        macros.take(20).forEach { m ->
+                            appendLine("- ${m.name} (id: ${m.id.take(8)}, шагов: ${m.steps.size})")
+                        }
+                    }
+                }
+
+                if ("mcp" in requestedSections) {
+                    if (isNotEmpty()) appendLine()
+                    val tools = McpToolRegistry.activeTools()
+                    appendLine("Активные MCP-инструменты (${tools.size}):")
+                    if (tools.isEmpty()) {
+                        appendLine("- нет активных MCP-инструментов")
+                    } else {
+                        tools.take(25).forEach { entry ->
+                            val desc = entry.tool.description.trim().replace("\n", " ").take(80)
+                            val suffix = if (desc.isNotBlank()) ": $desc" else ""
+                            appendLine("- ${entry.qualifiedName}$suffix")
+                        }
+                    }
+                }
+
+                if ("rules" in requestedSections) {
+                    if (isNotEmpty()) appendLine()
+                    val rules = automationStore.allRules()
+                    appendLine("Текущие правила (${rules.size}):")
+                    if (rules.isEmpty()) {
+                        appendLine("- правил пока нет")
+                    } else {
+                        rules.take(20).forEach { r ->
+                            val st = if (r.enabled) "ВКЛ" else "ВЫКЛ"
+                            appendLine("- [${r.id.take(8)}] «${r.name}» ($st)")
+                        }
+                    }
+                }
+            }.trimEnd()
+        }
+    }
+
+    private fun findInstalledLauncherApps(
+        context: Context,
+        query: String,
+        limit: Int
+    ): List<Pair<String, String>> = runCatching {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(intent, 0)
+        }
+        val all = resolved.mapNotNull { ri ->
+            val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+            val label = ri.loadLabel(pm).toString().trim().ifBlank { pkg }
+            pkg to label
+        }.distinctBy { it.first }.sortedBy { it.second.lowercase(java.util.Locale.getDefault()) }
+
+        val q = query.trim()
+        if (q.isEmpty()) {
+            all.take(limit)
+        } else {
+            all.filter { (pkg, label) ->
+                label.contains(q, ignoreCase = true) || pkg.contains(q, ignoreCase = true)
+            }.take(limit)
+        }
+    }.getOrDefault(emptyList())
 
     // --- Команды истории и контекста ---
 
@@ -3654,8 +4003,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun loadSession(sessionId: String) {
         val session = repository.getSession(sessionId) ?: return
+        val switchedSession = _currentSessionId.value != session.id
         _currentSessionId.value = session.id
         _currentSessionTitle.value = session.title
+        if (_automationBuilderSessionId.value != null && _automationBuilderSessionId.value != session.id) {
+            _automationBuilderSessionId.value = null
+            _automationBuilderTargetRuleId.value = null
+            _automationBuilderTargetRuleName.value = null
+        }
+        _isAutomationBuilderMode.value = (_automationBuilderSessionId.value == session.id)
+        if (switchedSession) {
+            _recentAutomationBanner.value = null
+        }
         compactSummary = session.compactSummary
         dryRunActive = false
         dryRunBannerShown = false
@@ -7363,6 +7722,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val mcpNote = McpToolRegistry.systemPromptNote()
         if (mcpNote.isNotBlank()) {
             content = content.trimEnd() + "\n\n" + mcpNote
+        }
+        if (_isAutomationBuilderMode.value) {
+            val builderNote = withContext(Dispatchers.IO) {
+                val diag = AutomationRuntime.collectDiagnostics(getApplication())
+                val allRules = automationStore.allRules()
+                val targetId = _automationBuilderTargetRuleId.value
+                val targetRule = if (targetId != null) allRules.firstOrNull { it.id == targetId } else null
+                AutomationPolicy.buildBuilderSystemPrompt(
+                    rules = allRules,
+                    flags = diag.toPermissionFlags(),
+                    targetRule = targetRule
+                )
+            }
+            content = content.trimEnd() + "\n\n" + builderNote
+        } else if (!_settings.value.liveModeEnabled) {
+            content = content.trimEnd() + "\n\n" + AutomationPolicy.COMPACT_CHAT_GUIDANCE
         }
         // Пояснение к урезанному набору. Без него модель просто не знает, что
         // инструмент существует, и отвечает «не могу» вместо подключения.

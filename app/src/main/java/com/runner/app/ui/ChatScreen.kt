@@ -7,9 +7,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedContent
@@ -145,6 +150,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.runner.app.data.AppSettings
+import com.runner.app.data.AutomationPolicy
+import com.runner.app.data.AutomationSavedBanner
 import com.runner.app.data.FileChange
 import com.runner.app.data.FileChangeKind
 import com.runner.app.data.MemorySavedBanner
@@ -177,7 +184,9 @@ import com.runner.app.ui.components.LiveEmptyHint
 import com.runner.app.ui.components.LiveHintKind
 import com.runner.app.ui.components.MarkdownView
 import com.runner.app.ui.components.SwipeableMessageWrapper
+import com.runner.app.service.AutomationRuntime
 import com.runner.app.service.RunnerAccessibilityService
+import com.runner.app.service.RunnerNotificationListenerService
 import com.runner.app.ui.components.LiveModeTopButton
 import com.runner.app.ui.components.LivePermissionSheet
 import com.runner.app.ui.components.ModelPickerSheet
@@ -288,8 +297,43 @@ fun ChatScreen(
     val activeUtteranceId by viewModel.activeUtteranceId.collectAsState()
     val queuedMessages by viewModel.queuedMessages.collectAsState()
     val recentMemoryBanner by viewModel.recentMemoryBanner.collectAsState()
+    val isAutomationBuilderMode by viewModel.isAutomationBuilderMode.collectAsState()
+    val automationBuilderTargetRuleName by viewModel.automationBuilderTargetRuleName.collectAsState()
+    val recentAutomationBanner by viewModel.recentAutomationBanner.collectAsState()
+    val automationTestingIds by viewModel.automationTestingIds.collectAsState()
     val contextUsage by viewModel.contextUsage.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val autoBtPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshAutomationBannerPermissions()
+    }
+    val autoNotifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshAutomationBannerPermissions()
+        if (!granted) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
+        }
+    }
+    DisposableEffect(lifecycleOwner, recentAutomationBanner?.eventId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && recentAutomationBanner?.missingPermission != null) {
+                viewModel.refreshAutomationBannerPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     // Журнал нужен в шапке: кнопка «Отменить последнее» показывает самую свежую
     // обратимую операцию, и она же — самая заметная.
     val trashState by viewModel.trashState.collectAsState()
@@ -1446,6 +1490,76 @@ fun ChatScreen(
                         }
                     }
                 }
+                AnimatedVisibility(
+                    visible = isAutomationBuilderMode && !appSettings.liveModeEnabled,
+                    enter = MotionTokens.expandSectionEnter(),
+                    exit = MotionTokens.expandSectionExit()
+                ) {
+                    val editName = automationBuilderTargetRuleName
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RunnerShapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = RunnerIcons.Schedule,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (!editName.isNullOrBlank()) {
+                                    tr("Правка: $editName", "Editing: $editName")
+                                } else {
+                                    tr(
+                                        "Конструктор правил · агент соберёт автоматизацию по описанию",
+                                        "Rule builder · agent configures automations from your prompt"
+                                    )
+                                },
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontSize = TypeScale.caption,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RunnerShapes.pill,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                onClick = onOpenAutomations
+                            ) {
+                                Text(
+                                    text = "/auto",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = TypeScale.micro,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RunnerShapes.pill,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                onClick = { viewModel.exitAutomationBuilderMode() }
+                            ) {
+                                Text(
+                                    text = tr("Выйти", "Exit"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = TypeScale.micro,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 AnimatedContent(
                     targetState = isEmptyChat,
                     transitionSpec = { MotionTokens.contentSwapTransition() },
@@ -1453,7 +1567,13 @@ fun ChatScreen(
                     label = "chat_empty_vs_feed"
                 ) { empty ->
                 if (empty) {
-                    if (appSettings.chatClassicLook) {
+                    if (isAutomationBuilderMode) {
+                        AutomationBuilderEmptyState(
+                            targetRuleName = automationBuilderTargetRuleName,
+                            onSuggestion = { inputState.setText(it) },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (appSettings.chatClassicLook) {
                         ClassicEmptyChatState(
                             settings = appSettings,
                             sessionId = currentSessionId,
@@ -1846,6 +1966,82 @@ fun ChatScreen(
                 }
             }
 
+            var lastAutomationBanner by remember { mutableStateOf<AutomationSavedBanner?>(null) }
+            if (recentAutomationBanner != null) {
+                lastAutomationBanner = recentAutomationBanner
+            }
+            LaunchedEffect(recentAutomationBanner?.eventId, recentAutomationBanner?.missingPermission) {
+                val activeBanner = recentAutomationBanner ?: return@LaunchedEffect
+                if (activeBanner.missingPermission != null) return@LaunchedEffect
+                delay(30_000L)
+                if (recentAutomationBanner?.eventId == activeBanner.eventId) {
+                    viewModel.dismissAutomationBanner()
+                }
+            }
+            AnimatedVisibility(
+                visible = recentAutomationBanner != null,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
+                lastAutomationBanner?.let { banner ->
+                    AutomationSavedBannerBar(
+                        banner = banner,
+                        isTesting = banner.ruleId in automationTestingIds,
+                        onTest = {
+                            viewModel.testAutomationRule(banner.ruleId, bypassConditions = true) { msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onOpenAutomations = {
+                            viewModel.dismissAutomationBanner()
+                            onOpenAutomations()
+                        },
+                        onFixPermission = { kind ->
+                            when (kind) {
+                                AutomationPolicy.MissingPermissionKind.ACCESSIBILITY -> {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    }
+                                }
+                                AutomationPolicy.MissingPermissionKind.NOTIFICATION_LISTENER -> {
+                                    RunnerNotificationListenerService.openSettings(context)
+                                }
+                                AutomationPolicy.MissingPermissionKind.BLUETOOTH_CONNECT -> {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        autoBtPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                                    }
+                                }
+                                AutomationPolicy.MissingPermissionKind.POST_NOTIFICATIONS -> {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        autoNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                AutomationPolicy.MissingPermissionKind.EXACT_ALARMS -> {
+                                    AutomationRuntime.openExactAlarmSettings(context)
+                                }
+                                AutomationPolicy.MissingPermissionKind.BATTERY_OPTIMIZATION -> {
+                                    AutomationRuntime.openBatteryOptimizationSettings(context)
+                                }
+                            }
+                        },
+                        onDismiss = { viewModel.dismissAutomationBanner() }
+                    )
+                }
+            }
+
             AnimatedVisibility(
                 visible = queuedMessages.isNotEmpty(),
                 enter = MotionTokens.expandSectionEnter(),
@@ -1865,10 +2061,12 @@ fun ChatScreen(
                 isListening = isListening,
                 rmsLevel = rmsLevel,
                 sendOnEnter = appSettings.sendOnEnter,
-                placeholder = if (appSettings.liveModeEnabled) {
-                    tr("Что сделать на экране…", "What should I do on screen…")
-                } else {
-                    tr("Задать задачу…", "Ask anything…")
+                placeholder = when {
+                    appSettings.liveModeEnabled -> tr("Что сделать на экране…", "What should I do on screen…")
+                    isAutomationBuilderMode && !automationBuilderTargetRuleName.isNullOrBlank() ->
+                        tr("Что поменять в правиле…", "What should change in this rule…")
+                    isAutomationBuilderMode -> tr("Опишите правило…", "Describe a rule…")
+                    else -> tr("Задать задачу…", "Ask anything…")
                 },
                 isLiveMode = appSettings.liveModeEnabled,
                 workingDir = appSettings.defaultWorkingDir,
@@ -2402,6 +2600,152 @@ private fun EmptyChatState(
             }
             Spacer(modifier = Modifier.height(10.dp))
         }
+    }
+}
+
+@Composable
+private fun AutomationBuilderEmptyState(
+    targetRuleName: String? = null,
+    onSuggestion: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isEditing = !targetRuleName.isNullOrBlank()
+    val builderSuggestions = if (isEditing) {
+        listOf(
+            EmptyStateSuggestion(
+                icon = RunnerIcons.Schedule,
+                title = tr("Изменить время", "Change time"),
+                prompt = tr("Перенеси время запуска этого правила на ", "Change this rule's trigger time to ")
+            ),
+            EmptyStateSuggestion(
+                icon = RunnerIcons.Tune,
+                title = tr("Добавить условие", "Add condition"),
+                prompt = tr("Добавь к этому правилу условие: только по будням", "Add a condition to this rule: weekdays only")
+            ),
+            EmptyStateSuggestion(
+                icon = RunnerIcons.Add,
+                title = tr("Добавить действие", "Add action"),
+                prompt = tr("Добавь к этому правилу ещё одно действие: ", "Add another action to this rule: ")
+            ),
+            EmptyStateSuggestion(
+                icon = RunnerIcons.PlayArrow,
+                title = tr("Протестировать", "Test rule"),
+                prompt = tr("Протестируй это правило сейчас", "Test this rule now")
+            )
+        )
+    } else {
+        listOf(
+            EmptyStateSuggestion(
+                icon = RunnerIcons.Schedule,
+                title = tr("Ночной режим", "Night mode"),
+                prompt = tr(
+                    "Каждый день в 23:00 ставь яркость на 15% и включай Не беспокоить",
+                    "Every day at 23:00 set brightness to 15% and turn on Do Not Disturb"
+                )
+            ),
+            EmptyStateSuggestion(
+                icon = RunnerIcons.GraphicEq,
+                title = tr("В машине по BT", "Car Bluetooth"),
+                prompt = tr(
+                    "Когда подключаюсь к Bluetooth в машине, ставь громкость медиа на 80% и открывай навигатор",
+                    "When my car Bluetooth connects, set media volume to 80% and open navigation"
+                )
+            ),
+            EmptyStateSuggestion(
+                icon = RunnerIcons.ChatBubble,
+                title = tr("Важные пуши", "Urgent alerts"),
+                prompt = tr(
+                    "Если приходит уведомление из Telegram со словами срочно или код, озвучивай его вслух",
+                    "When a Telegram notification contains urgent or code, read it aloud"
+                )
+            ),
+            EmptyStateSuggestion(
+                icon = RunnerIcons.Lightbulb,
+                title = tr("Утренний план", "Morning briefing"),
+                prompt = tr(
+                    "Каждый будний день в 8:30 проверяй мой календарь и присылай короткий план дня",
+                    "Every weekday at 8:30 check my calendar and send a short daily summary"
+                )
+            )
+        )
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(modifier = Modifier.weight(1f))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = if (isEditing) {
+                    tr("ПРАВКА ПРАВИЛА", "EDIT RULE")
+                } else {
+                    tr("КОНСТРУКТОР ПРАВИЛ", "RULE BUILDER")
+                },
+                fontFamily = GoogleSans,
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 3.sp
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = if (isEditing) {
+                    targetRuleName.orEmpty()
+                } else {
+                    tr("Что автоматизируем?", "What should we automate?")
+                },
+                fontFamily = GoogleSansDisplay,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.4).sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (isEditing) {
+                    tr(
+                        "Опиши словами или голосом, что поменять: время, триггер, условия или действия.",
+                        "Describe by text or voice what to change: time, trigger, conditions, or actions."
+                    )
+                } else {
+                    tr(
+                        "Опиши правило словами или голосом: когда запускать и что делать. Агент сам подберёт настройки.",
+                        "Describe the rule by text or voice: when it runs and what it does. The agent will configure it."
+                    )
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = TypeScale.body,
+                lineHeight = 20.sp,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(builderSuggestions, key = { "auto_builder_${isEditing}_" + it.title }) { suggestion ->
+                EmptyStateChip(
+                    suggestion = suggestion,
+                    onClick = { onSuggestion(suggestion.prompt) }
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
     }
 }
 
@@ -7929,5 +8273,199 @@ private fun MemorySavedBannerBar(
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AutomationSavedBannerBar(
+    banner: AutomationSavedBanner,
+    isTesting: Boolean,
+    onTest: () -> Unit,
+    onOpenAutomations: () -> Unit,
+    onFixPermission: (AutomationPolicy.MissingPermissionKind) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RunnerShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.34f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = RunnerIcons.CheckCircle,
+                    contentDescription = null,
+                    tint = StatusSuccess,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            ) {
+                                append(
+                                    if (banner.isUpdated) {
+                                        tr("Обновлено: ", "Updated: ")
+                                    } else {
+                                        tr("Создано: ", "Created: ")
+                                    }
+                                )
+                            }
+                            append(banner.ruleName)
+                        },
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = TypeScale.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (banner.triggerSummary.isNotBlank()) {
+                        Text(
+                            text = banner.triggerSummary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = TypeScale.micro,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = RunnerIcons.Close,
+                        contentDescription = tr("Скрыть", "Dismiss"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RunnerShapes.pill,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    onClick = onTest,
+                    enabled = !isTesting
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isTesting) {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.8.dp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = RunnerIcons.PlayArrow,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Text(
+                            text = tr("Протестировать", "Test"),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontSize = TypeScale.micro,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RunnerShapes.pill,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    onClick = onOpenAutomations
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = RunnerIcons.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = tr("Открыть в /auto", "Open in /auto"),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = TypeScale.micro,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                banner.missingPermission?.let { kind ->
+                    Surface(
+                        shape = RunnerShapes.pill,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        onClick = { onFixPermission(kind) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = RunnerIcons.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = missingPermissionActionLabel(kind),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                fontSize = TypeScale.micro,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun missingPermissionActionLabel(kind: AutomationPolicy.MissingPermissionKind): String = when (kind) {
+    AutomationPolicy.MissingPermissionKind.ACCESSIBILITY ->
+        tr("Включить Спецвозможности", "Enable Accessibility")
+    AutomationPolicy.MissingPermissionKind.NOTIFICATION_LISTENER ->
+        tr("Доступ к уведомлениям", "Notification access")
+    AutomationPolicy.MissingPermissionKind.BLUETOOTH_CONNECT ->
+        tr("Разрешить Bluetooth", "Allow Bluetooth")
+    AutomationPolicy.MissingPermissionKind.POST_NOTIFICATIONS ->
+        tr("Разрешить пуши", "Allow notifications")
+    AutomationPolicy.MissingPermissionKind.EXACT_ALARMS ->
+        tr("Точные будильники", "Exact alarms")
+    AutomationPolicy.MissingPermissionKind.BATTERY_OPTIMIZATION ->
+        tr("Снять лимит батареи", "Unrestrict battery")
 }
 
