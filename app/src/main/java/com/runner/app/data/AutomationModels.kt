@@ -6,6 +6,7 @@ package com.runner.app.data
 enum class AutomationTriggerType(val code: String) {
     MANUAL("manual"),
     SCHEDULE("schedule"),
+    PERIODIC("periodic"),
     CHARGING_CONNECTED("charging_connected"),
     CHARGING_DISCONNECTED("charging_disconnected"),
     BATTERY_LEVEL("battery_level"),
@@ -14,7 +15,8 @@ enum class AutomationTriggerType(val code: String) {
     WIFI_DISCONNECTED("wifi_disconnected"),
     NOTIFICATION_RECEIVED("notification_received"),
     BLUETOOTH_CONNECTED("bluetooth_connected"),
-    BLUETOOTH_DISCONNECTED("bluetooth_disconnected");
+    BLUETOOTH_DISCONNECTED("bluetooth_disconnected"),
+    SCREEN_UNLOCKED("screen_unlocked");
 
     companion object {
         fun fromCode(code: String?): AutomationTriggerType =
@@ -34,6 +36,8 @@ data class AutomationTrigger(
     val minute: Int = 0,
     /** Дни недели ISO-8601 (1=Пн .. 7=Вс). Пустое множество = каждый день. */
     val daysOfWeek: Set<Int> = emptySet(),
+    /** Период повторения в минутах (15..1440) для [AutomationTriggerType.PERIODIC]. */
+    val intervalMinutes: Int = DEFAULT_INTERVAL_MINUTES,
     /** Порог батареи (1..100) для [AutomationTriggerType.BATTERY_LEVEL]. */
     val batteryThreshold: Int = 20,
     /** Направление пересечения порога: `"below"` (<=) или `"above"` (>=). */
@@ -46,7 +50,13 @@ data class AutomationTrigger(
     val notificationFilter: String = "",
     /** Имя или MAC-адрес Bluetooth-устройства (пусто = любое устройство) для Bluetooth-триггеров. */
     val bluetoothDeviceName: String = ""
-)
+) {
+    companion object {
+        const val MIN_INTERVAL_MINUTES = 15
+        const val DEFAULT_INTERVAL_MINUTES = 60
+        const val MAX_INTERVAL_MINUTES = 1440
+    }
+}
 
 /**
  * Тип условия (ограничителя), которое должно выполняться в момент срабатывания триггера.

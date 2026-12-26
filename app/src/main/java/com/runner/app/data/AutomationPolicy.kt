@@ -41,10 +41,12 @@ object AutomationPolicy {
         return when (trigger.type) {
             AutomationTriggerType.MANUAL,
             AutomationTriggerType.SCHEDULE,
+            AutomationTriggerType.PERIODIC,
             AutomationTriggerType.CHARGING_CONNECTED,
             AutomationTriggerType.CHARGING_DISCONNECTED,
             AutomationTriggerType.WIFI_CONNECTED,
-            AutomationTriggerType.WIFI_DISCONNECTED -> true
+            AutomationTriggerType.WIFI_DISCONNECTED,
+            AutomationTriggerType.SCREEN_UNLOCKED -> true
 
             AutomationTriggerType.BATTERY_LEVEL -> {
                 val current = event.batteryPercent ?: return false
@@ -462,6 +464,89 @@ object AutomationPolicy {
     }
 
     /**
+     * Вычисляет ближайшее время срабатывания периодического триггера.
+     * Интервал ограничен диапазоном 15..1440 минут ради автономности.
+     */
+    fun nextPeriodicTriggerMillis(intervalMinutes: Int, nowEpochMs: Long): Long {
+        val clamped = intervalMinutes.coerceIn(
+            AutomationTrigger.MIN_INTERVAL_MINUTES,
+            AutomationTrigger.MAX_INTERVAL_MINUTES
+        )
+        return nowEpochMs + clamped.toLong() * 60_000L
+    }
+
+    data class ImportMergeResult(
+        val merged: List<AutomationRule>,
+        val addedCount: Int,
+        val skippedCount: Int,
+        val error: String? = null
+    )
+
+    /**
+     * Разбирает JSON-экспорт правил и безопасно объединяет их с текущим списком:
+     * - валидирует каждое правило;
+     * - сбрасывает счётчики прошлых запусков и генерирует новые ID при совпадении;
+     * - принудительно отключает `aiAllowMutations` у импортированных ИИ-действий
+     *   (защита от опасных чужих пакетов правил);
+     * - соблюдает лимит [AutomationRule.MAX_RULES].
+     */
+    fun mergeImportedRules(
+        existing: List<AutomationRule>,
+        importedJson: String,
+        nowMs: Long,
+        idGenerator: () -> String
+    ): ImportMergeResult {
+        if (importedJson.isBlank()) {
+            return ImportMergeResult(existing, 0, 0, "Пустой JSON-файл")
+        }
+        val decoded = AutomationJsonCodec.decodeRules(importedJson)
+        if (decoded.isEmpty()) {
+            return ImportMergeResult(existing, 0, 0, "Не найдено ни одного правила в JSON")
+        }
+        val usedIds = existing.map { it.id }.toMutableSet()
+        val result = existing.toMutableList()
+        var added = 0
+        var skipped = 0
+
+        for (raw in decoded) {
+            if (result.size >= AutomationRule.MAX_RULES) {
+                skipped++
+                continue
+            }
+            val safeActions = raw.actions.map { act ->
+                act.copy(
+                    id = act.id.trim().ifBlank { idGenerator() },
+                    aiAllowMutations = false
+                )
+            }
+            val safeId = if (raw.id.isBlank() || raw.id in usedIds) idGenerator() else raw.id
+            val cleaned = raw.copy(
+                id = safeId,
+                actions = safeActions,
+                cooldownSeconds = effectiveCooldownSeconds(raw.copy(actions = safeActions)),
+                maxRunsPerDay = effectiveMaxRunsPerDay(raw.copy(actions = safeActions)),
+                createdAt = nowMs,
+                lastTriggeredAt = 0L,
+                runsTodayDate = "",
+                runsTodayCount = 0,
+                totalRuns = 0,
+                lastStatus = ""
+            )
+            if (validateRule(cleaned) != null) {
+                skipped++
+                continue
+            }
+            usedIds.add(cleaned.id)
+            result.add(0, cleaned)
+            added++
+        }
+        if (added == 0) {
+            return ImportMergeResult(existing, 0, skipped, "Не удалось импортировать правила (проверьте формат или лимит)")
+        }
+        return ImportMergeResult(result.toList(), added, skipped, null)
+    }
+
+    /**
      * Валидирует правило перед сохранением. Возвращает текст ошибки или null, если всё ок.
      */
     fun validateRule(rule: AutomationRule): String? {
@@ -543,6 +628,9 @@ object AutomationPolicy {
                 triggerObj?.get("days_of_week") ?: triggerObj?.get("daysOfWeek") ?: triggerObj?.get("days")
                     ?: root["days_of_week"] ?: root["days"]
             ),
+            intervalMinutes = (triggerObj?.anyInt("interval_minutes", "intervalMinutes", "interval")
+                ?: root.anyInt("interval_minutes") ?: AutomationTrigger.DEFAULT_INTERVAL_MINUTES)
+                .coerceIn(AutomationTrigger.MIN_INTERVAL_MINUTES, AutomationTrigger.MAX_INTERVAL_MINUTES),
             batteryThreshold = (triggerObj?.anyInt("battery_threshold", "batteryThreshold", "threshold")
                 ?: root.anyInt("battery_threshold") ?: 20).coerceIn(1, 100),
             batteryDirection = (triggerObj?.anyStr("battery_direction", "batteryDirection", "direction")
@@ -679,6 +767,7 @@ object AutomationPolicy {
                 val d = if (rule.trigger.daysOfWeek.isEmpty()) "ежедневно" else "дни ${rule.trigger.daysOfWeek.sorted().joinToString(",")}"
                 "расписание $t ($d)"
             }
+            AutomationTriggerType.PERIODIC -> "каждые ${rule.trigger.intervalMinutes} мин"
             AutomationTriggerType.CHARGING_CONNECTED -> "зарядка подключена"
             AutomationTriggerType.CHARGING_DISCONNECTED -> "зарядка отключена"
             AutomationTriggerType.BATTERY_LEVEL -> {
@@ -701,6 +790,7 @@ object AutomationPolicy {
                 val dev = rule.trigger.bluetoothDeviceName.ifBlank { "любое устройство" }
                 "Bluetooth отключён: $dev"
             }
+            AutomationTriggerType.SCREEN_UNLOCKED -> "разблокировка экрана"
         }
         append("Триггер: ").append(trig)
         if (rule.conditions.isNotEmpty()) {
@@ -893,6 +983,7 @@ object AutomationJsonCodec {
         "hour" to t.hour,
         "minute" to t.minute,
         "daysOfWeek" to t.daysOfWeek.sorted(),
+        "intervalMinutes" to t.intervalMinutes,
         "batteryThreshold" to t.batteryThreshold,
         "batteryDirection" to t.batteryDirection,
         "packageName" to t.packageName,
@@ -908,6 +999,8 @@ object AutomationJsonCodec {
             hour = obj.int("hour", 8).coerceIn(0, 23),
             minute = obj.int("minute", 0).coerceIn(0, 59),
             daysOfWeek = obj.intSet("daysOfWeek").filter { it in 1..7 }.toSet(),
+            intervalMinutes = obj.int("intervalMinutes", AutomationTrigger.DEFAULT_INTERVAL_MINUTES)
+                .coerceIn(AutomationTrigger.MIN_INTERVAL_MINUTES, AutomationTrigger.MAX_INTERVAL_MINUTES),
             batteryThreshold = obj.int("batteryThreshold", 20).coerceIn(1, 100),
             batteryDirection = obj.str("batteryDirection", "below"),
             packageName = obj.str("packageName"),

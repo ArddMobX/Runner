@@ -1137,6 +1137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiMacros: StateFlow<List<UiMacro>> = macroStore.macros
     val automationRules: StateFlow<List<AutomationRule>> = automationStore.rules
     val automationLogs: StateFlow<List<AutomationRunLog>> = automationStore.logs
+    val automationQuickTileRuleId: StateFlow<String?> = automationStore.quickTileRuleId
     private val _automationTestingIds = MutableStateFlow<Set<String>>(emptySet())
     val automationTestingIds: StateFlow<Set<String>> = _automationTestingIds.asStateFlow()
     private val apiClient = OpenAIClient()
@@ -2861,6 +2862,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (error != null) return error
         val saved = automationStore.upsert(rule)
         AutomationScheduler.scheduleRule(getApplication(), saved)
+        com.runner.app.service.AutomationTileService.requestTileUpdate(getApplication())
         return null
     }
 
@@ -2876,6 +2878,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteAutomationRule(ruleId: String) {
         AutomationScheduler.cancelRule(getApplication(), ruleId)
         automationStore.delete(ruleId)
+        com.runner.app.service.AutomationTileService.requestTileUpdate(getApplication())
+    }
+
+    fun setAutomationQuickTileRule(ruleId: String?) {
+        automationStore.setQuickTileRuleId(ruleId)
+        com.runner.app.service.AutomationTileService.requestTileUpdate(getApplication())
+    }
+
+    fun exportAutomationRulesJson(): String = automationStore.exportRulesJson()
+
+    fun importAutomationRulesJson(json: String): AutomationPolicy.ImportMergeResult {
+        val res = automationStore.importRulesJson(json)
+        if (res.error == null && res.addedCount > 0) {
+            AutomationScheduler.syncAll(getApplication())
+        }
+        return res
     }
 
     fun testAutomationRule(

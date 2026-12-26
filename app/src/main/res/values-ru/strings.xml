@@ -7,4 +7,5 @@
     <string name="accessibility_service_name">Runner Live: Автопилот</string>
     <string name="accessibility_service_description">Позволяет агенту Runner анализировать интерфейс и выполнять действия на экране по вашей команде.</string>
     <string name="notification_listener_name">Runner Автоматизации: Уведомления</string>
+    <string name="automation_tile_name">Автоматизация Runner</string>
 </resources>

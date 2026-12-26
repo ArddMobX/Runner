@@ -37,6 +37,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -58,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,20 +92,29 @@ import com.runner.app.data.AutomationTriggerType
 import com.runner.app.data.McpToolRegistry
 import com.runner.app.data.Provider
 import com.runner.app.data.UiMacro
+import com.runner.app.service.AutomationDiagnosticsSnapshot
 import com.runner.app.service.AutomationRuntime
-import com.runner.app.service.RunnerAccessibilityService
+import com.runner.app.service.AutomationShortcuts
 import com.runner.app.service.RunnerNotificationListenerService
 import com.runner.app.ui.components.RunnerIcons
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RunnerShapes
 import com.runner.app.ui.theme.Spacing
 import com.runner.app.ui.theme.StatusError
+import com.runner.app.ui.theme.StatusSuccess
+import com.runner.app.ui.theme.StatusWarning
 import com.runner.app.ui.theme.TypeScale
 import com.runner.app.util.tr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+
+private const val MAX_IMPORT_BYTES = 1_048_576
 
 /**
  * Экран «Автоматизации» (правила: триггер, условия, действия; локальные и с фоновым ИИ).
@@ -113,33 +125,123 @@ fun AutomationsScreen(viewModel: MainViewModel) {
     val rules by viewModel.automationRules.collectAsState()
     val logs by viewModel.automationLogs.collectAsState()
     val testingIds by viewModel.automationTestingIds.collectAsState()
+    val quickTileRuleId by viewModel.automationQuickTileRuleId.collectAsState()
     val macros by viewModel.uiMacros.collectAsState()
     val mcpServers by viewModel.mcpServers.collectAsState()
     val providers by viewModel.providers.collectAsState()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = правила, 1 = журнал
     var showEditor by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<AutomationRule?>(null) }
     var deleteTarget by remember { mutableStateOf<AutomationRule?>(null) }
+    var diagnosticsExpanded by remember { mutableStateOf(false) }
 
-    var hasAccessibility by remember { mutableStateOf(RunnerAccessibilityService.isEnabled(context)) }
-    var hasNotificationAccess by remember { mutableStateOf(RunnerNotificationListenerService.isEnabled(context)) }
-    var hasBluetoothConnect by remember { mutableStateOf(AutomationRuntime.hasBluetoothConnectPermission(context)) }
+    var diagnostics by remember { mutableStateOf(AutomationRuntime.collectDiagnostics(context)) }
+    val hasAccessibility = diagnostics.accessibilityEnabled
+    val hasNotificationAccess = diagnostics.notificationListenerEnabled
+    val hasBluetoothConnect = diagnostics.bluetoothConnectGranted
 
     val btPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
-        hasBluetoothConnect = AutomationRuntime.hasBluetoothConnectPermission(context)
+        diagnostics = AutomationRuntime.collectDiagnostics(context)
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        diagnostics = AutomationRuntime.collectDiagnostics(context)
+        if (!granted) {
+            openAppNotificationSettings(context)
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val count = rules.size
+        val payload = viewModel.exportAutomationRulesJson()
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val out = context.contentResolver.openOutputStream(uri)
+                        ?: error(tr("Не удалось открыть файл для записи", "Could not open output stream"))
+                    out.use { stream ->
+                        stream.write(payload.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    }
+                }
+            }
+            val msg = if (result.isSuccess) {
+                tr("Экспортировано правил: $count", "Exported rules: $count")
+            } else {
+                tr(
+                    "Ошибка экспорта: ${result.exceptionOrNull()?.message ?: "unknown"}",
+                    "Export failed: ${result.exceptionOrNull()?.message ?: "unknown"}"
+                )
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val readRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: error(tr("Не удалось открыть файл", "Could not open file"))
+                    input.use { stream ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_IMPORT_BYTES) {
+                                error(tr("Файл больше 1 МБ", "File exceeds 1 MB limit"))
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }
+                }
+            }
+            if (readRes.isFailure) {
+                Toast.makeText(
+                    context,
+                    readRes.exceptionOrNull()?.message ?: tr("Ошибка чтения файла", "Failed to read file"),
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            val merge = viewModel.importAutomationRulesJson(readRes.getOrThrow())
+            val msg = when {
+                merge.error != null -> merge.error
+                merge.skippedCount > 0 -> tr(
+                    "Импортировано: ${merge.addedCount}, пропущено: ${merge.skippedCount}",
+                    "Imported: ${merge.addedCount}, skipped: ${merge.skippedCount}"
+                )
+                else -> tr(
+                    "Импортировано правил: ${merge.addedCount}",
+                    "Imported rules: ${merge.addedCount}"
+                )
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
     }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasAccessibility = RunnerAccessibilityService.isEnabled(context)
-                hasNotificationAccess = RunnerNotificationListenerService.isEnabled(context)
-                hasBluetoothConnect = AutomationRuntime.hasBluetoothConnectPermission(context)
+                diagnostics = AutomationRuntime.collectDiagnostics(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -278,6 +380,79 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                 Text(tr("Создать правило", "Create rule"))
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+            ) {
+                OutlinedButton(
+                    onClick = { exportLauncher.launch("runner-automations.json") },
+                    enabled = rules.isNotEmpty(),
+                    shape = RunnerShapes.pill,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = RunnerIcons.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = tr("Экспорт JSON", "Export JSON"),
+                        fontSize = TypeScale.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    shape = RunnerShapes.pill,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = RunnerIcons.FolderOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = tr("Импорт JSON", "Import JSON"),
+                        fontSize = TypeScale.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            AutomationDiagnosticsCard(
+                diagnostics = diagnostics,
+                expanded = diagnosticsExpanded,
+                onToggleExpanded = { diagnosticsExpanded = !diagnosticsExpanded },
+                onOpenBattery = { AutomationRuntime.openBatteryOptimizationSettings(context) },
+                onOpenExactAlarm = { AutomationRuntime.openExactAlarmSettings(context) },
+                onOpenNotifications = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        openAppNotificationSettings(context)
+                    }
+                },
+                onOpenNotificationAccess = { RunnerNotificationListenerService.openSettings(context) },
+                onOpenAccessibility = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    }
+                },
+                onRequestBluetooth = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    }
+                }
+            )
+
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 Text(
                     text = tr("Шаблоны", "Templates"),
@@ -355,14 +530,41 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                 }
             } else {
                 rules.forEach { rule ->
+                    val boundToTile = rule.id == quickTileRuleId
                     AutomationRuleCard(
                         rule = rule,
                         isTesting = rule.id in testingIds,
+                        isBoundToTile = boundToTile,
                         onToggle = { enabled -> viewModel.toggleAutomationRule(rule.id, enabled) },
                         onTest = {
                             viewModel.testAutomationRule(rule.id, bypassConditions = true) { msg ->
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             }
+                        },
+                        onPinShortcut = {
+                            val ok = AutomationShortcuts.pinRuleShortcut(context, rule)
+                            Toast.makeText(
+                                context,
+                                if (ok) {
+                                    tr("Запрос на ярлык отправлен лаунчеру", "Shortcut pin request sent to launcher")
+                                } else {
+                                    tr("Лаунчер не поддерживает закрепление ярлыков", "Launcher does not support pinned shortcuts")
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onToggleQuickTile = {
+                            val nextId = if (boundToTile) null else rule.id
+                            viewModel.setAutomationQuickTileRule(nextId)
+                            Toast.makeText(
+                                context,
+                                if (nextId != null) {
+                                    tr("Назначено на плитку шторки", "Bound to Quick Settings tile")
+                                } else {
+                                    tr("Снято с плитки шторки", "Unbound from Quick Settings tile")
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
                         },
                         onEdit = {
                             editingRule = rule
@@ -497,11 +699,16 @@ fun AutomationsScreen(viewModel: MainViewModel) {
 private fun AutomationRuleCard(
     rule: AutomationRule,
     isTesting: Boolean,
+    isBoundToTile: Boolean,
     onToggle: (Boolean) -> Unit,
     onTest: () -> Unit,
+    onPinShortcut: () -> Unit,
+    onToggleQuickTile: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var showMoreMenu by remember { mutableStateOf(false) }
+
     Surface(
         shape = RunnerShapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -548,6 +755,13 @@ private fun AutomationRuleCard(
                                 text = "AI",
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        if (isBoundToTile) {
+                            AutoBadge(
+                                text = tr("Плитка", "Tile"),
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
                     }
@@ -645,6 +859,64 @@ private fun AutomationRuleCard(
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))
+                Box {
+                    IconButton(onClick = { showMoreMenu = true }) {
+                        Icon(
+                            imageVector = RunnerIcons.MoreVert,
+                            contentDescription = tr("Ещё", "More"),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RunnerShapes.medium
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = tr("Ярлык на рабочий стол", "Pin to home screen"),
+                                    fontSize = TypeScale.label
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = RunnerIcons.PushPin,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onPinShortcut()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isBoundToTile) {
+                                        tr("Убрать с плитки шторки", "Unbind Quick Settings tile")
+                                    } else {
+                                        tr("Назначить на плитку шторки", "Bind to Quick Settings tile")
+                                    },
+                                    fontSize = TypeScale.label
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = RunnerIcons.Layers,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onToggleQuickTile()
+                            }
+                        )
+                    }
+                }
                 IconButton(onClick = onEdit) {
                     Icon(
                         imageVector = RunnerIcons.Edit,
@@ -782,6 +1054,11 @@ private fun AutomationRuleEditorSheet(
     }
     var trigger by remember(initial) {
         mutableStateOf(initial?.trigger ?: AutomationTrigger(type = AutomationTriggerType.SCHEDULE))
+    }
+    var intervalText by remember(initial) {
+        mutableStateOf(
+            (initial?.trigger?.intervalMinutes ?: AutomationTrigger.DEFAULT_INTERVAL_MINUTES).toString()
+        )
     }
     var conditions by remember(initial) {
         mutableStateOf(initial?.conditions.orEmpty())
@@ -970,6 +1247,68 @@ private fun AutomationRuleEditorSheet(
                     )
                 }
 
+                AutomationTriggerType.PERIODIC -> {
+                    OutlinedTextField(
+                        value = intervalText,
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() }.take(4)
+                            intervalText = clean
+                            val mins = clean.toIntOrNull()
+                            if (mins != null) {
+                                trigger = trigger.copy(
+                                    intervalMinutes = mins.coerceIn(
+                                        AutomationTrigger.MIN_INTERVAL_MINUTES,
+                                        AutomationTrigger.MAX_INTERVAL_MINUTES
+                                    )
+                                )
+                            }
+                        },
+                        label = {
+                            Text(
+                                tr(
+                                    "Интервал в минутах (${AutomationTrigger.MIN_INTERVAL_MINUTES}-${AutomationTrigger.MAX_INTERVAL_MINUTES})",
+                                    "Interval in minutes (${AutomationTrigger.MIN_INTERVAL_MINUTES}-${AutomationTrigger.MAX_INTERVAL_MINUTES})"
+                                )
+                            )
+                        },
+                        shape = RunnerShapes.small,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+                    ) {
+                        listOf(
+                            15 to tr("15 мин", "15m"),
+                            30 to tr("30 мин", "30m"),
+                            60 to tr("1 ч", "1h"),
+                            180 to tr("3 ч", "3h"),
+                            360 to tr("6 ч", "6h")
+                        ).forEach { (mins, label) ->
+                            FilterChip(
+                                selected = trigger.intervalMinutes == mins,
+                                onClick = {
+                                    intervalText = mins.toString()
+                                    trigger = trigger.copy(intervalMinutes = mins)
+                                },
+                                shape = RunnerShapes.pill,
+                                label = { Text(label, fontSize = TypeScale.caption) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = tr(
+                            "Повторяется через планировщик Android. Минимум 15 мин, максимум 24 ч.",
+                            "Repeats via Android scheduler. Minimum 15 min, maximum 24h."
+                        ),
+                        color = MaterialTheme.colorScheme.outline,
+                        fontSize = TypeScale.micro,
+                        lineHeight = 15.sp
+                    )
+                }
+
                 AutomationTriggerType.BATTERY_LEVEL -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1093,6 +1432,18 @@ private fun AutomationRuleEditorSheet(
                         text = tr(
                             "В действиях доступны переменные {{bt_device}} и {{bt_address}}.",
                             "Actions can use {{bt_device}} and {{bt_address}} variables."
+                        ),
+                        color = MaterialTheme.colorScheme.outline,
+                        fontSize = TypeScale.micro,
+                        lineHeight = 15.sp
+                    )
+                }
+
+                AutomationTriggerType.SCREEN_UNLOCKED -> {
+                    Text(
+                        text = tr(
+                            "Срабатывает при разблокировке экрана устройства. Чтобы правило не запускалось слишком часто, настройте паузу выше.",
+                            "Triggers when the device screen is unlocked. Configure a cooldown above to limit frequency."
                         ),
                         color = MaterialTheme.colorScheme.outline,
                         fontSize = TypeScale.micro,
@@ -2130,9 +2481,214 @@ private fun PairedBluetoothPickerDialog(
 }
 
 @Composable
+private fun AutomationDiagnosticsCard(
+    diagnostics: AutomationDiagnosticsSnapshot,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onOpenBattery: () -> Unit,
+    onOpenExactAlarm: () -> Unit,
+    onOpenNotifications: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
+    onOpenAccessibility: () -> Unit,
+    onRequestBluetooth: () -> Unit
+) {
+    val allOk = diagnostics.passedCount == diagnostics.totalCount
+    Surface(
+        shape = RunnerShapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (allOk) RunnerIcons.CheckCircle else RunnerIcons.Warning,
+                    contentDescription = null,
+                    tint = if (allOk) StatusSuccess else StatusWarning,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = tr("Диагностика фона", "Background diagnostics"),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = TypeScale.label,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = if (allOk) {
+                            tr("Все системные разрешения готовы", "All background permissions ready")
+                        } else {
+                            tr(
+                                "Готово ${diagnostics.passedCount} из ${diagnostics.totalCount} · нажмите для проверки",
+                                "${diagnostics.passedCount} of ${diagnostics.totalCount} ready · tap to inspect"
+                            )
+                        },
+                        color = MaterialTheme.colorScheme.outline,
+                        fontSize = TypeScale.micro
+                    )
+                }
+                AutoBadge(
+                    text = "${diagnostics.passedCount}/${diagnostics.totalCount}",
+                    containerColor = if (allOk) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (allOk) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                Icon(
+                    imageVector = if (expanded) RunnerIcons.KeyboardArrowDown else RunnerIcons.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = MotionTokens.expandSectionEnter(),
+                exit = MotionTokens.expandSectionExit()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    DiagnosticRow(
+                        title = tr("Без ограничений батареи", "Unrestricted battery"),
+                        subtitle = tr("Чтобы Android не останавливал фоновые правила", "Keeps background rules alive in Doze"),
+                        ok = diagnostics.ignoringBatteryOptimizations,
+                        actionLabel = tr("Открыть", "Open"),
+                        onAction = onOpenBattery
+                    )
+                    DiagnosticRow(
+                        title = tr("Точные будильники", "Exact alarms"),
+                        subtitle = tr("Точный запуск расписаний и интервалов", "Exact timing for schedules and intervals"),
+                        ok = diagnostics.canScheduleExactAlarms,
+                        actionLabel = tr("Открыть", "Open"),
+                        onAction = onOpenExactAlarm
+                    )
+                    DiagnosticRow(
+                        title = tr("Показ уведомлений", "Post notifications"),
+                        subtitle = tr("Для действий «Уведомление» и ответов ИИ", "Needed for Notify actions and AI alerts"),
+                        ok = diagnostics.notificationsAllowed,
+                        actionLabel = tr("Включить", "Enable"),
+                        onAction = onOpenNotifications
+                    )
+                    DiagnosticRow(
+                        title = tr("Доступ к уведомлениям", "Notification access"),
+                        subtitle = tr("Для триггера «Уведомление»", "Needed for incoming Notification triggers"),
+                        ok = diagnostics.notificationListenerEnabled,
+                        actionLabel = tr("Включить", "Enable"),
+                        onAction = onOpenNotificationAccess
+                    )
+                    DiagnosticRow(
+                        title = tr("Спецвозможности", "Accessibility service"),
+                        subtitle = tr("Для триггера «Приложение» и UI-макросов", "Needed for App opened triggers and UI macros"),
+                        ok = diagnostics.accessibilityEnabled,
+                        actionLabel = tr("Открыть", "Open"),
+                        onAction = onOpenAccessibility
+                    )
+                    DiagnosticRow(
+                        title = tr("Bluetooth-устройства", "Bluetooth devices"),
+                        subtitle = tr("Для имени устройства в BT-триггерах", "Reads device names for BT triggers"),
+                        ok = diagnostics.bluetoothConnectGranted,
+                        actionLabel = tr("Разрешить", "Allow"),
+                        onAction = onRequestBluetooth
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticRow(
+    title: String,
+    subtitle: String,
+    ok: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = if (ok) RunnerIcons.CheckCircle else RunnerIcons.Warning,
+            contentDescription = null,
+            tint = if (ok) StatusSuccess else StatusWarning,
+            modifier = Modifier.size(16.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = TypeScale.caption,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                color = MaterialTheme.colorScheme.outline,
+                fontSize = TypeScale.micro,
+                lineHeight = 14.sp
+            )
+        }
+        if (ok) {
+            Text(
+                text = "OK",
+                color = StatusSuccess,
+                fontSize = TypeScale.micro,
+                fontWeight = FontWeight.Medium
+            )
+        } else {
+            Surface(
+                shape = RunnerShapes.pill,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                onClick = onAction
+            ) {
+                Text(
+                    text = actionLabel,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = TypeScale.micro,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun openAppNotificationSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    }
+}
+
+@Composable
 private fun triggerIcon(type: AutomationTriggerType): ImageVector = when (type) {
     AutomationTriggerType.MANUAL -> RunnerIcons.PlayCircle
     AutomationTriggerType.SCHEDULE -> RunnerIcons.Schedule
+    AutomationTriggerType.PERIODIC -> RunnerIcons.Refresh
     AutomationTriggerType.CHARGING_CONNECTED,
     AutomationTriggerType.CHARGING_DISCONNECTED,
     AutomationTriggerType.BATTERY_LEVEL -> RunnerIcons.Tune
@@ -2142,11 +2698,13 @@ private fun triggerIcon(type: AutomationTriggerType): ImageVector = when (type) 
     AutomationTriggerType.NOTIFICATION_RECEIVED -> RunnerIcons.ChatBubble
     AutomationTriggerType.BLUETOOTH_CONNECTED,
     AutomationTriggerType.BLUETOOTH_DISCONNECTED -> RunnerIcons.GraphicEq
+    AutomationTriggerType.SCREEN_UNLOCKED -> RunnerIcons.Visibility
 }
 
 private fun triggerTypeLabel(type: AutomationTriggerType): String = when (type) {
     AutomationTriggerType.MANUAL -> tr("Вручную", "Manual")
     AutomationTriggerType.SCHEDULE -> tr("Расписание", "Schedule")
+    AutomationTriggerType.PERIODIC -> tr("Интервал", "Periodic")
     AutomationTriggerType.CHARGING_CONNECTED -> tr("Зарядка вкл", "Charger in")
     AutomationTriggerType.CHARGING_DISCONNECTED -> tr("Зарядка выкл", "Charger out")
     AutomationTriggerType.BATTERY_LEVEL -> tr("Батарея %", "Battery %")
@@ -2156,6 +2714,7 @@ private fun triggerTypeLabel(type: AutomationTriggerType): String = when (type) 
     AutomationTriggerType.NOTIFICATION_RECEIVED -> tr("Уведомление", "Notification")
     AutomationTriggerType.BLUETOOTH_CONNECTED -> tr("BT вкл", "BT connected")
     AutomationTriggerType.BLUETOOTH_DISCONNECTED -> tr("BT выкл", "BT disconnected")
+    AutomationTriggerType.SCREEN_UNLOCKED -> tr("Разблокировка", "Unlock")
 }
 
 private fun conditionTypeLabel(type: AutomationConditionType): String = when (type) {
@@ -2189,6 +2748,7 @@ private fun formatTriggerBadge(t: AutomationTrigger): String = when (t.type) {
         val days = if (t.daysOfWeek.isEmpty()) tr("ежедневно", "daily") else formatDaysShort(t.daysOfWeek)
         tr("Расписание · $time ($days)", "Schedule · $time ($days)")
     }
+    AutomationTriggerType.PERIODIC -> formatIntervalBadge(t.intervalMinutes)
     AutomationTriggerType.CHARGING_CONNECTED -> tr("Когда подключена зарядка", "When charger connected")
     AutomationTriggerType.CHARGING_DISCONNECTED -> tr("Когда отключена зарядка", "When charger disconnected")
     AutomationTriggerType.BATTERY_LEVEL -> {
@@ -2213,6 +2773,20 @@ private fun formatTriggerBadge(t: AutomationTrigger): String = when (t.type) {
     AutomationTriggerType.BLUETOOTH_DISCONNECTED -> {
         val dev = t.bluetoothDeviceName.ifBlank { tr("любое устройство", "any device") }
         tr("Bluetooth отключён: $dev", "Bluetooth disconnected: $dev")
+    }
+    AutomationTriggerType.SCREEN_UNLOCKED -> tr("При разблокировке экрана", "When screen unlocked")
+}
+
+private fun formatIntervalBadge(intervalMinutes: Int): String {
+    val clamped = intervalMinutes.coerceIn(
+        AutomationTrigger.MIN_INTERVAL_MINUTES,
+        AutomationTrigger.MAX_INTERVAL_MINUTES
+    )
+    return if (clamped % 60 == 0) {
+        val hours = clamped / 60
+        if (hours == 1) tr("Каждый 1 ч", "Every 1h") else tr("Каждые $hours ч", "Every ${hours}h")
+    } else {
+        tr("Каждые $clamped мин", "Every $clamped min")
     }
 }
 

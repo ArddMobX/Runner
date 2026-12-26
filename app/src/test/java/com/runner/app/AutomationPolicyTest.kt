@@ -660,4 +660,89 @@ class AutomationPolicyTest {
         val roundBt = AutomationJsonCodec.decodeRules(AutomationJsonCodec.encodeRules(listOf(parsedBt))).first()
         assertEquals(parsedBt, roundBt)
     }
+
+    @Test
+    fun stage4PeriodicAndUnlockTriggers_andSafeJsonImportMerge() {
+        val now = 1_700_000_000_000L
+        // Интервал < 15 мин зажимается до 15 мин, > 1440 до 1440
+        assertEquals(now + 15L * 60_000L, AutomationPolicy.nextPeriodicTriggerMillis(5, now))
+        assertEquals(now + 45L * 60_000L, AutomationPolicy.nextPeriodicTriggerMillis(45, now))
+        assertEquals(now + 1440L * 60_000L, AutomationPolicy.nextPeriodicTriggerMillis(9999, now))
+
+        val unlockRule = AutomationRule(
+            id = "u1",
+            name = "On unlock",
+            trigger = AutomationTrigger(type = AutomationTriggerType.SCREEN_UNLOCKED),
+            actions = listOf(AutomationAction(type = AutomationActionType.NOTIFY, title = "Hi"))
+        )
+        assertTrue(AutomationPolicy.matchesTrigger(unlockRule, AutomationEvent(type = AutomationTriggerType.SCREEN_UNLOCKED)))
+        assertFalse(AutomationPolicy.matchesTrigger(unlockRule, AutomationEvent(type = AutomationTriggerType.WIFI_CONNECTED)))
+
+        val periodicArgs = """
+            {
+              "name": "Проверка каждый час",
+              "trigger": {
+                "type": "periodic",
+                "interval_minutes": 90
+              },
+              "actions": [
+                {"type": "notify", "title": "Ping", "text": "Заряд {{battery}}%"}
+              ]
+            }
+        """.trimIndent()
+        val parsedPeriodic = AutomationPolicy.parseRuleFromToolArgs(periodicArgs, now) { "p-1" }.getOrThrow()
+        assertEquals(AutomationTriggerType.PERIODIC, parsedPeriodic.trigger.type)
+        assertEquals(90, parsedPeriodic.trigger.intervalMinutes)
+        assertEquals(
+            parsedPeriodic,
+            AutomationJsonCodec.decodeRules(AutomationJsonCodec.encodeRules(listOf(parsedPeriodic))).first()
+        )
+
+        // Экспорт + безопасный импорт: сбрасывает счётчики, решает конфликт ID и отключает aiAllowMutations
+        val exportedPack = AutomationJsonCodec.encodeRules(
+            listOf(
+                AutomationRule(
+                    id = "u1", // конфликт с существующим unlockRule
+                    name = "Импорт AI",
+                    trigger = AutomationTrigger(type = AutomationTriggerType.PERIODIC, intervalMinutes = 30),
+                    actions = listOf(
+                        AutomationAction(
+                            type = AutomationActionType.AI_PROMPT,
+                            aiPrompt = "Проверь статус",
+                            aiAllowTools = true,
+                            aiAllowMutations = true // должно принудительно стать false!
+                        )
+                    ),
+                    cooldownSeconds = 10,
+                    maxRunsPerDay = 0,
+                    totalRuns = 42,
+                    runsTodayCount = 7
+                )
+            )
+        )
+        var seq = 0
+        val merged = AutomationPolicy.mergeImportedRules(
+            existing = listOf(unlockRule),
+            importedJson = exportedPack,
+            nowMs = now
+        ) { "fresh-${++seq}" }
+
+        assertNull(merged.error)
+        assertEquals(1, merged.addedCount)
+        assertEquals(0, merged.skippedCount)
+        assertEquals(2, merged.merged.size)
+        val importedRule = merged.merged.first { it.name == "Импорт AI" }
+        assertTrue(importedRule.id != "u1")
+        assertEquals(0, importedRule.totalRuns)
+        assertEquals(0, importedRule.runsTodayCount)
+        assertFalse(importedRule.actions.first().aiAllowMutations)
+        assertEquals(AutomationRule.MIN_AI_COOLDOWN_SECONDS, importedRule.cooldownSeconds)
+        assertEquals(AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY, importedRule.maxRunsPerDay)
+
+        // Пустой / битый JSON возвращает ошибку и не трогает существующие правила
+        val bad = AutomationPolicy.mergeImportedRules(listOf(unlockRule), "not json", now) { "x" }
+        assertNotNull(bad.error)
+        assertEquals(0, bad.addedCount)
+        assertEquals(1, bad.merged.size)
+    }
 }

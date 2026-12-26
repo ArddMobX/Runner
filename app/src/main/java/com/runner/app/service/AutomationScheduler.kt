@@ -26,7 +26,7 @@ object AutomationScheduler {
         val appCtx = context.applicationContext
         val rules = AutomationStore.get(appCtx).allRules()
         for (rule in rules) {
-            if (rule.enabled && rule.trigger.type == AutomationTriggerType.SCHEDULE) {
+            if (rule.enabled && isTimedTrigger(rule.trigger.type)) {
                 scheduleRule(appCtx, rule)
             } else {
                 cancelRule(appCtx, rule.id)
@@ -36,17 +36,24 @@ object AutomationScheduler {
 
     fun scheduleRule(context: Context, rule: AutomationRule) {
         val appCtx = context.applicationContext
-        if (!rule.enabled || rule.trigger.type != AutomationTriggerType.SCHEDULE) {
+        if (!rule.enabled || !isTimedTrigger(rule.trigger.type)) {
             cancelRule(appCtx, rule.id)
             return
         }
         val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val triggerAtMs = AutomationPolicy.nextScheduleTriggerMillis(
-            hour = rule.trigger.hour,
-            minute = rule.trigger.minute,
-            daysOfWeek = rule.trigger.daysOfWeek,
-            nowEpochMs = System.currentTimeMillis()
-        )
+        val nowMs = System.currentTimeMillis()
+        val triggerAtMs = when (rule.trigger.type) {
+            AutomationTriggerType.PERIODIC -> AutomationPolicy.nextPeriodicTriggerMillis(
+                intervalMinutes = rule.trigger.intervalMinutes,
+                nowEpochMs = nowMs
+            )
+            else -> AutomationPolicy.nextScheduleTriggerMillis(
+                hour = rule.trigger.hour,
+                minute = rule.trigger.minute,
+                daysOfWeek = rule.trigger.daysOfWeek,
+                nowEpochMs = nowMs
+            )
+        }
         val pendingIntent = buildPendingIntent(appCtx, rule.id)
 
         runCatching {
@@ -58,6 +65,9 @@ object AutomationScheduler {
             }
         }
     }
+
+    private fun isTimedTrigger(type: AutomationTriggerType): Boolean =
+        type == AutomationTriggerType.SCHEDULE || type == AutomationTriggerType.PERIODIC
 
     fun cancelRule(context: Context, ruleId: String) {
         val appCtx = context.applicationContext

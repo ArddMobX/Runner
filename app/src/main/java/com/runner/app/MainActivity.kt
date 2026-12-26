@@ -177,6 +177,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        val shortcutRuleId = com.runner.app.service.AutomationShortcuts.extractVerifiedRuleId(this, intent)
+        if (!shortcutRuleId.isNullOrBlank()) {
+            viewModel.testAutomationRule(shortcutRuleId, bypassConditions = true) { msg ->
+                Toast.makeText(this, msg.take(120), Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         val sessionId = intent?.getStringExtra("SESSION_ID")
         if (!sessionId.isNullOrBlank()) {
             viewModel.openSession(sessionId)

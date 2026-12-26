@@ -2,6 +2,7 @@ package com.runner.app.service
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.KeyguardManager
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -19,6 +20,8 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
@@ -70,13 +73,34 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+data class AutomationDiagnosticsSnapshot(
+    val ignoringBatteryOptimizations: Boolean,
+    val canScheduleExactAlarms: Boolean,
+    val notificationsAllowed: Boolean,
+    val notificationListenerEnabled: Boolean,
+    val accessibilityEnabled: Boolean,
+    val bluetoothConnectGranted: Boolean
+) {
+    val passedCount: Int
+        get() = listOf(
+            ignoringBatteryOptimizations,
+            canScheduleExactAlarms,
+            notificationsAllowed,
+            notificationListenerEnabled,
+            accessibilityEnabled,
+            bluetoothConnectGranted
+        ).count { it }
+
+    val totalCount: Int get() = 6
+}
+
 /**
  * Рантайм-оркестратор автоматизаций Runner.
  *
  * Инициализируется идемпотентно из [com.runner.app.RunnerApp.onCreate],
  * [RunnerAccessibilityService.onServiceConnected] и [RunnerNotificationListenerService.onListenerConnected]:
- * - регистрирует динамические слушатели зарядки, батареи, Wi-Fi и Bluetooth;
- * - синхронизирует расписания через [AutomationScheduler];
+ * - регистрирует динамические слушатели зарядки, батареи, Wi-Fi, Bluetooth и разблокировки экрана;
+ * - синхронизирует расписания и периодические правила через [AutomationScheduler];
  * - принимает события смены активного приложения и входящих уведомлений;
  * - оценивает условия, соблюдает cooldown/лимиты и последовательно выполняет цепочку действий.
  */
@@ -101,6 +125,9 @@ object AutomationRuntime {
 
     @Volatile
     private var lastWifiConnected: Boolean? = null
+
+    @Volatile
+    private var lastUnlockEventAtMs: Long = 0L
 
     private val IGNORED_FOREGROUND_PACKAGES = setOf(
         "com.android.systemui",
@@ -127,6 +154,69 @@ object AutomationRuntime {
         registerBatteryAndPowerReceiver(appCtx)
         registerWifiCallback(appCtx)
         registerBluetoothReceiver(appCtx)
+        registerScreenUnlockReceiver(appCtx)
+    }
+
+    /** Собирает сводку готовности фоновых автоматизаций и системных разрешений. */
+    fun collectDiagnostics(context: Context): AutomationDiagnosticsSnapshot {
+        val appCtx = context.applicationContext
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoringBattery = runCatching {
+            pm?.isIgnoringBatteryOptimizations(appCtx.packageName) == true
+        }.getOrDefault(false)
+        val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val canExact = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            true
+        } else {
+            runCatching { am?.canScheduleExactAlarms() == true }.getOrDefault(false)
+        }
+        return AutomationDiagnosticsSnapshot(
+            ignoringBatteryOptimizations = ignoringBattery,
+            canScheduleExactAlarms = canExact,
+            notificationsAllowed = TaskNotificationManager.canPostNotifications(appCtx),
+            notificationListenerEnabled = RunnerNotificationListenerService.isEnabled(appCtx),
+            accessibilityEnabled = RunnerAccessibilityService.isEnabled(appCtx),
+            bluetoothConnectGranted = hasBluetoothConnectPermission(appCtx)
+        )
+    }
+
+    fun openBatteryOptimizationSettings(context: Context) {
+        val primary = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            context.startActivity(primary)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            openAppDetailsSettings(context)
+        }
+    }
+
+    fun openExactAlarmSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val launched = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (launched) return
+        }
+        openAppDetailsSettings(context)
+    }
+
+    private fun openAppDetailsSettings(context: Context) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        }
     }
 
     /** Вызывается из [RunnerAccessibilityService] при открытии окна другого приложения. */
@@ -205,17 +295,22 @@ object AutomationRuntime {
         }.getOrDefault(emptyList())
     }
 
-    /** Вызывается из [AutomationReceiver] по срабатыванию будильника расписания. */
+    /** Вызывается из [AutomationReceiver] по срабатыванию будильника расписания или периодического правила. */
     suspend fun onScheduleAlarm(context: Context, ruleId: String) {
         val appCtx = context.applicationContext
         val store = AutomationStore.get(appCtx)
         val rule = store.findById(ruleId) ?: return
         // Сразу перевыставляем будильник на следующее срабатывание, даже если условия не прошли.
         AutomationScheduler.scheduleRule(appCtx, rule)
+        val triggerType = if (rule.trigger.type == AutomationTriggerType.PERIODIC) {
+            AutomationTriggerType.PERIODIC
+        } else {
+            AutomationTriggerType.SCHEDULE
+        }
         dispatchEvent(
             appCtx,
             AutomationEvent(
-                type = AutomationTriggerType.SCHEDULE,
+                type = triggerType,
                 ruleIdFilter = ruleId
             )
         )
@@ -237,7 +332,7 @@ object AutomationRuntime {
     }
 
     /**
-     * Ручной запуск / кнопка «Тест» из UI.
+     * Ручной запуск / кнопка «Тест» из UI / ярлык / плитка.
      * При [bypassRateLimits] = true игнорирует cooldown и дневной лимит, а при [bypassConditions] = true пропускает и условия.
      */
     suspend fun runRuleManually(
@@ -253,7 +348,7 @@ object AutomationRuntime {
             context = appCtx,
             rule = rule,
             snapshot = snapshot,
-            triggerSummary = tr("Ручной тест", "Manual test"),
+            triggerSummary = tr("Ручной запуск", "Manual run"),
             bypassConditions = bypassConditions,
             bypassRateLimits = bypassRateLimits
         )
@@ -545,6 +640,29 @@ object AutomationRuntime {
         }
     }
 
+    private fun registerScreenUnlockReceiver(context: Context) {
+        val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_USER_PRESENT) return
+                val now = System.currentTimeMillis()
+                if (now - lastUnlockEventAtMs < 3_000L) return
+                lastUnlockEventAtMs = now
+
+                val hasUnlockRules = AutomationStore.get(context).allRules().any {
+                    it.enabled && it.trigger.type == AutomationTriggerType.SCREEN_UNLOCKED
+                }
+                if (!hasUnlockRules) return
+                scope.launch {
+                    dispatchEvent(context, AutomationEvent(type = AutomationTriggerType.SCREEN_UNLOCKED))
+                }
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+    }
+
     fun captureDeviceSnapshot(
         context: Context,
         event: AutomationEvent? = null
@@ -632,6 +750,7 @@ object AutomationRuntime {
     private fun triggerSummary(event: AutomationEvent): String = when (event.type) {
         AutomationTriggerType.MANUAL -> tr("Вручную", "Manual")
         AutomationTriggerType.SCHEDULE -> tr("Расписание", "Schedule")
+        AutomationTriggerType.PERIODIC -> tr("По интервалу", "Periodic")
         AutomationTriggerType.CHARGING_CONNECTED -> tr("Зарядка подключена", "Charger connected")
         AutomationTriggerType.CHARGING_DISCONNECTED -> tr("Зарядка отключена", "Charger disconnected")
         AutomationTriggerType.BATTERY_LEVEL -> tr(
@@ -656,6 +775,7 @@ object AutomationRuntime {
             "BT отключён: ${event.bluetoothDeviceName.ifBlank { event.bluetoothDeviceAddress }}",
             "BT disconnected: ${event.bluetoothDeviceName.ifBlank { event.bluetoothDeviceAddress }}"
         )
+        AutomationTriggerType.SCREEN_UNLOCKED -> tr("Разблокировка экрана", "Screen unlocked")
     }
 
     private fun describeConditionShort(cond: AutomationCondition): String = when (cond.type) {

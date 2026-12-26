@@ -16,9 +16,11 @@ import java.util.UUID
  */
 class AutomationStore private constructor(context: Context) {
 
-    private val storageDir = File(context.applicationContext.filesDir, "automations")
+    private val appCtx = context.applicationContext
+    private val storageDir = File(appCtx.filesDir, "automations")
     private val rulesFile = File(storageDir, "rules.json")
     private val logsFile = File(storageDir, "logs.json")
+    private val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
 
     private val _rules = MutableStateFlow<List<AutomationRule>>(emptyList())
@@ -27,9 +29,14 @@ class AutomationStore private constructor(context: Context) {
     private val _logs = MutableStateFlow<List<AutomationRunLog>>(emptyList())
     val logs: StateFlow<List<AutomationRunLog>> = _logs.asStateFlow()
 
+    private val _quickTileRuleId = MutableStateFlow<String?>(null)
+    val quickTileRuleId: StateFlow<String?> = _quickTileRuleId.asStateFlow()
+
     init {
         _rules.value = loadRulesFromDisk()
         _logs.value = loadLogsFromDisk()
+        val savedTileId = prefs.getString(KEY_QS_TILE_RULE_ID, null)?.trim()?.ifBlank { null }
+        _quickTileRuleId.value = savedTileId?.takeIf { id -> _rules.value.any { it.id == id } }
     }
 
     fun allRules(): List<AutomationRule> = _rules.value
@@ -44,6 +51,38 @@ class AutomationStore private constructor(context: Context) {
             ?: list.firstOrNull { it.id.startsWith(clean, ignoreCase = true) }
             ?: list.firstOrNull { it.name.equals(clean, ignoreCase = true) }
             ?: list.firstOrNull { it.name.contains(clean, ignoreCase = true) }
+    }
+
+    fun getQuickTileRule(): AutomationRule? {
+        val id = _quickTileRuleId.value ?: return null
+        return findById(id)
+    }
+
+    fun setQuickTileRuleId(ruleId: String?) = synchronized(lock) {
+        val clean = ruleId?.trim()?.ifBlank { null }
+        val valid = clean?.takeIf { id -> _rules.value.any { it.id == id } }
+        prefs.edit().apply {
+            if (valid == null) remove(KEY_QS_TILE_RULE_ID) else putString(KEY_QS_TILE_RULE_ID, valid)
+        }.apply()
+        _quickTileRuleId.value = valid
+    }
+
+    fun exportRulesJson(): String = synchronized(lock) {
+        AutomationJsonCodec.encodeRules(_rules.value)
+    }
+
+    fun importRulesJson(json: String): AutomationPolicy.ImportMergeResult = synchronized(lock) {
+        val merge = AutomationPolicy.mergeImportedRules(
+            existing = _rules.value,
+            importedJson = json,
+            nowMs = System.currentTimeMillis(),
+            idGenerator = { UUID.randomUUID().toString() }
+        )
+        if (merge.error == null && merge.addedCount > 0) {
+            persistAtomic(rulesFile, AutomationJsonCodec.encodeRules(merge.merged))
+            _rules.value = merge.merged
+        }
+        merge
     }
 
     fun upsert(rule: AutomationRule): AutomationRule = synchronized(lock) {
@@ -80,6 +119,10 @@ class AutomationStore private constructor(context: Context) {
         if (updated.size == current.size) return@synchronized false
         persistAtomic(rulesFile, AutomationJsonCodec.encodeRules(updated))
         _rules.value = updated
+        if (_quickTileRuleId.value == ruleId) {
+            prefs.edit().remove(KEY_QS_TILE_RULE_ID).apply()
+            _quickTileRuleId.value = null
+        }
         true
     }
 
@@ -137,6 +180,8 @@ class AutomationStore private constructor(context: Context) {
 
     companion object {
         private const val MAX_LOGS = 100
+        private const val PREFS_NAME = "runner_automations_prefs"
+        private const val KEY_QS_TILE_RULE_ID = "qs_tile_rule_id"
 
         @Volatile
         private var instance: AutomationStore? = null

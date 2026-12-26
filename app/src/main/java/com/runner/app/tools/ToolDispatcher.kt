@@ -1097,8 +1097,9 @@ object ToolDispatcher {
                     put("type", "object")
                     put(
                         "description",
-                        "Триггер запуска. Поля: type ('manual', 'schedule', 'charging_connected', 'charging_disconnected', 'battery_level', 'app_opened', 'wifi_connected', 'wifi_disconnected', 'notification_received', 'bluetooth_connected', 'bluetooth_disconnected'); " +
+                        "Триггер запуска. Поля: type ('manual', 'schedule', 'periodic', 'charging_connected', 'charging_disconnected', 'battery_level', 'app_opened', 'wifi_connected', 'wifi_disconnected', 'notification_received', 'bluetooth_connected', 'bluetooth_disconnected', 'screen_unlocked'); " +
                             "для schedule: hour (0-23), minute (0-59), days_of_week ([1..7] где 1=Пн..7=Вс, пусто=ежедневно); " +
+                            "для periodic: interval_minutes (15-1440); " +
                             "для battery_level: battery_threshold (1-100), battery_direction ('below'|'above'); " +
                             "для app_opened: package_name (или название приложения), app_label; " +
                             "для notification_received: package_name (пусто=любое приложение), notification_filter (подстрока или слова через |); " +
@@ -1108,6 +1109,7 @@ object ToolDispatcher {
                         put("type", JSONObject().apply { put("type", "string") })
                         put("hour", JSONObject().apply { put("type", "integer") })
                         put("minute", JSONObject().apply { put("type", "integer") })
+                        put("interval_minutes", JSONObject().apply { put("type", "integer") })
                         put("days_of_week", JSONObject().apply {
                             put("type", "array")
                             put("items", JSONObject().apply { put("type", "integer") })
