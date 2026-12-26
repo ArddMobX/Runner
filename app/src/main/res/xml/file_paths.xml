@@ -5,4 +5,5 @@
     <cache-path name="chat_files" path="chat_files/" />
     <cache-path name="chat_images" path="chat_images/" />
     <cache-path name="screenshots" path="screenshots/" />
+    <files-path name="python_sandbox" path="python_sandbox/workspaces/" />
 </paths>

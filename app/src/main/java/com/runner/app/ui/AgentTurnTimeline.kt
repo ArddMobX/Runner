@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -56,17 +59,22 @@ import androidx.compose.ui.unit.sp
 import com.runner.app.data.FileChange
 import com.runner.app.data.FileChangeKind
 import com.runner.app.data.WebSource
+import com.runner.app.sandbox.SandboxArtifactCodec
+import com.runner.app.sandbox.SandboxTools
 import com.runner.app.tools.TrashStore
 import com.runner.app.ui.components.MarkdownView
 import com.runner.app.ui.components.PreviewButton
 import com.runner.app.ui.components.RunnerIcons
+import com.runner.app.ui.components.SandboxArtifactList
 import com.runner.app.ui.components.StatusPulsingDot
 import com.runner.app.ui.components.ToolOutputView
 import com.runner.app.ui.components.WebPreviewSource
 import com.runner.app.ui.components.findWebPreviewInToolCall
+import com.runner.app.ui.components.highlightCodeSyntax
 import com.runner.app.ui.theme.MotionTokens
 import com.runner.app.ui.theme.RobotoMono
 import com.runner.app.ui.theme.RunnerShapes
+import com.runner.app.ui.theme.Spacing
 import com.runner.app.ui.theme.StatusSuccess
 import com.runner.app.ui.theme.StatusWarning
 import com.runner.app.ui.theme.TypeScale
@@ -304,6 +312,30 @@ private fun compactCommandPreview(raw: String, limit: Int = 52): String {
     return if (oneLine.length > limit) oneLine.take(limit - 1).trimEnd() + "…" else oneLine
 }
 
+/**
+ * Короткая 1-строчная выжимка Python-скрипта: пропускает чистые import-строки,
+ * если ниже есть содержательный код или заголовок-комментарий.
+ */
+internal fun compactPythonPreview(raw: String, limit: Int = 46): String {
+    val nonEmpty = raw.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toList()
+    if (nonEmpty.isEmpty()) return ""
+    val preferred = nonEmpty.firstOrNull { line ->
+        !line.startsWith("import ") &&
+            !line.startsWith("from ") &&
+            !line.startsWith("#!") &&
+            !line.startsWith("# -*-")
+    } ?: nonEmpty.first()
+    val cleaned = preferred
+        .removePrefix("#")
+        .trim()
+        .replace(Regex("\\s+"), " ")
+    if (cleaned.isEmpty()) return ""
+    return if (cleaned.length > limit) cleaned.take(limit - 1).trimEnd() + "…" else cleaned
+}
+
 private fun extractDomainName(url: String): String {
     val trimmed = url.trim()
     if (trimmed.isEmpty()) return ""
@@ -492,6 +524,37 @@ internal fun formatToolStepDisplay(message: ChatMessage): ToolStepDisplay {
             isCodeTarget = true,
             errorPreview = errorPreview
         )
+        SandboxTools.TOOL_RUN_PYTHON -> {
+            val pyPreview = compactPythonPreview(extractJsonStringField(args, "code"))
+            ToolStepDisplay(
+                verb = if (running) tr("Выполняет Python", "Running Python") else tr("Выполнил Python", "Ran Python"),
+                target = pyPreview.ifBlank { null },
+                isCodeTarget = pyPreview.isNotBlank(),
+                errorPreview = errorPreview
+            )
+        }
+        SandboxTools.TOOL_LIST_FILES -> {
+            val subdir = extractJsonStringField(args, "subdir").ifBlank { "all" }
+            val dirTarget = if (subdir == "all") "/workspace" else "$subdir/"
+            ToolStepDisplay(
+                verb = if (running) tr("Проверяет", "Listing") else tr("Проверил", "Listed"),
+                target = dirTarget,
+                isCodeTarget = true,
+                errorPreview = errorPreview
+            )
+        }
+        SandboxTools.TOOL_READ_FILE -> ToolStepDisplay(
+            verb = if (running) tr("Читает в песочнице", "Reading in sandbox") else tr("Прочитал в песочнице", "Read in sandbox"),
+            target = pathName.ifBlank { tr("файл", "file") },
+            isCodeTarget = pathName.isNotBlank(),
+            errorPreview = errorPreview
+        )
+        SandboxTools.TOOL_WRITE_FILE -> ToolStepDisplay(
+            verb = if (running) tr("Сохраняет в песочнице", "Writing in sandbox") else tr("Сохранил в песочнице", "Wrote in sandbox"),
+            target = pathName.ifBlank { tr("файл", "file") },
+            isCodeTarget = pathName.isNotBlank(),
+            errorPreview = errorPreview
+        )
         "web_search" -> ToolStepDisplay(
             verb = if (running) tr("Ищет в сети", "Searching the web") else tr("Искал в сети", "Searched the web"),
             target = query.takeIf { it.isNotBlank() }?.let {
@@ -602,8 +665,13 @@ internal fun formatToolStepDisplay(message: ChatMessage): ToolStepDisplay {
 }
 
 private fun extractPrimaryTarget(cleanTool: String, args: String?): String? = when (cleanTool) {
-    "read_file", "write_file", "delete_file", "create_dir", "list_dir", "get_folder_summary" ->
+    "read_file", "write_file", "delete_file", "create_dir", "list_dir", "get_folder_summary",
+    SandboxTools.TOOL_READ_FILE, SandboxTools.TOOL_WRITE_FILE ->
         shortPathName(extractJsonStringField(args, "path")).takeIf { it.isNotBlank() }
+    SandboxTools.TOOL_LIST_FILES ->
+        extractJsonStringField(args, "subdir").takeIf { it.isNotBlank() && it != "all" }?.let { "$it/" } ?: "/workspace"
+    SandboxTools.TOOL_RUN_PYTHON ->
+        compactPythonPreview(extractJsonStringField(args, "code")).takeIf { it.isNotBlank() }
     "move_file", "copy_file" ->
         shortPathName(extractJsonStringField(args, "source_path")).takeIf { it.isNotBlank() }
     "run_shell_command", "termux_run", "shizuku_run" ->
@@ -674,6 +742,7 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
     var editCount = 0
     val shellCmds = mutableListOf<String>()
     var shellCount = 0
+    var pythonCount = 0
     var webCount = 0
     var searchCount = 0
     var uiCount = 0
@@ -684,7 +753,7 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
         val name = msg.toolName?.substringAfterLast(':')?.trim().orEmpty()
         val args = msg.toolArgs
         when (name) {
-            "read_file" -> {
+            "read_file", SandboxTools.TOOL_READ_FILE -> {
                 fileReadCount++
                 shortPathName(extractJsonStringField(args, "path"))
                     .takeIf { it.isNotBlank() }
@@ -695,6 +764,11 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
                 val dir = shortPathName(extractJsonStringField(args, "path"))
                 if (dir.isNotBlank()) listedDirs += "$dir/"
             }
+            SandboxTools.TOOL_LIST_FILES -> {
+                dirReadCount++
+                val sub = extractJsonStringField(args, "subdir").ifBlank { "all" }
+                listedDirs += if (sub == "all") "/workspace" else "$sub/"
+            }
             "get_storage_summary" -> {
                 storageCheckCount++
             }
@@ -704,7 +778,7 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
             "web_search", "web_fetch" -> {
                 webCount++
             }
-            "write_file", "delete_file", "move_file", "copy_file", "create_dir",
+            "write_file", SandboxTools.TOOL_WRITE_FILE, "delete_file", "move_file", "copy_file", "create_dir",
             "create_archive", "extract_archive", "organize_downloads" -> {
                 editCount++
                 val target = shortPathName(extractJsonStringField(args, "path"))
@@ -718,6 +792,9 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
                     .takeIf { it.isNotBlank() }
                     ?.let { shellCmds += it }
             }
+            SandboxTools.TOOL_RUN_PYTHON -> {
+                pythonCount++
+            }
             "ui_inspect", "ui_click", "ui_long_click", "ui_type", "ui_scroll",
             "ui_global_action", "ui_wait", "ui_wait_for", "ui_target", "ui_finish", "open_app" -> {
                 uiCount++
@@ -727,6 +804,21 @@ internal fun formatActionRunHeadlineParts(tools: List<ChatMessage>): List<Headli
     }
 
     val clauses = mutableListOf<List<HeadlinePart>>()
+
+    if (pythonCount > 0) {
+        clauses += listOf(
+            HeadlinePart(
+                if (pythonCount == 1) {
+                    tr("выполнил Python", "ran Python")
+                } else {
+                    tr(
+                        "выполнил ${PluralUtils.pluralize(pythonCount, "скрипт Python", "скрипта Python", "скриптов Python")}",
+                        "ran $pythonCount Python scripts"
+                    )
+                }
+            )
+        )
+    }
 
     if (fileReadCount > 0) {
         val uniqueFiles = readFiles.distinct()
@@ -915,6 +1007,7 @@ internal fun AgentTurnView(
     onOpenPreview: (WebPreviewSource) -> Unit,
     onOpenSources: (List<WebSource>) -> Unit,
     onOpenChanges: (List<FileChange>) -> Unit,
+    onOpenImagePreview: (List<String>, Int) -> Unit = { _, _ -> },
     onApprovePlan: () -> Unit,
     onRejectPlan: () -> Unit
 ) {
@@ -991,7 +1084,8 @@ internal fun AgentTurnView(
                         onUndoTrash = onUndoTrash,
                         onOpenPreview = onOpenPreview,
                         onOpenSources = onOpenSources,
-                        onOpenChanges = onOpenChanges
+                        onOpenChanges = onOpenChanges,
+                        onOpenImagePreview = onOpenImagePreview
                     )
                 }
             }
@@ -1107,7 +1201,8 @@ private fun ActionRunBlock(
     onUndoTrash: (String) -> Unit,
     onOpenPreview: (WebPreviewSource) -> Unit,
     onOpenSources: (List<WebSource>) -> Unit,
-    onOpenChanges: (List<FileChange>) -> Unit
+    onOpenChanges: (List<FileChange>) -> Unit,
+    onOpenImagePreview: (List<String>, Int) -> Unit
 ) {
     val tools = segment.tools
     val anyToolRunning = tools.any { it.isRunning }
@@ -1116,6 +1211,9 @@ private fun ActionRunBlock(
     val failedTools = remember(tools) { tools.filter { it.isError } }
     val allChanges = remember(tools) { tools.flatMap { it.fileChanges } }
     val allSources = remember(tools) { tools.flatMap { it.sources }.distinctBy { it.url } }
+    val allSandboxArtifacts = remember(tools) {
+        SandboxArtifactCodec.deduplicateLatest(tools.flatMap { it.sandboxArtifacts })
+    }
     val undoRefs = remember(tools) {
         tools.mapNotNull { TrashStore.undoRefFromOutput(it.toolOutput) }.distinctBy { it.entryId }
     }
@@ -1304,10 +1402,13 @@ private fun ActionRunBlock(
                         )
                     }
                     tools.forEach { toolMsg ->
+                        val isSingleSandboxCode = tools.size == 1 &&
+                            toolMsg.toolName?.substringAfterLast(':') == SandboxTools.TOOL_RUN_PYTHON
                         DevTimelineStepRow(
                             message = toolMsg,
                             showDetails = showDetails,
                             showStats = showStats,
+                            defaultDetailsExpanded = isSingleSandboxCode && !toolMsg.isRunning,
                             onOpenChanges = onOpenChanges
                         )
                     }
@@ -1353,7 +1454,7 @@ private fun ActionRunBlock(
             }
         }
 
-        // 3. Поверхностные артефакты (чипы файлов с +N −M, Undo, источники, превью) — всегда в 1 тап
+        // 3. Поверхностные артефакты (чипы файлов с +N −M, Undo, источники, превью, файлы песочницы)
         if (allChanges.isNotEmpty()) {
             Spacer(modifier = Modifier.height(4.dp))
             FlowRow(
@@ -1404,6 +1505,15 @@ private fun ActionRunBlock(
                     onClick = { onOpenPreview(preview) }
                 )
             }
+        }
+
+        if (allSandboxArtifacts.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(Spacing.sm))
+            SandboxArtifactList(
+                artifacts = allSandboxArtifacts,
+                onOpenImagePreview = onOpenImagePreview,
+                onOpenWebPreview = onOpenPreview
+            )
         }
     }
 }
@@ -1494,13 +1604,24 @@ private fun DevTimelineStepRow(
     message: ChatMessage,
     showDetails: Boolean,
     showStats: Boolean,
+    defaultDetailsExpanded: Boolean = false,
     onOpenChanges: (List<FileChange>) -> Unit
 ) {
     val context = LocalContext.current
     val isEnglish = AppLocale.isEnglish
+    val cleanTool = remember(message.toolName) {
+        message.toolName?.substringAfterLast(':')?.trim().orEmpty()
+    }
+    val isSandboxCodeTool = cleanTool == SandboxTools.TOOL_RUN_PYTHON ||
+        cleanTool == SandboxTools.TOOL_WRITE_FILE
     val display = remember(message, isEnglish) { formatToolStepDisplay(message) }
-    var detailsExpanded by remember(message.id) { mutableStateOf(false) }
-    val hasDetails = showDetails && (
+    var detailsExpanded by remember(message.id) { mutableStateOf(defaultDetailsExpanded) }
+    LaunchedEffect(defaultDetailsExpanded) {
+        if (defaultDetailsExpanded) {
+            detailsExpanded = true
+        }
+    }
+    val hasDetails = (showDetails || isSandboxCodeTool) && (
         !message.toolArgs.isNullOrBlank() || !message.toolOutput.isNullOrBlank()
         )
     val stepChevronRotation by animateFloatAsState(
@@ -1627,78 +1748,296 @@ private fun DevTimelineStepRow(
                     .fillMaxWidth()
                     .padding(start = 15.dp, top = 4.dp, bottom = 4.dp)
             ) {
-                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                    if (!message.toolArgs.isNullOrBlank() && message.toolArgs != "{}") {
-                        Text(
-                            text = tr("Аргументы", "Arguments"),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = TypeScale.micro,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = message.toolArgs,
-                            fontFamily = RobotoMono,
-                            fontSize = TypeScale.micro,
-                            lineHeight = 15.sp,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                        if (!message.toolOutput.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                thickness = 0.5.dp
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                        }
-                    }
-                    if (!message.toolOutput.isNullOrBlank()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                if (isSandboxCodeTool) {
+                    SandboxToolExpandedDetails(
+                        message = message,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                } else {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        if (!message.toolArgs.isNullOrBlank() && message.toolArgs != "{}") {
                             Text(
-                                text = tr("Вывод", "Output"),
+                                text = tr("Аргументы", "Arguments"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = TypeScale.micro,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
+                                fontWeight = FontWeight.Medium
                             )
-                            IconButton(
-                                onClick = {
-                                    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    manager?.setPrimaryClip(
-                                        ClipData.newPlainText(tr("Результат инструмента", "Tool output"), message.toolOutput)
-                                    )
-                                    Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.size(22.dp)
-                            ) {
-                                Icon(
-                                    imageVector = RunnerIcons.ContentCopy,
-                                    contentDescription = tr("Копировать", "Copy"),
-                                    tint = MaterialTheme.colorScheme.outline,
-                                    modifier = Modifier.size(12.dp)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = message.toolArgs,
+                                fontFamily = RobotoMono,
+                                fontSize = TypeScale.micro,
+                                lineHeight = 15.sp,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                            if (!message.toolOutput.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    thickness = 0.5.dp
                                 )
+                                Spacer(modifier = Modifier.height(6.dp))
                             }
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        ToolOutputView(output = message.toolOutput)
-                    }
-                    if (message.fileChanges.any { !it.diff.isNullOrBlank() }) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = tr("Открыть diff →", "View diff →"),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = TypeScale.micro,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RunnerShapes.tiny)
-                                .clickable { onOpenChanges(message.fileChanges) }
-                                .padding(vertical = 2.dp)
-                        )
+                        if (!message.toolOutput.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = tr("Вывод", "Output"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = TypeScale.micro,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        manager?.setPrimaryClip(
+                                            ClipData.newPlainText(tr("Результат инструмента", "Tool output"), message.toolOutput)
+                                        )
+                                        Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.size(22.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = RunnerIcons.ContentCopy,
+                                        contentDescription = tr("Копировать", "Copy"),
+                                        tint = MaterialTheme.colorScheme.outline,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            ToolOutputView(output = message.toolOutput)
+                        }
+                        if (message.fileChanges.any { !it.diff.isNullOrBlank() }) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = tr("Открыть diff →", "View diff →"),
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = TypeScale.micro,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RunnerShapes.tiny)
+                                    .clickable { onOpenChanges(message.fileChanges) }
+                                    .padding(vertical = 2.dp)
+                            )
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+private const val SANDBOX_CODE_COLLAPSED_LINES = 18
+
+/**
+ * Раскрываемая карточка кода и вывода для sandbox_run_python и sandbox_write_file:
+ * подсвечивает Python/файл через CodeSyntaxHighlighter и аккуратно разделяет код и stdout/stderr.
+ */
+@Composable
+internal fun SandboxToolExpandedDetails(
+    message: ChatMessage,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val cleanTool = remember(message.toolName) {
+        message.toolName?.substringAfterLast(':')?.trim().orEmpty()
+    }
+    val isPythonRun = cleanTool == SandboxTools.TOOL_RUN_PYTHON
+    val targetPath = remember(message.toolArgs, isPythonRun) {
+        if (isPythonRun) "" else extractJsonStringField(message.toolArgs, "path")
+    }
+    val codeText = remember(message.toolArgs, isPythonRun) {
+        if (isPythonRun) {
+            extractJsonStringField(message.toolArgs, "code")
+        } else {
+            extractJsonStringField(message.toolArgs, "content")
+        }
+    }
+    val language = remember(isPythonRun, targetPath) {
+        if (isPythonRun) "python" else targetPath.substringAfterLast('.', "text")
+    }
+    val lines = remember(codeText) {
+        if (codeText.isBlank()) emptyList() else codeText.lines()
+    }
+    val isLongCode = lines.size > SANDBOX_CODE_COLLAPSED_LINES + 2
+    var showAllCode by remember(message.id) { mutableStateOf(false) }
+    val visibleCode = remember(lines, isLongCode, showAllCode) {
+        if (isLongCode && !showAllCode) {
+            lines.take(SANDBOX_CODE_COLLAPSED_LINES).joinToString("\n")
+        } else {
+            codeText
+        }
+    }
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val highlightedCode = remember(visibleCode, language, isDarkTheme) {
+        highlightCodeSyntax(
+            code = visibleCode,
+            language = language,
+            isDarkTheme = isDarkTheme
+        )
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (codeText.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = RunnerIcons.Code,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                val headerLabel = if (isPythonRun) {
+                    val lineLabel = if (AppLocale.isEnglish) {
+                        if (lines.size == 1) "1 line" else "${lines.size} lines"
+                    } else {
+                        PluralUtils.pluralize(lines.size, "строка", "строки", "строк")
+                    }
+                    "Python · $lineLabel"
+                } else {
+                    targetPath.ifBlank { tr("Содержимое", "Content") }
+                }
+                Text(
+                    text = headerLabel,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.micro,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        manager?.setPrimaryClip(
+                            ClipData.newPlainText(
+                                if (isPythonRun) "Python" else targetPath.ifBlank { "Code" },
+                                codeText
+                            )
+                        )
+                        Toast.makeText(context, tr("Код скопирован", "Code copied"), Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Icon(
+                        imageVector = RunnerIcons.ContentCopy,
+                        contentDescription = tr("Копировать код", "Copy code"),
+                        tint = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RunnerShapes.tiny)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = Spacing.sm, vertical = 6.dp)
+            ) {
+                Text(
+                    text = highlightedCode,
+                    fontFamily = RobotoMono,
+                    fontSize = TypeScale.micro,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            if (isLongCode) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (showAllCode) {
+                        tr("Свернуть код", "Collapse code")
+                    } else {
+                        tr(
+                            "Показать весь код (${lines.size} строк)",
+                            "Show full code (${lines.size} lines)"
+                        )
+                    },
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = TypeScale.micro,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RunnerShapes.tiny)
+                        .clickable { showAllCode = !showAllCode }
+                        .padding(vertical = 2.dp)
+                )
+            }
+        }
+
+        if (!message.toolOutput.isNullOrBlank()) {
+            if (codeText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    thickness = 0.5.dp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = RunnerIcons.Terminal,
+                    contentDescription = null,
+                    tint = if (message.isError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (message.isError) tr("Ошибка", "Error") else tr("Вывод", "Output"),
+                    color = if (message.isError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontSize = TypeScale.micro,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        manager?.setPrimaryClip(
+                            ClipData.newPlainText(tr("Вывод Python", "Python output"), message.toolOutput)
+                        )
+                        Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Icon(
+                        imageVector = RunnerIcons.ContentCopy,
+                        contentDescription = tr("Копировать вывод", "Copy output"),
+                        tint = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(3.dp))
+            if (message.isError) {
+                Text(
+                    text = message.toolOutput.trim(),
+                    fontFamily = RobotoMono,
+                    fontSize = TypeScale.micro,
+                    lineHeight = 15.sp,
+                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.92f)
+                )
+            } else {
+                ToolOutputView(output = message.toolOutput)
             }
         }
     }

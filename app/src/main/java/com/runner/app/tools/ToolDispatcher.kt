@@ -5810,6 +5810,35 @@ object ToolDispatcher {
             return tr("ошибка Termux", "Termux error")
         }
 
+        // Python-песочница: статус + количество созданных файлов в output/.
+        if (flat.startsWith("Python sandbox:", ignoreCase = true)) {
+            val firstLine = lines.firstOrNull().orEmpty()
+            return when {
+                firstLine.contains("таймаут", ignoreCase = true) ||
+                    firstLine.contains("timeout", ignoreCase = true) ->
+                    tr("таймаут", "timeout")
+                firstLine.contains("ошибка", ignoreCase = true) ||
+                    firstLine.contains("error", ignoreCase = true) -> {
+                    val code = Regex("""exit=(-?\d+)""").find(firstLine)?.groupValues?.getOrNull(1)
+                    if (code != null) tr("ошибка, код $code", "error, exit $code")
+                    else tr("ошибка", "error")
+                }
+                else -> {
+                    val artifactCount = cleanOutput.lineSequence()
+                        .count { it.trimStart().startsWith("- output/") }
+                    if (artifactCount > 0) {
+                        if (AppLocale.isEnglish) {
+                            PluralUtils.pluralEn(artifactCount, "file", "files")
+                        } else {
+                            PluralUtils.files(artifactCount)
+                        }
+                    } else {
+                        "OK"
+                    }
+                }
+            }
+        }
+
         // Shell: код завершения важнее простыни вывода.
         Regex("""^(?:Выполнено \(код|Done \(exit) (\d+)\)""").find(flat)?.let { match ->
             val code = match.groupValues[1]

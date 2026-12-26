@@ -64,6 +64,8 @@ import com.runner.app.data.McpServerStore
 import com.runner.app.data.McpToolRegistry
 import com.runner.app.data.MemoryCategory
 import com.runner.app.sandbox.PythonSandboxClient
+import com.runner.app.sandbox.SandboxArtifact
+import com.runner.app.sandbox.SandboxArtifactCodec
 import com.runner.app.sandbox.SandboxTools
 import com.runner.app.sandbox.SandboxWorkspaceManager
 import com.runner.app.data.MemorySavedBanner
@@ -930,7 +932,9 @@ internal fun looksLikeToolError(output: String): Boolean {
     // Shell не бросает исключение на ненулевой код: он возвращает
     // «Выполнено (код 127)». Такую строку тоже считаем ошибкой, иначе
     // упавшая команда выглядит зелёной.
-    if (SHELL_NONZERO_EXIT.containsMatchIn(output.trimStart())) return true
+    val trimmedStart = output.trimStart()
+    if (SHELL_NONZERO_EXIT.containsMatchIn(trimmedStart)) return true
+    if (PYTHON_SANDBOX_ERROR.containsMatchIn(trimmedStart)) return true
     var inUntrusted = false
     var inFencedCode = false
     for (raw in output.lineSequence()) {
@@ -959,6 +963,7 @@ internal fun looksLikeToolError(output: String): Boolean {
 }
 
 private val SHELL_NONZERO_EXIT = Regex("""^(?:Выполнено \(код|Done \(exit) [1-9]\d*\)""")
+private val PYTHON_SANDBOX_ERROR = Regex("""^Python sandbox:\s*(?:ошибка|таймаут|error|timeout)""", RegexOption.IGNORE_CASE)
 
 /**
  * Аргумент похож на строку из недоверенного вывода?
@@ -1120,6 +1125,8 @@ data class ChatMessage(
     val sources: List<WebSource> = emptyList(),
     /** Файловые изменения шага: карточки «создан/изменён/удалён». */
     val fileChanges: List<FileChange> = emptyList(),
+    /** Артефакты из /workspace/output/, созданные в Python-песочнице. */
+    val sandboxArtifacts: List<SandboxArtifact> = emptyList(),
     /** Полное время ответа агента на задачу. */
     val durationMs: Long? = null,
     /** Время работы конкретного инструмента. */
@@ -6911,7 +6918,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         call: ToolCall,
         info: ToolDispatcher.CriticalActionInfo,
         decision: ConfirmationDecision,
-        onWebSources: (List<WebSource>) -> Unit = {}
+        onWebSources: (List<WebSource>) -> Unit = {},
+        onSandboxArtifacts: (List<SandboxArtifact>) -> Unit = {}
     ): String {
         val cleanName = call.name.substringAfterLast(":")
         if (cleanName in ToolDispatcher.MEMORY_TOOL_NAMES) {
@@ -6946,7 +6954,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             shizukuEnabled = _settings.value.shizukuEnabled,
             shouldStop = { stopRequested },
             onWebSources = onWebSources,
-            sandboxSessionId = _currentSessionId.value ?: "default"
+            sandboxSessionId = _currentSessionId.value ?: "default",
+            onSandboxArtifacts = onSandboxArtifacts
         )
     }
 
@@ -6975,6 +6984,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var toolDurationMs: Long? = null
         // Источники, найденные web_search/web_fetch: приклеиваются к карточке.
         val webSources = mutableListOf<WebSource>()
+        // Артефакты из /workspace/output/, созданные Python-песочницей.
+        val sandboxArtifacts = mutableListOf<SandboxArtifact>()
         // Снимок файла ДО операции: для diff перезаписи нужен старый текст.
         val changeProbe = withContext(Dispatchers.IO) {
             FileChangeTracker.prepare(call.name, call.arguments)
@@ -7327,7 +7338,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _currentStatus.value = title
                 val startedAt = System.currentTimeMillis()
-                val result = runConfirmedOperation(call, info, decision) { webSources += it }
+                val result = runConfirmedOperation(
+                    call = call,
+                    info = info,
+                    decision = decision,
+                    onWebSources = { webSources += it },
+                    onSandboxArtifacts = { sandboxArtifacts += it }
+                )
                 toolDurationMs = System.currentTimeMillis() - startedAt
                 result
             }
@@ -7357,7 +7374,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     shouldStop = { stopRequested },
                     onWebSources = { webSources += it },
                     onSomScreenshot = onSomScreenshot,
-                    sandboxSessionId = sessionId
+                    sandboxSessionId = sessionId,
+                    onSandboxArtifacts = { sandboxArtifacts += it }
                 )
             }
             toolDurationMs = System.currentTimeMillis() - startedAt
@@ -7405,6 +7423,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             emptyList()
         }
+        val cleanSandboxArtifacts = if (!declined) {
+            SandboxArtifactCodec.deduplicateLatest(sandboxArtifacts)
+        } else {
+            emptyList()
+        }
         val baseSummary = ToolDispatcher.summarizeResult(output)
         val summary = if (autoApprovedUntrusted && baseSummary.isNotBlank()) {
             "⚠ $baseSummary"
@@ -7425,7 +7448,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isError = isError,
                     isDeclined = declined,
                     sources = webSources.toList(),
-                    fileChanges = fileChanges
+                    fileChanges = fileChanges,
+                    sandboxArtifacts = cleanSandboxArtifacts
                 )
             } else {
                 message
@@ -7446,7 +7470,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 createdAt = System.currentTimeMillis(),
                 toolDurationMs = toolDurationMs,
                 sourcesJson = sourcesToJson(webSources),
-                changesJson = changesToJson(fileChanges)
+                changesJson = changesToJson(fileChanges),
+                sandboxArtifactsJson = SandboxArtifactCodec.encode(cleanSandboxArtifacts)
             )
         )
 
@@ -8142,7 +8167,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tokensPerSecond = tokensPerSecond,
         sourcesJson = sourcesToJson(sources),
         changesJson = changesToJson(fileChanges),
-        attachmentsJson = attachmentsToJson(attachments)
+        attachmentsJson = attachmentsToJson(attachments),
+        sandboxArtifactsJson = SandboxArtifactCodec.encode(sandboxArtifacts)
     )
 
     private fun attachmentsToJson(attachments: List<ChatAttachment>): String? {
@@ -8287,6 +8313,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tokensPerSecond = tokensPerSecond,
         sources = parseSources(sourcesJson),
         fileChanges = parseChanges(changesJson),
-        attachments = parseAttachments(attachmentsJson)
+        attachments = parseAttachments(attachmentsJson),
+        sandboxArtifacts = SandboxArtifactCodec.decode(sandboxArtifactsJson)
     )
 }

@@ -83,7 +83,9 @@ data class MessageEntity(
     /** JSON-список файловых изменений шага: создан/изменён/удалён. */
     val changesJson: String? = null,
     /** JSON-список прикреплённых документов: путь, имя, тип, размер. */
-    val attachmentsJson: String? = null
+    val attachmentsJson: String? = null,
+    /** JSON-список файлов-артефактов Python-песочницы (/workspace/output/). */
+    val sandboxArtifactsJson: String? = null
 )
 
 /**
@@ -340,7 +342,7 @@ interface ChatDao {
         CustomCommandEntity::class,
         UserMemoryEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -505,6 +507,15 @@ abstract class ChatDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v12 -> v13: артефакты Python-песочницы (/workspace/output/) у сообщений инструментов.
+         */
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN sandboxArtifactsJson TEXT")
+            }
+        }
+
         fun get(context: Context): ChatDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -523,7 +534,8 @@ abstract class ChatDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
