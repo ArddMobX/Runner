@@ -306,6 +306,16 @@ object SlashCommands {
             availableWhileRunning = true
         ),
         SlashCommand(
+            name = "workspace",
+            title = "Файлы песочницы",
+            titleEn = "Sandbox workspace",
+            description = "Файлы /workspace текущего чата (input, work, output)",
+            descriptionEn = "Current chat /workspace files (input, work, output)",
+            group = SlashCommandGroup.CHAT,
+            aliases = listOf("sandbox", "ws", "py"),
+            availableWhileRunning = true
+        ),
+        SlashCommand(
             name = "readonly",
             title = "Только чтение",
             titleEn = "Read-only",

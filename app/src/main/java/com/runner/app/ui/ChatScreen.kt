@@ -205,6 +205,7 @@ import com.runner.app.ui.components.LocalInlineUiHost
 import com.runner.app.sandbox.SandboxArtifactCodec
 import com.runner.app.sandbox.SandboxTools
 import com.runner.app.ui.components.SandboxArtifactList
+import com.runner.app.ui.components.SandboxWorkspaceSheet
 import com.runner.app.ui.components.WebPreviewDialog
 import com.runner.app.ui.components.WebPreviewSource
 import com.runner.app.ui.components.attachmentTypeName
@@ -381,6 +382,8 @@ fun ChatScreen(
     }
     var showModelPicker by remember { mutableStateOf(false) }
     var showFolderSheet by remember { mutableStateOf(false) }
+    var showSandboxWorkspaceSheet by remember { mutableStateOf(false) }
+    val sandboxWorkspaceFileCount by viewModel.sandboxWorkspaceFileCount.collectAsState()
     var showContextSheet by remember { mutableStateOf(false) }
     var retryProviderChoices by remember { mutableStateOf<List<com.runner.app.data.Provider>>(emptyList()) }
     var userMessageActionTarget by remember { mutableStateOf<ChatMessage?>(null) }
@@ -717,6 +720,10 @@ fun ChatScreen(
             }
             "auto" -> {
                 onOpenAutomations()
+                true
+            }
+            "workspace" -> {
+                showSandboxWorkspaceSheet = true
                 true
             }
             "status" -> {
@@ -1066,9 +1073,21 @@ fun ChatScreen(
         WorkspaceFolderSheet(
             workingDir = appSettings.defaultWorkingDir,
             autoApprove = appSettings.autoApproveInWorkingDir,
+            sandboxFileCount = sandboxWorkspaceFileCount,
+            onOpenSandboxWorkspace = { showSandboxWorkspaceSheet = true },
             onWorkingDirChange = { viewModel.updateSettings(appSettings.copy(defaultWorkingDir = it)) },
             onAutoApproveChange = { viewModel.updateSettings(appSettings.copy(autoApproveInWorkingDir = it)) },
             onDismiss = { showFolderSheet = false }
+        )
+    }
+
+    if (showSandboxWorkspaceSheet && pendingConfirmation == null) {
+        SandboxWorkspaceSheet(
+            sessionId = currentSessionId ?: "default",
+            onOpenImagePreview = { paths, idx -> lightboxImages = paths to idx },
+            onOpenWebPreview = { source -> previewSource = source },
+            onWorkspaceChanged = { viewModel.refreshSandboxWorkspaceCount() },
+            onDismiss = { showSandboxWorkspaceSheet = false }
         )
     }
 
@@ -1296,6 +1315,54 @@ fun ChatScreen(
                     )
                 },
                 actions = {
+                    val showSandboxBadge = sandboxWorkspaceFileCount > 0 && !appSettings.liveModeEnabled
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSandboxBadge,
+                        enter = if (MotionSettings.enabled) {
+                            fadeIn(MotionTokens.effectsFast()) + expandHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            EnterTransition.None
+                        },
+                        exit = if (MotionSettings.enabled) {
+                            fadeOut(MotionTokens.effectsFast()) + shrinkHorizontally(MotionTokens.spatialFast())
+                        } else {
+                            ExitTransition.None
+                        }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                shape = RunnerShapes.pill,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier
+                                    .clip(RunnerShapes.pill)
+                                    .semantics(mergeDescendants = true) { role = Role.Button }
+                                    .bounceClick(scaleDown = 0.92f) {
+                                        showSandboxWorkspaceSheet = true
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = RunnerIcons.Terminal,
+                                        contentDescription = tr("Файлы песочницы", "Sandbox workspace"),
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = sandboxWorkspaceFileCount.toString(),
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        fontSize = TypeScale.micro,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                    }
                     val showContextPill = !isEmptyChat && shouldShowContextBadge(contextUsage)
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showContextPill,

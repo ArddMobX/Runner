@@ -1271,6 +1271,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentSessionTitle = MutableStateFlow("")
     val currentSessionTitle: StateFlow<String> = _currentSessionTitle.asStateFlow()
 
+    private val _sandboxWorkspaceFileCount = MutableStateFlow(0)
+    val sandboxWorkspaceFileCount: StateFlow<Int> = _sandboxWorkspaceFileCount.asStateFlow()
+
+    fun refreshSandboxWorkspaceCount(sessionIdOverride: String? = null) {
+        val targetId = sessionIdOverride ?: _currentSessionId.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = runCatching {
+                SandboxWorkspaceManager(getApplication<Application>()).countSessionFiles(targetId)
+            }.getOrDefault(0)
+            if (_currentSessionId.value == targetId) {
+                _sandboxWorkspaceFileCount.value = count
+            }
+        }
+    }
+
     // --- Диалог ---
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -4023,6 +4038,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val switchedSession = _currentSessionId.value != session.id
         _currentSessionId.value = session.id
         _currentSessionTitle.value = session.title
+        refreshSandboxWorkspaceCount(session.id)
         if (_automationBuilderSessionId.value != null && _automationBuilderSessionId.value != session.id) {
             _automationBuilderSessionId.value = null
             _automationBuilderTargetRuleId.value = null
@@ -5208,6 +5224,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             cachedImagePaths = cachedImagePaths
                         )
                     }
+                }
+                if (stagedInputs.isNotEmpty()) {
+                    refreshSandboxWorkspaceCount(sessionId)
                 }
                 val fileContext = buildAttachmentContext(preparedFiles)
                 val sandboxInputNote = SandboxTools.formatStagedAttachmentsNote(stagedInputs)
@@ -7490,6 +7509,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // изменился, а не на каждом вызове инструмента.
         if (TrashStore.undoRefFromOutput(output) != null) {
             refreshTrash()
+        }
+        if (cleanToolNameForGate in ToolDispatcher.SANDBOX_TOOL_NAMES) {
+            refreshSandboxWorkspaceCount(sessionId)
         }
     }
 

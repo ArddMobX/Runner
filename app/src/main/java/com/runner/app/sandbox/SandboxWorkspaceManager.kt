@@ -174,8 +174,40 @@ class SandboxWorkspaceManager(
         val relativePath: String,
         val name: String,
         val sizeBytes: Long,
-        val mimeType: String
-    )
+        val mimeType: String,
+        val absolutePath: String = "",
+        val lastModifiedMs: Long = 0L
+    ) {
+        fun toSandboxArtifact(): SandboxArtifact = SandboxArtifact(
+            relativePath = relativePath,
+            absolutePath = absolutePath,
+            name = name,
+            sizeBytes = sizeBytes,
+            lastModifiedMs = lastModifiedMs,
+            mimeType = mimeType
+        )
+    }
+
+    /**
+     * Снимок файлов рабочей области /workspace одной сессии для мини-проводника.
+     */
+    data class WorkspaceSessionSnapshot(
+        val sessionId: String,
+        val outputFiles: List<WorkspaceFileEntry> = emptyList(),
+        val inputFiles: List<WorkspaceFileEntry> = emptyList(),
+        val workFiles: List<WorkspaceFileEntry> = emptyList()
+    ) {
+        val allFiles: List<WorkspaceFileEntry>
+            get() = outputFiles + inputFiles + workFiles
+
+        val totalFiles: Int
+            get() = outputFiles.size + inputFiles.size + workFiles.size
+
+        val totalBytes: Long
+            get() = outputFiles.sumOf { it.sizeBytes } +
+                inputFiles.sumOf { it.sizeBytes } +
+                workFiles.sumOf { it.sizeBytes }
+    }
 
     sealed class ReadFileOutcome {
         data class Text(
@@ -440,7 +472,9 @@ class SandboxWorkspaceManager(
                         relativePath = "$sectionName/$rel",
                         name = file.name,
                         sizeBytes = size,
-                        mimeType = guessMimeType(file.name)
+                        mimeType = guessMimeType(file.name),
+                        absolutePath = file.absolutePath,
+                        lastModifiedMs = file.lastModified()
                     )
                 )
             }
@@ -451,6 +485,102 @@ class SandboxWorkspaceManager(
             }
         }
         return entries
+    }
+
+    /**
+     * Немутирующий снимок /workspace для сессии: если папки еще нет, ничего не создает на диске.
+     * Файлы output/ сортируются по свежести (новые сверху), input/ и work/ по имени.
+     */
+    fun inspectSessionWorkspace(rawSessionId: String, limitPerSection: Int = 200): WorkspaceSessionSnapshot {
+        val sessionId = sanitizeSessionId(rawSessionId)
+        val rootDir = File(baseDir, sessionId)
+        if (!rootDir.isDirectory) {
+            return WorkspaceSessionSnapshot(sessionId = sessionId)
+        }
+        val layout = SandboxWorkspaceLayout(
+            sessionId = sessionId,
+            rootDir = rootDir,
+            inputDir = File(rootDir, "input"),
+            workDir = File(rootDir, "work"),
+            outputDir = File(rootDir, "output"),
+            tmpDir = File(rootDir, "tmp")
+        )
+        val output = listWorkspaceFiles(layout, subdir = "output", limit = limitPerSection)
+            .sortedWith(compareByDescending<WorkspaceFileEntry> { it.lastModifiedMs }.thenBy { it.relativePath })
+        val input = listWorkspaceFiles(layout, subdir = "input", limit = limitPerSection)
+        val work = listWorkspaceFiles(layout, subdir = "work", limit = limitPerSection)
+        return WorkspaceSessionSnapshot(
+            sessionId = sessionId,
+            outputFiles = output,
+            inputFiles = input,
+            workFiles = work
+        )
+    }
+
+    /**
+     * Быстрый подсчет файлов в /workspace сессии (input + work + output) без создания папок.
+     */
+    fun countSessionFiles(rawSessionId: String): Int =
+        inspectSessionWorkspace(rawSessionId).totalFiles
+
+    /**
+     * Безопасно удаляет один регулярный файл внутри input/, work/ или output/ и подчищает пустые подпапки.
+     */
+    fun deleteWorkspaceFile(workspace: SandboxWorkspaceLayout, relativePath: String): Boolean {
+        val normalized = relativePath.replace('\\', '/').trim().trimStart('/')
+        val section = normalized.substringBefore('/', "")
+        val sectionRoot = when (section) {
+            "input" -> workspace.inputDir
+            "work" -> workspace.workDir
+            "output" -> workspace.outputDir
+            else -> return false
+        }
+        val target = runCatching { resolveSafePath(workspace, normalized) }.getOrNull() ?: return false
+        val canonicalSection = sectionRoot.canonicalFile
+        if (!target.isFile) return false
+        if (!target.canonicalFile.toPath().startsWith(canonicalSection.toPath())) return false
+        val deleted = target.delete()
+        if (deleted) {
+            var parent = target.parentFile?.canonicalFile
+            while (parent != null && parent != canonicalSection && parent.toPath().startsWith(canonicalSection.toPath())) {
+                val children = parent.listFiles()
+                if (children == null || children.isNotEmpty()) break
+                if (!parent.delete()) break
+                parent = parent.parentFile?.canonicalFile
+            }
+        }
+        return deleted
+    }
+
+    /**
+     * Очищает содержимое одной секции (input, work или output), сохраняя саму папку секции.
+     */
+    fun clearWorkspaceSection(workspace: SandboxWorkspaceLayout, section: String): Int {
+        val dir = when (section.trim().lowercase(Locale.US)) {
+            "input" -> workspace.inputDir
+            "work" -> workspace.workDir
+            "output" -> workspace.outputDir
+            else -> return 0
+        }
+        if (!dir.isDirectory) return 0
+        var removed = 0
+        dir.listFiles()?.forEach { child ->
+            if (child.isFile) {
+                if (child.delete()) removed++
+            } else if (child.isDirectory) {
+                removed += countRegularFilesRecursive(child)
+                child.deleteRecursively()
+            }
+        }
+        return removed
+    }
+
+    private fun countRegularFilesRecursive(dir: File): Int {
+        var count = 0
+        dir.listFiles()?.forEach { child ->
+            count += if (child.isDirectory) countRegularFilesRecursive(child) else 1
+        }
+        return count
     }
 
     private fun resolveUniqueInputFile(inputDir: File, safeName: String, sourceFile: File): File {
