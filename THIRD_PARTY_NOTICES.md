@@ -23,3 +23,18 @@
 
 The icons are used as Android VectorDrawables, converted from the official
 Material Symbols Rounded set. Only the icons used by the app are included.
+
+## Chaquopy
+
+- Component: Embedded Python SDK for Android (`com.chaquo.python` 17.2.0)
+- Source: https://github.com/chaquo/chaquopy
+- License: MIT License
+- Copyright: Chaquo Ltd and Chaquopy Contributors
+
+## CPython
+
+- Component: Python 3.12 runtime and standard library
+- Source: https://www.python.org/
+- License: Python Software Foundation License 2.0
+- Copyright: Python Software Foundation
+

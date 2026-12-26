@@ -6,6 +6,8 @@ import com.runner.app.data.db.MessageEntity
 import com.runner.app.data.db.MessageMatch
 import com.runner.app.data.db.SessionEntity
 import com.runner.app.data.db.UserMemoryEntity
+import com.runner.app.sandbox.SandboxArtifactCodec
+import com.runner.app.sandbox.SandboxWorkspaceManager
 import com.runner.app.util.tr
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -193,7 +195,12 @@ class ChatRepository(private val dao: ChatDao) {
                     id = UUID.randomUUID().toString(),
                     sessionId = forked.id,
                     imageUris = forkImageUris(message.imageUris, copiedFiles),
-                    attachmentsJson = forkAttachmentsJson(message.attachmentsJson, copiedFiles)
+                    attachmentsJson = forkAttachmentsJson(message.attachmentsJson, copiedFiles),
+                    sandboxArtifactsJson = forkSandboxArtifactsJson(
+                        raw = message.sandboxArtifactsJson,
+                        targetSessionId = forked.id,
+                        copiedFiles = copiedFiles
+                    )
                 )
             }
             dao.insertSessionWithMessages(forked, forkedMessages)
@@ -286,6 +293,47 @@ class ChatRepository(private val dao: ChatDao) {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun forkSandboxArtifactsJson(
+        raw: String?,
+        targetSessionId: String,
+        copiedFiles: MutableList<File>
+    ): String? {
+        if (raw.isNullOrBlank()) return null
+        val artifacts = SandboxArtifactCodec.decode(raw)
+        if (artifacts.isEmpty()) return raw
+        val safeTargetSession = SandboxWorkspaceManager.sanitizeSessionId(targetSessionId)
+        val marker = "/python_sandbox/workspaces/"
+        var changed = false
+        val updated = artifacts.map { art ->
+            val markerIdx = art.absolutePath.indexOf(marker)
+            if (markerIdx < 0) return@map art
+            val source = File(art.absolutePath)
+            if (!source.isFile) return@map art
+            val baseWorkspacesDir = File(art.absolutePath.substring(0, markerIdx + marker.length))
+            val mgr = SandboxWorkspaceManager(baseWorkspacesDir)
+            val targetWorkspace = mgr.workspaceForSession(safeTargetSession)
+            val relPath = art.relativePath.ifBlank { "output/${art.name}" }
+            val targetFile = runCatching { mgr.resolveSafePath(targetWorkspace, relPath) }.getOrNull()
+                ?: return@map art
+            try {
+                targetFile.parentFile?.mkdirs()
+                if (!targetFile.exists() || targetFile.length() != source.length()) {
+                    source.copyTo(targetFile, overwrite = true)
+                    copiedFiles.add(targetFile)
+                }
+                changed = true
+                art.copy(
+                    absolutePath = targetFile.absolutePath,
+                    sizeBytes = targetFile.length(),
+                    lastModifiedMs = targetFile.lastModified()
+                )
+            } catch (_: Exception) {
+                art
+            }
+        }
+        return if (changed) SandboxArtifactCodec.encode(updated) else raw
     }
 
     private fun canonicalOrSelf(path: String): String =
