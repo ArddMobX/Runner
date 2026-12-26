@@ -13,6 +13,8 @@ import com.runner.app.data.AutomationPolicy
 import com.runner.app.data.McpProtocol
 import com.runner.app.data.McpToolRegistry
 import com.runner.app.data.WebSource
+import com.runner.app.sandbox.SandboxArtifact
+import com.runner.app.sandbox.SandboxTools
 import com.runner.app.util.AppLocale
 import com.runner.app.util.ContactManager
 import com.runner.app.util.CrashReportManager
@@ -1270,6 +1272,83 @@ object ToolDispatcher {
             required = listOf("id")
         ))
 
+        // 18o. sandbox_run_python
+        tools.put(createToolFunction(
+            name = SandboxTools.TOOL_RUN_PYTHON,
+            description = "Выполняет Python 3.12 код во встроенной изолированной песочнице (:sandbox). " +
+                    "Уже доступны библиотеки pillow (PIL), matplotlib (Agg), numpy, openpyxl, pypdf, beautifulsoup4 (bs4), requests, pyyaml, tabulate и вся стандартная библиотека. " +
+                    "В коде предопределены переменные INPUT_DIR (вложения пользователя), WORK_DIR (рабочая папка) и OUTPUT_DIR (итоговые файлы для пользователя).",
+            properties = JSONObject().apply {
+                put("code", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Python-скрипт для выполнения. Итоговые файлы (графики PNG, Excel, PDF, HTML, ZIP) сохраняй в os.path.join(OUTPUT_DIR, 'filename.ext').")
+                })
+                put("timeout_seconds", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Таймаут выполнения в секундах (от 2 до 120, по умолчанию 30).")
+                })
+                put("reset_worker", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "Если true, предварительно перезапускает изолированный процесс :sandbox.")
+                })
+            },
+            required = listOf("code")
+        ))
+
+        // 18p. sandbox_list_files
+        tools.put(createToolFunction(
+            name = SandboxTools.TOOL_LIST_FILES,
+            description = "Показывает список файлов в изолированной папке /workspace текущего чата (input/, work/, output/).",
+            properties = JSONObject().apply {
+                put("subdir", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Какую секцию показать: 'all' (по умолчанию), 'input', 'work' или 'output'.")
+                })
+                put("limit", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Максимум файлов в ответе (по умолчанию 100).")
+                })
+            }
+        ))
+
+        // 18q. sandbox_read_file
+        tools.put(createToolFunction(
+            name = SandboxTools.TOOL_READ_FILE,
+            description = "Читает текстовый файл из /workspace текущего чата (например, input/data.csv, work/script.py, output/result.json).",
+            properties = JSONObject().apply {
+                put("path", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Относительный путь внутри /workspace (например, 'input/data.csv' или 'output/summary.txt').")
+                })
+                put("max_chars", JSONObject().apply {
+                    put("type", "integer")
+                    put("description", "Максимум символов (по умолчанию 16000, максимум 64000).")
+                })
+            },
+            required = listOf("path")
+        ))
+
+        // 18r. sandbox_write_file
+        tools.put(createToolFunction(
+            name = SandboxTools.TOOL_WRITE_FILE,
+            description = "Создает или обновляет текстовый файл в /workspace (в work/ или output/; папка input/ только для чтения).",
+            properties = JSONObject().apply {
+                put("path", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Относительный путь в work/ или output/ (например, 'work/helper.py' или 'output/report.html').")
+                })
+                put("content", JSONObject().apply {
+                    put("type", "string")
+                    put("description", "Текстовое содержимое файла (UTF-8).")
+                })
+                put("append", JSONObject().apply {
+                    put("type", "boolean")
+                    put("description", "Если true, дописывает в конец файла вместо перезаписи.")
+                })
+            },
+            required = listOf("path", "content")
+        ))
+
         // 19. ui_inspect
         tools.put(createToolFunction(
             name = "ui_inspect",
@@ -1524,8 +1603,15 @@ object ToolDispatcher {
         "automation_update",
         "automation_test",
         "automation_toggle",
-        "automation_delete"
+        "automation_delete",
+        SandboxTools.TOOL_RUN_PYTHON,
+        SandboxTools.TOOL_LIST_FILES,
+        SandboxTools.TOOL_READ_FILE,
+        SandboxTools.TOOL_WRITE_FILE
     )
+
+    /** Инструменты изолированной Python-песочницы (работают внутри /workspace без подтверждений). */
+    val SANDBOX_TOOL_NAMES: Set<String> = SandboxTools.TOOL_NAMES
 
     /** Инструменты долговременной памяти о пользователе (обрабатываются в MainViewModel через Room). */
     val MEMORY_TOOL_NAMES: Set<String> = setOf(
@@ -1788,7 +1874,11 @@ object ToolDispatcher {
         /** Источники, найденные веб-инструментами: UI складывает их в сообщение. */
         onWebSources: (List<WebSource>) -> Unit = {},
         /** Готовый Set-of-Mark скриншот (data URL и число бирок) после ui_inspect. */
-        onSomScreenshot: ((dataUrl: String, markedCount: Int) -> Unit)? = null
+        onSomScreenshot: ((dataUrl: String, markedCount: Int) -> Unit)? = null,
+        /** Идентификатор сессии чата для изолированного /workspace песочницы. */
+        sandboxSessionId: String = "default",
+        /** Колбэк для новых/обновленных артефактов из /workspace/output/. */
+        onSandboxArtifacts: (List<SandboxArtifact>) -> Unit = {}
     ): String = withContext(Dispatchers.IO) {
         val cleanToolName = toolName.substringAfterLast(":")
         CrashReportManager.log("Tool", "Вызов: $cleanToolName")
@@ -2008,6 +2098,16 @@ object ToolDispatcher {
                         }
                     }
                 }
+
+                // Встроенная изолированная Python-песочница (:sandbox)
+                in SANDBOX_TOOL_NAMES -> SandboxTools.execute(
+                    toolName = cleanToolName,
+                    args = args,
+                    context = context,
+                    sessionId = sandboxSessionId,
+                    shouldStop = shouldStop,
+                    onOutputArtifacts = onSandboxArtifacts
+                )
 
                 // Live UI automation
                 "ui_inspect" -> {
@@ -5630,6 +5730,18 @@ object ToolDispatcher {
                 val command = args.optString("command", "").trim()
                 if (command.isNotBlank()) "Shizuku: ${compactShellCommand(command)}"
                 else tr("Команда через Shizuku", "Shizuku command")
+            }
+            SandboxTools.TOOL_RUN_PYTHON -> tr("Выполняю Python в песочнице", "Running Python in sandbox")
+            SandboxTools.TOOL_LIST_FILES -> tr("Смотрю файлы в /workspace", "Listing /workspace files")
+            SandboxTools.TOOL_READ_FILE -> {
+                val path = args.optString("path", "").trim()
+                if (path.isNotBlank()) tr("Читаю в песочнице: ${path.take(32)}", "Reading in sandbox: ${path.take(32)}")
+                else tr("Читаю файл в песочнице", "Reading sandbox file")
+            }
+            SandboxTools.TOOL_WRITE_FILE -> {
+                val path = args.optString("path", "").trim()
+                if (path.isNotBlank()) tr("Сохраняю в песочнице: ${path.take(32)}", "Writing in sandbox: ${path.take(32)}")
+                else tr("Сохраняю файл в песочнице", "Writing sandbox file")
             }
             "ui_inspect" -> tr("Анализирую экран", "Inspecting screen")
             "ui_click" -> {

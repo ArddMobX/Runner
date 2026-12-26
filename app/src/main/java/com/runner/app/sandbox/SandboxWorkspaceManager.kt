@@ -162,6 +162,370 @@ class SandboxWorkspaceManager(
             .orEmpty()
     }
 
+    data class StagedInputFile(
+        val relativePath: String,
+        val name: String,
+        val sizeBytes: Long,
+        val mimeType: String
+    )
+
+    data class WorkspaceFileEntry(
+        val section: String,
+        val relativePath: String,
+        val name: String,
+        val sizeBytes: Long,
+        val mimeType: String
+    )
+
+    sealed class ReadFileOutcome {
+        data class Text(
+            val relativePath: String,
+            val content: String,
+            val totalChars: Int,
+            val truncated: Boolean,
+            val sizeBytes: Long
+        ) : ReadFileOutcome()
+
+        data class Binary(
+            val relativePath: String,
+            val sizeBytes: Long,
+            val mimeType: String
+        ) : ReadFileOutcome()
+
+        data class Error(val message: String) : ReadFileOutcome()
+    }
+
+    sealed class WriteFileOutcome {
+        data class Written(
+            val relativePath: String,
+            val sizeBytes: Long,
+            val appended: Boolean
+        ) : WriteFileOutcome()
+
+        data class Error(val message: String) : WriteFileOutcome()
+    }
+
+    /**
+     * Копирует локальный файл вложения пользователя в /workspace/input/ с защитой от
+     * коллизий имен и ограничением размера.
+     */
+    fun stageLocalFile(
+        workspace: SandboxWorkspaceLayout,
+        sourceFile: File,
+        preferredName: String,
+        maxFileBytes: Long = MAX_STAGED_FILE_BYTES
+    ): StagedInputFile? {
+        if (!sourceFile.isFile || !sourceFile.canRead()) return null
+        val size = sourceFile.length()
+        if (size <= 0L || size > maxFileBytes) return null
+        val safeName = sanitizeFileName(preferredName.ifBlank { sourceFile.name })
+        val target = resolveUniqueInputFile(workspace.inputDir, safeName, sourceFile)
+        if (!target.exists()) {
+            sourceFile.inputStream().use { input ->
+                target.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 16 * 1024)
+                }
+            }
+        }
+        return StagedInputFile(
+            relativePath = "input/${target.name}",
+            name = target.name,
+            sizeBytes = target.length(),
+            mimeType = guessMimeType(target.name)
+        )
+    }
+
+    /**
+     * Копирует поток вложения (например, из content:// URI) в /workspace/input/ с лимитом размера.
+     */
+    fun stageStream(
+        workspace: SandboxWorkspaceLayout,
+        inputStream: java.io.InputStream,
+        preferredName: String,
+        maxFileBytes: Long = MAX_STAGED_FILE_BYTES
+    ): StagedInputFile? {
+        val safeName = sanitizeFileName(preferredName)
+        val tempFile = File(workspace.tmpDir, "stage_${System.nanoTime()}.part")
+        try {
+            var total = 0L
+            val buf = ByteArray(16 * 1024)
+            tempFile.outputStream().use { out ->
+                while (true) {
+                    val n = inputStream.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxFileBytes) {
+                        return null
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            if (total <= 0L) return null
+            val target = resolveUniqueInputFile(workspace.inputDir, safeName, tempFile)
+            if (!target.exists()) {
+                if (!tempFile.renameTo(target)) {
+                    tempFile.copyTo(target, overwrite = true)
+                }
+            }
+            return StagedInputFile(
+                relativePath = "input/${target.name}",
+                name = target.name,
+                sizeBytes = target.length(),
+                mimeType = guessMimeType(target.name)
+            )
+        } finally {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+        }
+    }
+
+    /**
+     * Безопасно читает текстовый файл внутри /workspace (input/, work/, output/).
+     */
+    fun readTextFile(
+        workspace: SandboxWorkspaceLayout,
+        relativePath: String,
+        maxChars: Int = DEFAULT_READ_MAX_CHARS
+    ): ReadFileOutcome {
+        val target = try {
+            resolveSafePath(workspace, relativePath)
+        } catch (e: IOException) {
+            return ReadFileOutcome.Error(e.message ?: "Invalid workspace path")
+        }
+        if (!target.exists()) {
+            return ReadFileOutcome.Error("File not found in workspace: $relativePath")
+        }
+        if (target.isDirectory) {
+            return ReadFileOutcome.Error("Path is a directory, use sandbox_list_files: $relativePath")
+        }
+        val relNormalized = workspace.rootDir.canonicalFile.toPath()
+            .relativize(target.canonicalFile.toPath())
+            .toString()
+            .replace('\\', '/')
+        val sizeBytes = target.length()
+        if (looksBinary(target)) {
+            return ReadFileOutcome.Binary(
+                relativePath = relNormalized,
+                sizeBytes = sizeBytes,
+                mimeType = guessMimeType(target.name)
+            )
+        }
+        val limit = maxChars.coerceIn(512, MAX_READ_CHARS)
+        val sb = StringBuilder()
+        var totalChars = 0
+        var truncated = false
+        target.bufferedReader(Charsets.UTF_8).use { reader ->
+            val buf = CharArray(4096)
+            while (true) {
+                val n = reader.read(buf)
+                if (n < 0) break
+                totalChars += n
+                val remaining = limit - sb.length
+                if (remaining > 0) {
+                    val take = minOf(n, remaining)
+                    sb.append(buf, 0, take)
+                    if (take < n) truncated = true
+                } else {
+                    truncated = true
+                }
+            }
+        }
+        return ReadFileOutcome.Text(
+            relativePath = relNormalized,
+            content = sb.toString(),
+            totalChars = totalChars,
+            truncated = truncated,
+            sizeBytes = sizeBytes
+        )
+    }
+
+    /**
+     * Безопасно записывает текстовый файл в work/ или output/.
+     * Папка input/ защищена от записи (в ней лежат исходные вложения пользователя),
+     * а пути без префикса автоматически кладутся в work/.
+     */
+    fun writeTextFile(
+        workspace: SandboxWorkspaceLayout,
+        relativePath: String,
+        content: String,
+        append: Boolean = false,
+        maxBytes: Int = MAX_WRITE_BYTES
+    ): WriteFileOutcome {
+        val rawBytes = content.toByteArray(Charsets.UTF_8)
+        if (rawBytes.size > maxBytes) {
+            return WriteFileOutcome.Error(
+                "Content size (${rawBytes.size} bytes) exceeds sandbox_write_file limit ($maxBytes bytes)"
+            )
+        }
+        val clean = relativePath.replace('\\', '/').trim()
+        if (clean.isEmpty() || clean.startsWith("/") || clean.contains('\u0000')) {
+            return WriteFileOutcome.Error("Use a relative path under work/ or output/ (for example, work/script.py or output/report.html)")
+        }
+        val firstSegment = clean.substringBefore('/')
+        if (firstSegment == "input" || firstSegment == "tmp") {
+            return WriteFileOutcome.Error("Directory '$firstSegment/' is read-only for sandbox_write_file; write to work/ or output/")
+        }
+        val effectiveRel = if (firstSegment == "work" || firstSegment == "output") {
+            clean
+        } else {
+            "work/$clean"
+        }
+        val target = try {
+            resolveSafePath(workspace, effectiveRel)
+        } catch (e: IOException) {
+            return WriteFileOutcome.Error(e.message ?: "Invalid workspace path")
+        }
+        val parent = target.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            return WriteFileOutcome.Error("Failed to create parent directory for $effectiveRel")
+        }
+        if (target.isDirectory) {
+            return WriteFileOutcome.Error("Cannot overwrite directory: $effectiveRel")
+        }
+        try {
+            if (append && target.exists()) {
+                if (target.length() + rawBytes.size > maxBytes) {
+                    return WriteFileOutcome.Error("Resulting file size exceeds $maxBytes bytes limit")
+                }
+                target.appendBytes(rawBytes)
+            } else {
+                target.writeBytes(rawBytes)
+            }
+        } catch (e: Exception) {
+            return WriteFileOutcome.Error("Write failed: ${e.message}")
+        }
+        val relNormalized = workspace.rootDir.canonicalFile.toPath()
+            .relativize(target.canonicalFile.toPath())
+            .toString()
+            .replace('\\', '/')
+        return WriteFileOutcome.Written(
+            relativePath = relNormalized,
+            sizeBytes = target.length(),
+            appended = append
+        )
+    }
+
+    /**
+     * Список файлов в /workspace по секциям input, work, output (без служебной tmp).
+     */
+    fun listWorkspaceFiles(
+        workspace: SandboxWorkspaceLayout,
+        subdir: String = "all",
+        limit: Int = 100
+    ): List<WorkspaceFileEntry> {
+        val sections = when (subdir.trim().lowercase(Locale.US)) {
+            "input" -> listOf("input" to workspace.inputDir)
+            "work" -> listOf("work" to workspace.workDir)
+            "output" -> listOf("output" to workspace.outputDir)
+            else -> listOf(
+                "input" to workspace.inputDir,
+                "work" to workspace.workDir,
+                "output" to workspace.outputDir
+            )
+        }
+        val entries = mutableListOf<WorkspaceFileEntry>()
+        val maxItems = limit.coerceIn(1, 300)
+        for ((sectionName, dir) in sections) {
+            if (!dir.isDirectory) continue
+            val sectionRoot = dir.canonicalFile.toPath()
+            val sectionFiles = mutableListOf<WorkspaceFileEntry>()
+            walkRegularFiles(sectionRoot) { path ->
+                val rel = sectionRoot.relativize(path).toString().replace('\\', '/')
+                val file = path.toFile()
+                val size = runCatching { Files.size(path) }.getOrDefault(0L)
+                sectionFiles.add(
+                    WorkspaceFileEntry(
+                        section = sectionName,
+                        relativePath = "$sectionName/$rel",
+                        name = file.name,
+                        sizeBytes = size,
+                        mimeType = guessMimeType(file.name)
+                    )
+                )
+            }
+            sectionFiles.sortBy { it.relativePath }
+            for (item in sectionFiles) {
+                if (entries.size >= maxItems) return entries
+                entries.add(item)
+            }
+        }
+        return entries
+    }
+
+    private fun resolveUniqueInputFile(inputDir: File, safeName: String, sourceFile: File): File {
+        val dot = safeName.lastIndexOf('.')
+        val stem = if (dot > 0) safeName.substring(0, dot) else safeName
+        val ext = if (dot > 0) safeName.substring(dot) else ""
+
+        var candidate = File(inputDir, safeName)
+        var suffix = 2
+        while (candidate.exists()) {
+            if (candidate.isFile && filesIdentical(candidate, sourceFile)) {
+                return candidate
+            }
+            candidate = File(inputDir, "${stem}_${suffix}$ext")
+            suffix++
+            if (suffix > 99) break
+        }
+        return candidate
+    }
+
+    private fun filesIdentical(a: File, b: File): Boolean {
+        if (a.length() != b.length()) return false
+        val len = a.length()
+        if (len > 4 * 1024 * 1024L) {
+            // Для крупных файлов сверяем размер + первые/последние 4 КБ.
+            return sampleHeadTailEqual(a, b)
+        }
+        a.inputStream().buffered().use { ia ->
+            b.inputStream().buffered().use { ib ->
+                val ba = ByteArray(8192)
+                val bb = ByteArray(8192)
+                while (true) {
+                    val na = ia.read(ba)
+                    val nb = ib.read(bb)
+                    if (na != nb) return false
+                    if (na < 0) return true
+                    for (i in 0 until na) {
+                        if (ba[i] != bb[i]) return false
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sampleHeadTailEqual(a: File, b: File): Boolean {
+        val sample = 4096
+        val headA = ByteArray(sample)
+        val headB = ByteArray(sample)
+        val tailA = ByteArray(sample)
+        val tailB = ByteArray(sample)
+        java.io.RandomAccessFile(a, "r").use { ra ->
+            ra.readFully(headA)
+            ra.seek((a.length() - sample).coerceAtLeast(0L))
+            ra.readFully(tailA)
+        }
+        java.io.RandomAccessFile(b, "r").use { rb ->
+            rb.readFully(headB)
+            rb.seek((b.length() - sample).coerceAtLeast(0L))
+            rb.readFully(tailB)
+        }
+        return headA.contentEquals(headB) && tailA.contentEquals(tailB)
+    }
+
+    private fun looksBinary(file: File): Boolean {
+        val probeSize = minOf(file.length(), 4096L).toInt()
+        if (probeSize <= 0) return false
+        val buf = ByteArray(probeSize)
+        val read = file.inputStream().use { it.read(buf) }
+        if (read <= 0) return false
+        for (i in 0 until read) {
+            if (buf[i] == 0.toByte()) return true
+        }
+        return false
+    }
+
     fun totalStorageBytes(): Long {
         if (!baseDir.isDirectory) return 0L
         var total = 0L
@@ -202,13 +566,35 @@ class SandboxWorkspaceManager(
     }
 
     companion object {
+        const val MAX_STAGED_FILE_BYTES = 25L * 1024L * 1024L
+        const val DEFAULT_READ_MAX_CHARS = 16_000
+        const val MAX_READ_CHARS = 64_000
+        const val MAX_WRITE_BYTES = 512 * 1024
+
         private val INVALID_SESSION_CHARS = Regex("[^A-Za-z0-9_-]")
+        private val INVALID_FILENAME_CHARS = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
 
         fun sanitizeSessionId(raw: String): String {
             val cleaned = INVALID_SESSION_CHARS.replace(raw.trim(), "_")
                 .trim('_')
                 .take(64)
             return cleaned.ifEmpty { "default" }
+        }
+
+        fun sanitizeFileName(raw: String): String {
+            val base = raw.replace('\\', '/').substringAfterLast('/').trim()
+            val cleaned = INVALID_FILENAME_CHARS.replace(base, "_")
+                .replace("..", "_")
+                .trim('.', ' ')
+            if (cleaned.isEmpty()) return "file.bin"
+            if (cleaned.length <= 80) return cleaned
+            val dot = cleaned.lastIndexOf('.')
+            return if (dot > 0 && cleaned.length - dot <= 12) {
+                val ext = cleaned.substring(dot)
+                cleaned.substring(0, 80 - ext.length) + ext
+            } else {
+                cleaned.take(80)
+            }
         }
 
         fun guessMimeType(fileName: String): String {

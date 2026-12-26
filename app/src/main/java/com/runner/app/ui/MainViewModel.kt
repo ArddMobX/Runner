@@ -63,6 +63,9 @@ import com.runner.app.data.McpServerConfig
 import com.runner.app.data.McpServerStore
 import com.runner.app.data.McpToolRegistry
 import com.runner.app.data.MemoryCategory
+import com.runner.app.sandbox.PythonSandboxClient
+import com.runner.app.sandbox.SandboxTools
+import com.runner.app.sandbox.SandboxWorkspaceManager
 import com.runner.app.data.MemorySavedBanner
 import com.runner.app.data.ModelCatalog
 import com.runner.app.data.UiMacro
@@ -842,7 +845,9 @@ private val UNTRUSTED_OUTPUT_TOOLS: Set<String> = setOf(
     "web_fetch",
     "termux_run",
     "shizuku_run",
-    "calendar_list_events"
+    "calendar_list_events",
+    SandboxTools.TOOL_RUN_PYTHON,
+    SandboxTools.TOOL_READ_FILE
 )
 
 /**
@@ -2379,6 +2384,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sessionSwitchLock.withLock {
                 if (_isRunning.value && _currentSessionId.value == sessionId) return@withLock
                 repository.deleteSession(sessionId)
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        SandboxWorkspaceManager(getApplication<Application>()).clearSession(sessionId)
+                    }
+                }
                 if (_currentSessionId.value == sessionId) {
                     val remaining = repository.observeSessions().first()
                     val next = remaining.firstOrNull() ?: repository.createSession()
@@ -5002,8 +5012,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         voiceManager.stopSpeaking()
         LiveAgentManager.stop(tr("Остановлено пользователем", "Stopped by user"))
         viewModelScope.launch { releaseVirtualDisplayIfActive() }
-        // Обрыв текущего HTTP-запроса.
+        // Обрыв текущего HTTP-запроса и активного Python-скрипта в :sandbox.
         apiClient.cancelActive()
+        PythonSandboxClient.getInstance(getApplication()).cancelIfRunning()
         // Корутину хода намеренно НЕ отменяем. Отмена может прервать запись
         // ответа инструмента в историю, а assistant с tool_calls без ответа
         // провайдер отклоняет. Вместо этого флаг stopRequested проверяется в
@@ -5179,8 +5190,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                val stagedInputs = if (finalAttachments.isEmpty() && cachedImagePaths.isEmpty()) {
+                    emptyList()
+                } else {
+                    withContext(Dispatchers.IO) {
+                        SandboxTools.stageAttachmentsForSession(
+                            context = getApplication(),
+                            sessionId = sessionId,
+                            attachments = finalAttachments,
+                            cachedImagePaths = cachedImagePaths
+                        )
+                    }
+                }
                 val fileContext = buildAttachmentContext(preparedFiles)
-                val modelText = withAttachmentContext(effectiveText, fileContext)
+                val sandboxInputNote = SandboxTools.formatStagedAttachmentsNote(stagedInputs)
+                val combinedAttachmentContext = listOf(fileContext, sandboxInputNote)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
+                val modelText = withAttachmentContext(effectiveText, combinedAttachmentContext)
 
                 repository.saveMessage(
                     MessageEntity(
@@ -6918,7 +6945,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             termuxEnabled = _settings.value.termuxEnabled,
             shizukuEnabled = _settings.value.shizukuEnabled,
             shouldStop = { stopRequested },
-            onWebSources = onWebSources
+            onWebSources = onWebSources,
+            sandboxSessionId = _currentSessionId.value ?: "default"
         )
     }
 
@@ -7328,7 +7356,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     shizukuEnabled = _settings.value.shizukuEnabled,
                     shouldStop = { stopRequested },
                     onWebSources = { webSources += it },
-                    onSomScreenshot = onSomScreenshot
+                    onSomScreenshot = onSomScreenshot,
+                    sandboxSessionId = sessionId
                 )
             }
             toolDurationMs = System.currentTimeMillis() - startedAt
@@ -7718,6 +7747,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!_settings.value.liveModeEnabled) {
             content = content.trimEnd() + "\n\n" + WebAppRuntimePolicy.SYSTEM_PROMPT_GUIDANCE
+            content = content.trimEnd() + "\n\n" + SandboxTools.SYSTEM_PROMPT_GUIDANCE
         }
         val mcpNote = McpToolRegistry.systemPromptNote()
         if (mcpNote.isNotBlank()) {
@@ -7794,6 +7824,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "запрещены"
                 }
             )
+            appendLine("- Python-песочница: встроенная (Python 3.12 в :sandbox, sandbox_run_python / sandbox_* готовы из коробки)")
             appendLine("- Termux: $termuxStatus")
             appendLine("- Shizuku: $shizukuStatus")
             appendLine("- Спецвозможности: ${if (hasAccessibility) "включены" else "выключены"}")

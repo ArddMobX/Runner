@@ -52,6 +52,9 @@ class PythonSandboxClient(
     @Volatile
     private var pendingBind: CompletableDeferred<ISandboxWorker>? = null
 
+    @Volatile
+    private var isExecuting: Boolean = false
+
     suspend fun inspectStatus(): PythonSandboxStatus = withContext(Dispatchers.IO) {
         val mainPid = Process.myPid()
         val sessions = workspaceManager.listSessionIds()
@@ -150,6 +153,7 @@ class PythonSandboxClient(
                 )
             }
 
+            isExecuting = true
             try {
                 val rawResponse = coroutineScope {
                     val callDeferred = async(Dispatchers.IO) {
@@ -203,7 +207,7 @@ class PythonSandboxClient(
                     stderr = "",
                     durationMs = System.currentTimeMillis() - startMs,
                     workerRestarted = true,
-                    errorMessage = "Sandbox process terminated unexpectedly (e.g. out of memory) and will restart on next run"
+                    errorMessage = "Sandbox process was stopped or terminated and will restart on next run"
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -215,12 +219,24 @@ class PythonSandboxClient(
                     durationMs = System.currentTimeMillis() - startMs,
                     errorMessage = "${e.javaClass.simpleName}: ${e.message}"
                 )
+            } finally {
+                isExecuting = false
             }
         }
     }
 
     /**
-     * Принудительно завершает процесс :sandbox (например, при нажатии кнопки «Стоп» или сбросе).
+     * Немедленно прерывает только активно выполняющийся Python-скрипт (кнопка «Стоп» в чате),
+     * не трогая простаивающий процесс :sandbox.
+     */
+    fun cancelIfRunning() {
+        if (isExecuting) {
+            killAndResetWorker(workerPid)
+        }
+    }
+
+    /**
+     * Принудительно завершает процесс :sandbox (например, при ручном перезапуске).
      */
     fun forceRestartWorker() {
         killAndResetWorker(workerPid)
