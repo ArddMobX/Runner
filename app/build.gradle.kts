@@ -158,6 +158,19 @@ android {
     }
 
     packaging {
+        // Распаковка нативных .so в nativeLibraryDir обязательна для Linux-песочницы:
+        // на targetSdk >= 29 Android разрешает execve только оттуда (W^X / SELinux).
+        // Бинарники PRoot уже очищены и выровнены по 16 КБ; исключаем их из NDK strip,
+        // чтобы strip не повредил автономный ELF-загрузчик libproot-loader.so.
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += setOf(
+                "**/libproot.so",
+                "**/libproot-loader.so",
+                "**/libtalloc.so",
+                "**/libandroid-shmem.so"
+            )
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

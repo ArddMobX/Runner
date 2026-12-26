@@ -23,3 +23,25 @@
 
 The icons are used as Android VectorDrawables, converted from the official
 Material Symbols Rounded set. Only the icons used by the app are included.
+
+## PRoot (Termux fork)
+
+- Files: `app/src/main/jniLibs/*/libproot.so`, `app/src/main/jniLibs/*/libproot-loader.so`
+- Source: https://github.com/termux/proot (Termux package `proot` 5.1.107.105)
+- License: GNU General Public License v2.0 or later (GPL-2.0-or-later)
+- Copyright: PRoot Authors and Termux Contributors
+
+## talloc
+
+- Files: `app/src/main/jniLibs/*/libtalloc.so`
+- Source: https://talloc.samba.org/ (Termux package `libtalloc` 2.6.0)
+- License: GNU Lesser General Public License v3.0 or later (LGPL-3.0-or-later)
+- Copyright: Andrew Tridgell and Samba Team
+
+## libandroid-shmem
+
+- Files: `app/src/main/jniLibs/*/libandroid-shmem.so`
+- Source: https://github.com/termux/libandroid-shmem (Termux package `libandroid-shmem` 0.7)
+- License: BSD 3-Clause License
+- Copyright: Sergii Pylypenko, Fredrik Fornwall
+

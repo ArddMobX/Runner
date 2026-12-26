@@ -162,6 +162,11 @@ data class AppSettings(
      */
     val shizukuEnabled: Boolean = false,
     /**
+     * Отключать seccomp-ускоритель PRoot (PROOT_NO_SECCOMP=1) для совместимости
+     * с ядрами устройств, на которых seccomp-фильтр PRoot вызывает SIGSYS.
+     */
+    val sandboxDisableSeccomp: Boolean = false,
+    /**
      * Разрешить shell-командам запуск от root (`su`).
      *
      * Отдельный тумблер: root обходит и песочницу путей, и права приложения,
@@ -719,6 +724,7 @@ class SettingsStore(context: Context) {
             shellNoConfirm = prefs.getBoolean(KEY_SHELL_NO_CONFIRM, false),
             termuxEnabled = prefs.getBoolean(KEY_TERMUX_ENABLED, false),
             shizukuEnabled = prefs.getBoolean(KEY_SHIZUKU_ENABLED, false),
+            sandboxDisableSeccomp = prefs.getBoolean(KEY_SANDBOX_DISABLE_SECCOMP, false),
             allowRootShell = prefs.getBoolean(KEY_ALLOW_ROOT_SHELL, false),
             contextBudgetChars = prefs.getInt(KEY_CONTEXT_BUDGET, AppSettings.DEFAULT_CONTEXT_BUDGET),
             trashRetentionDays = prefs.getInt(
@@ -824,6 +830,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_SHELL_NO_CONFIRM, settings.shellNoConfirm)
             .putBoolean(KEY_TERMUX_ENABLED, settings.termuxEnabled)
             .putBoolean(KEY_SHIZUKU_ENABLED, settings.shizukuEnabled)
+            .putBoolean(KEY_SANDBOX_DISABLE_SECCOMP, settings.sandboxDisableSeccomp)
             .putBoolean(KEY_ALLOW_ROOT_SHELL, settings.allowRootShell)
             .putInt(KEY_CONTEXT_BUDGET, settings.contextBudgetChars)
             .putInt(KEY_TRASH_RETENTION_DAYS, settings.trashRetentionDays)
@@ -947,6 +954,7 @@ class SettingsStore(context: Context) {
         const val KEY_SHELL_NO_CONFIRM = "shell_no_confirm"
         const val KEY_TERMUX_ENABLED = "termux_enabled"
         const val KEY_SHIZUKU_ENABLED = "shizuku_enabled"
+        const val KEY_SANDBOX_DISABLE_SECCOMP = "sandbox_disable_seccomp"
         const val KEY_ALLOW_ROOT_SHELL = "allow_root_shell"
         const val KEY_CONTEXT_BUDGET = "context_budget_chars"
         const val KEY_TRASH_RETENTION_DAYS = "trash_retention_days"
