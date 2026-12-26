@@ -39,6 +39,52 @@ object AutomationPolicy {
     internal const val TEMPLATE_VAR_PATTERN = """\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}"""
     private val TEMPLATE_VAR_REGEX = Regex(TEMPLATE_VAR_PATTERN)
 
+    /** Короткая подсказка для обычных чатов, чтобы агент умел собирать правила по просьбе пользователя. */
+    val COMPACT_CHAT_GUIDANCE: String =
+        "АВТОМАТИЗАЦИИ (/auto): если пользователь просит настроить, изменить, проверить или отключить фоновое правило " +
+            "(расписание, интервал, зарядка, батарея, Wi-Fi, Bluetooth, уведомления, открытие приложения, разблокировка), " +
+            "не отправляй его настраивать вручную. Используй `automation_context` (узнать пакеты приложений, Bluetooth, макросы, MCP и разрешения) " +
+            "и `automation_create` / `automation_update` / `automation_test` / `automation_toggle`."
+
+    /**
+     * Сфокусированный системный промпт для сессии конструктора правил автоматизации.
+     * Передаёт текущий список правил и статусы разрешений, чтобы агент не плодил дубли
+     * и сразу подбирал рабочую конфигурацию.
+     */
+    fun buildBuilderSystemPrompt(
+        rules: List<AutomationRule>,
+        flags: PermissionFlags
+    ): String = buildString {
+        appendLine("РЕЖИМ КОНСТРУКТОРА АВТОМАТИЗАЦИЙ (/auto):")
+        appendLine("Пользователь перешёл из раздела Автоматизации, чтобы настроить или изменить правило словами.")
+        appendLine()
+        appendLine("Как работать в этом режиме:")
+        appendLine("1. Если вводных достаточно (понятно, когда запускать и что делать), сразу собирай правило и вызывай `automation_create` (или `automation_update` для правки) без лишних вопросов.")
+        appendLine("2. Задавай максимум 1 короткий уточняющий вопрос только если без него нельзя собрать рабочее правило (например, неясно время или нужно выбрать одно из нескольких устройств/приложений).")
+        appendLine("3. Если пользователь упомянул приложение, Bluetooth-устройство, UI-макрос или MCP-инструмент, сначала вызови `automation_context` (с `app_query` для приложений), чтобы подставить точный пакет или имя, а не угадывать.")
+        appendLine("4. По умолчанию собирай правило на локальных действиях без траты токенов (`device_setting`, `notify`, `speak_tts`, `open_app`, `open_url`, `media_control`, `wait_delay`, `append_file`, `http_request`, `run_macro`, `call_mcp_tool`). Действие `ai_prompt` используй только когда действительно нужна нейросеть (сводки, анализ, классификация).")
+        appendLine("5. После сохранения коротко резюмируй правило, предупреди о недостающих разрешениях (если инструмент их вернул) и предложи сразу проверить правило через `automation_test` или подправить параметры через `automation_update`.")
+        appendLine()
+        fun flag(ok: Boolean) = if (ok) "ВКЛ" else "ВЫКЛ"
+        appendLine("Текущие разрешения устройства:")
+        appendLine("- Без ограничений батареи: ${flag(flags.ignoringBatteryOptimizations)}")
+        appendLine("- Точные будильники: ${flag(flags.canScheduleExactAlarms)}")
+        appendLine("- Показ уведомлений: ${flag(flags.notificationsAllowed)}")
+        appendLine("- Доступ к уведомлениям: ${flag(flags.notificationListenerEnabled)}")
+        appendLine("- Спецвозможности: ${flag(flags.accessibilityEnabled)}")
+        appendLine("- Bluetooth-устройства: ${flag(flags.bluetoothConnectGranted)}")
+        appendLine()
+        if (rules.isEmpty()) {
+            append("Существующих правил пока нет.")
+        } else {
+            appendLine("Существующие правила (${rules.size}, не создавай дубли без просьбы):")
+            rules.take(15).forEach { r ->
+                val state = if (r.enabled) "ВКЛ" else "ВЫКЛ"
+                appendLine("- [${r.id.take(8)}] «${r.name}» ($state) | ${formatTriggerShort(r.trigger)}")
+            }
+        }
+    }.trimEnd()
+
     /**
      * Проверяет, подходит ли событие [event] под триггер правила [rule].
      */

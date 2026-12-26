@@ -288,6 +288,7 @@ fun ChatScreen(
     val activeUtteranceId by viewModel.activeUtteranceId.collectAsState()
     val queuedMessages by viewModel.queuedMessages.collectAsState()
     val recentMemoryBanner by viewModel.recentMemoryBanner.collectAsState()
+    val isAutomationBuilderMode by viewModel.isAutomationBuilderMode.collectAsState()
     val contextUsage by viewModel.contextUsage.collectAsState()
     val context = LocalContext.current
     // Журнал нужен в шапке: кнопка «Отменить последнее» показывает самую свежую
@@ -1446,6 +1447,58 @@ fun ChatScreen(
                         }
                     }
                 }
+                AnimatedVisibility(
+                    visible = isAutomationBuilderMode && !appSettings.liveModeEnabled,
+                    enter = MotionTokens.expandSectionEnter(),
+                    exit = MotionTokens.expandSectionExit()
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RunnerShapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = RunnerIcons.Schedule,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = tr(
+                                    "Конструктор правил · агент соберёт автоматизацию по описанию",
+                                    "Rule builder · agent configures automations from your prompt"
+                                ),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontSize = TypeScale.caption,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RunnerShapes.pill,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                onClick = { viewModel.exitAutomationBuilderMode() }
+                            ) {
+                                Text(
+                                    text = tr("Выйти", "Exit"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = TypeScale.micro,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 AnimatedContent(
                     targetState = isEmptyChat,
                     transitionSpec = { MotionTokens.contentSwapTransition() },
@@ -1453,7 +1506,12 @@ fun ChatScreen(
                     label = "chat_empty_vs_feed"
                 ) { empty ->
                 if (empty) {
-                    if (appSettings.chatClassicLook) {
+                    if (isAutomationBuilderMode) {
+                        AutomationBuilderEmptyState(
+                            onSuggestion = { inputState.setText(it) },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (appSettings.chatClassicLook) {
                         ClassicEmptyChatState(
                             settings = appSettings,
                             sessionId = currentSessionId,
@@ -2402,6 +2460,108 @@ private fun EmptyChatState(
             }
             Spacer(modifier = Modifier.height(10.dp))
         }
+    }
+}
+
+@Composable
+private fun AutomationBuilderEmptyState(
+    onSuggestion: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val builderSuggestions = listOf(
+        EmptyStateSuggestion(
+            icon = RunnerIcons.Schedule,
+            title = tr("Ночной режим", "Night mode"),
+            prompt = tr(
+                "Каждый день в 23:00 ставь яркость на 15% и включай Не беспокоить",
+                "Every day at 23:00 set brightness to 15% and turn on Do Not Disturb"
+            )
+        ),
+        EmptyStateSuggestion(
+            icon = RunnerIcons.GraphicEq,
+            title = tr("В машине по BT", "Car Bluetooth"),
+            prompt = tr(
+                "Когда подключаюсь к Bluetooth в машине, ставь громкость медиа на 80% и открывай навигатор",
+                "When my car Bluetooth connects, set media volume to 80% and open navigation"
+            )
+        ),
+        EmptyStateSuggestion(
+            icon = RunnerIcons.ChatBubble,
+            title = tr("Важные пуши", "Urgent alerts"),
+            prompt = tr(
+                "Если приходит уведомление из Telegram со словами срочно или код, озвучивай его вслух",
+                "When a Telegram notification contains urgent or code, read it aloud"
+            )
+        ),
+        EmptyStateSuggestion(
+            icon = RunnerIcons.Lightbulb,
+            title = tr("Утренний план", "Morning briefing"),
+            prompt = tr(
+                "Каждый будний день в 8:30 проверяй мой календарь и присылай короткий план дня",
+                "Every weekday at 8:30 check my calendar and send a short daily summary"
+            )
+        )
+    )
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(modifier = Modifier.weight(1f))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = tr("КОНСТРУКТОР ПРАВИЛ", "RULE BUILDER"),
+                fontFamily = GoogleSans,
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 3.sp
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = tr("Что автоматизируем?", "What should we automate?"),
+                fontFamily = GoogleSansDisplay,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.4).sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = tr(
+                    "Опиши правило словами или голосом: когда запускать и что делать. Агент сам подберёт настройки.",
+                    "Describe the rule by text or voice: when it runs and what it does. The agent will configure it."
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = TypeScale.body,
+                lineHeight = 20.sp,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(builderSuggestions, key = { "auto_builder_" + it.title }) { suggestion ->
+                EmptyStateChip(
+                    suggestion = suggestion,
+                    onClick = { onSuggestion(suggestion.prompt) }
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
     }
 }
 

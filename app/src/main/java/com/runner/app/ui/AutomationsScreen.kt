@@ -40,6 +40,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -121,7 +122,10 @@ private const val MAX_IMPORT_BYTES = 1_048_576
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AutomationsScreen(viewModel: MainViewModel) {
+fun AutomationsScreen(
+    viewModel: MainViewModel,
+    onOpenBuilderChat: () -> Unit = {}
+) {
     val rules by viewModel.automationRules.collectAsState()
     val logs by viewModel.automationLogs.collectAsState()
     val testingIds by viewModel.automationTestingIds.collectAsState()
@@ -365,6 +369,31 @@ fun AutomationsScreen(viewModel: MainViewModel) {
 
             Button(
                 onClick = {
+                    val started = viewModel.startAutomationBuilderSession()
+                    if (started) {
+                        onOpenBuilderChat()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            tr("Дождитесь завершения текущего ответа агента", "Wait for the current agent response to finish"),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                shape = RunnerShapes.pill,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = RunnerIcons.SmartToy,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(Spacing.sm))
+                Text(tr("Создать с агентом", "Create with agent"))
+            }
+
+            FilledTonalButton(
+                onClick = {
                     editingRule = null
                     showEditor = true
                 },
@@ -377,7 +406,7 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(Spacing.sm))
-                Text(tr("Создать правило", "Create rule"))
+                Text(tr("Создать вручную", "Create manually"))
             }
 
             Row(
@@ -519,8 +548,8 @@ fun AutomationsScreen(viewModel: MainViewModel) {
                         Spacer(modifier = Modifier.height(Spacing.xs))
                         Text(
                             text = tr(
-                                "Выберите шаблон сверху или нажмите «Создать правило». Любое правило можно сразу проверить кнопкой «Тест».",
-                                "Pick a template above or tap \"Create rule\". Any rule can be checked right away with Test."
+                                "Нажмите «Создать с агентом», выберите шаблон сверху или настройте правило вручную. Любое правило можно проверить кнопкой «Тест».",
+                                "Tap \"Create with agent\", pick a template above, or configure a rule manually. Any rule can be checked right away with Test."
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.caption,

@@ -935,4 +935,37 @@ class AutomationPolicyTest {
         val appWarnings = AutomationPolicy.detectMissingPermissions(appMacroRule, allOff)
         assertEquals(2, appWarnings.size) // accessibility (reported once) + battery
     }
+
+    @Test
+    fun buildBuilderSystemPrompt_includesPermissionsRulesAndGuidance() {
+        val rule = AutomationRule(
+            id = "abc12345-rule",
+            name = "Ночной режим",
+            enabled = true,
+            trigger = AutomationTrigger(type = AutomationTriggerType.SCHEDULE, hour = 23, minute = 0),
+            actions = listOf(
+                AutomationAction(type = AutomationActionType.DEVICE_SETTING, settingKey = "dnd", settingValue = "priority")
+            )
+        )
+        val flags = AutomationPolicy.PermissionFlags(
+            ignoringBatteryOptimizations = true,
+            canScheduleExactAlarms = true,
+            notificationsAllowed = true,
+            notificationListenerEnabled = false,
+            accessibilityEnabled = true,
+            bluetoothConnectGranted = false
+        )
+
+        val prompt = AutomationPolicy.buildBuilderSystemPrompt(listOf(rule), flags)
+        assertTrue(prompt.contains("automation_context"))
+        assertTrue(prompt.contains("automation_create"))
+        assertTrue(prompt.contains("automation_update"))
+        assertTrue(prompt.contains("automation_test"))
+        assertTrue(prompt.contains("[abc12345]"))
+        assertTrue(prompt.contains("Ночной режим"))
+        assertTrue(prompt.contains("Доступ к уведомлениям: ВЫКЛ"))
+        assertTrue(prompt.contains("Спецвозможности: ВКЛ"))
+        assertTrue(AutomationPolicy.COMPACT_CHAT_GUIDANCE.contains("automation_context"))
+        assertTrue(AutomationPolicy.COMPACT_CHAT_GUIDANCE.contains("automation_create"))
+    }
 }

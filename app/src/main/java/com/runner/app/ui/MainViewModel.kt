@@ -1143,6 +1143,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val automationQuickTileRuleId: StateFlow<String?> = automationStore.quickTileRuleId
     private val _automationTestingIds = MutableStateFlow<Set<String>>(emptySet())
     val automationTestingIds: StateFlow<Set<String>> = _automationTestingIds.asStateFlow()
+    private val _automationBuilderSessionId = MutableStateFlow<String?>(null)
+    private val _isAutomationBuilderMode = MutableStateFlow(false)
+    val isAutomationBuilderMode: StateFlow<Boolean> = _isAutomationBuilderMode.asStateFlow()
     private val apiClient = OpenAIClient()
     val voiceManager = VoiceManager(application)
     val hapticManager = HapticManager(application)
@@ -2276,13 +2279,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (_isRunning.value) return@withLock
                 // Если в текущем чате ещё нет пользовательских сообщений - не создаём дубликат
                 if (_messages.value.none { it.role != MessageRole.SYSTEM_INFO }) {
+                    if (_isAutomationBuilderMode.value) {
+                        exitAutomationBuilderMode()
+                    }
                     return@withLock
                 }
+                _automationBuilderSessionId.value = null
+                _isAutomationBuilderMode.value = false
                 val emptySession = repository.getRecentEmptySession()
                 val session = emptySession ?: repository.createSession()
                 loadSession(session.id)
             }
         }
+    }
+
+    /**
+     * Открывает чистый чат в режиме конструктора правил автоматизации (0 токенов до первого сообщения).
+     * Возвращает false, если агент сейчас занят выполнением другого ответа.
+     */
+    fun startAutomationBuilderSession(): Boolean {
+        if (_isRunning.value) return false
+        if (_settings.value.liveModeEnabled) {
+            updateAppSettings { copy(liveModeEnabled = false) }
+        }
+        val builderTitle = tr("Конструктор правил", "Rule builder")
+        viewModelScope.launch {
+            sessionSwitchLock.withLock {
+                if (_isRunning.value) return@withLock
+                val currentId = _currentSessionId.value
+                val currentIsEmpty = currentId != null && _messages.value.none { it.role != MessageRole.SYSTEM_INFO }
+                if (currentIsEmpty && currentId != null) {
+                    _automationBuilderSessionId.value = currentId
+                    _isAutomationBuilderMode.value = true
+                    if (_currentSessionTitle.value.isBlank() ||
+                        _currentSessionTitle.value == ChatRepository.defaultNewChatTitle()
+                    ) {
+                        repository.renameSession(currentId, builderTitle)
+                        _currentSessionTitle.value = builderTitle
+                    }
+                } else {
+                    val emptySession = repository.getRecentEmptySession()
+                    val session = emptySession ?: repository.createSession(builderTitle)
+                    if (session.title != builderTitle) {
+                        repository.renameSession(session.id, builderTitle)
+                    }
+                    _automationBuilderSessionId.value = session.id
+                    loadSession(session.id)
+                }
+            }
+        }
+        return true
+    }
+
+    fun exitAutomationBuilderMode() {
+        _automationBuilderSessionId.value = null
+        _isAutomationBuilderMode.value = false
     }
 
     /**
@@ -3884,6 +3935,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val session = repository.getSession(sessionId) ?: return
         _currentSessionId.value = session.id
         _currentSessionTitle.value = session.title
+        if (_automationBuilderSessionId.value != null && _automationBuilderSessionId.value != session.id) {
+            _automationBuilderSessionId.value = null
+        }
+        _isAutomationBuilderMode.value = (_automationBuilderSessionId.value == session.id)
         compactSummary = session.compactSummary
         dryRunActive = false
         dryRunBannerShown = false
@@ -7591,6 +7646,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val mcpNote = McpToolRegistry.systemPromptNote()
         if (mcpNote.isNotBlank()) {
             content = content.trimEnd() + "\n\n" + mcpNote
+        }
+        if (_isAutomationBuilderMode.value) {
+            val builderNote = withContext(Dispatchers.IO) {
+                val diag = AutomationRuntime.collectDiagnostics(getApplication())
+                AutomationPolicy.buildBuilderSystemPrompt(
+                    rules = automationStore.allRules(),
+                    flags = diag.toPermissionFlags()
+                )
+            }
+            content = content.trimEnd() + "\n\n" + builderNote
+        } else if (!_settings.value.liveModeEnabled) {
+            content = content.trimEnd() + "\n\n" + AutomationPolicy.COMPACT_CHAT_GUIDANCE
         }
         // Пояснение к урезанному набору. Без него модель просто не знает, что
         // инструмент существует, и отвечает «не могу» вместо подключения.
