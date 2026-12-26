@@ -92,6 +92,15 @@ data class AutomationDiagnosticsSnapshot(
         ).count { it }
 
     val totalCount: Int get() = 6
+
+    fun toPermissionFlags(): AutomationPolicy.PermissionFlags = AutomationPolicy.PermissionFlags(
+        ignoringBatteryOptimizations = ignoringBatteryOptimizations,
+        canScheduleExactAlarms = canScheduleExactAlarms,
+        notificationsAllowed = notificationsAllowed,
+        notificationListenerEnabled = notificationListenerEnabled,
+        accessibilityEnabled = accessibilityEnabled,
+        bluetoothConnectGranted = bluetoothConnectGranted
+    )
 }
 
 /**

@@ -2,6 +2,8 @@ package com.runner.app.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.runner.app.service.AgentExecutionService
 import com.runner.app.service.AutomationRuntime
 import com.runner.app.service.AutomationScheduler
+import com.runner.app.service.AutomationTileService
 import com.runner.app.service.MacroPlayResult
 import com.runner.app.service.MacroPlayer
 import com.runner.app.service.RunnerAccessibilityService
@@ -2926,14 +2929,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Исполняет инструменты управления правилами автоматизации из чата
-     * (`automation_list`, `automation_create`, `automation_toggle`, `automation_delete`).
+     * (`automation_list`, `automation_context`, `automation_create`, `automation_update`,
+     * `automation_test`, `automation_toggle`, `automation_delete`).
      */
-    private fun executeAutomationTool(toolName: String, argsJson: String): String {
+    private suspend fun executeAutomationTool(toolName: String, argsJson: String): String {
         val args = try {
             if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
         } catch (_: Exception) {
             JSONObject()
         }
+        val appCtx = getApplication<Application>()
         return when (toolName) {
             "automation_list" -> {
                 val rules = automationStore.allRules()
@@ -2951,6 +2956,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            "automation_context" -> buildAutomationContextResponse(appCtx, args)
+
             "automation_create" -> {
                 val parsed = AutomationPolicy.parseRuleFromToolArgs(
                     argsJson = argsJson,
@@ -2961,10 +2968,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return "Ошибка создания правила: ${err.message}"
                 }
                 val saved = automationStore.upsert(rule)
-                AutomationScheduler.scheduleRule(getApplication(), saved)
-                "Правило автоматизации сохранено и ${if (saved.enabled) "включено" else "выключено"} " +
-                    "(id: ${saved.id.take(8)}): «${saved.name}».\n${AutomationPolicy.summarizeRule(saved)}\n" +
-                    "Управлять или протестировать его можно в разделе Автоматизации (/auto)."
+                if (saved.enabled) {
+                    AutomationScheduler.scheduleRule(appCtx, saved)
+                } else {
+                    AutomationScheduler.cancelRule(appCtx, saved.id)
+                }
+                AutomationTileService.requestTileUpdate(appCtx)
+                val permBlock = formatMissingPermissionsBlock(appCtx, saved)
+                buildString {
+                    append("Правило автоматизации сохранено и ")
+                    append(if (saved.enabled) "включено" else "выключено")
+                    append(" (id: ${saved.id.take(8)}): «${saved.name}».\n")
+                    append(AutomationPolicy.summarizeRule(saved))
+                    if (permBlock.isNotBlank()) {
+                        append("\n").append(permBlock)
+                    }
+                    append("\nУправлять или протестировать его можно здесь через automation_test / automation_update либо в разделе /auto.")
+                }
+            }
+
+            "automation_update" -> {
+                val query = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                if (query.isEmpty()) {
+                    return "Ошибка: укажи id или название правила для обновления."
+                }
+                val target = automationStore.findByIdOrName(query)
+                    ?: return "Правило «$query» не найдено. Проверь список через automation_list."
+                val patched = AutomationPolicy.applyPatchFromToolArgs(
+                    existing = target,
+                    argsJson = argsJson,
+                    idGenerator = { UUID.randomUUID().toString() }
+                ).getOrElse { err ->
+                    return "Ошибка обновления правила: ${err.message}"
+                }
+                val saved = automationStore.upsert(patched)
+                if (saved.enabled) {
+                    AutomationScheduler.scheduleRule(appCtx, saved)
+                } else {
+                    AutomationScheduler.cancelRule(appCtx, saved.id)
+                }
+                AutomationTileService.requestTileUpdate(appCtx)
+                val permBlock = formatMissingPermissionsBlock(appCtx, saved)
+                buildString {
+                    append("Правило обновлено (id: ${saved.id.take(8)}): «${saved.name}» ")
+                    append(if (saved.enabled) "(ВКЛ)" else "(ВЫКЛ)").append(".\n")
+                    append(AutomationPolicy.summarizeRule(saved))
+                    if (permBlock.isNotBlank()) {
+                        append("\n").append(permBlock)
+                    }
+                }
+            }
+
+            "automation_test" -> {
+                val query = args.optString("id", "").ifBlank { args.optString("name", "") }.trim()
+                if (query.isEmpty()) {
+                    return "Ошибка: укажи id или название правила для тестирования."
+                }
+                val target = automationStore.findByIdOrName(query)
+                    ?: return "Правило «$query» не найдено. Проверь список через automation_list."
+                val bypassConditions = args.optBoolean("bypass_conditions", true)
+                _automationTestingIds.value = _automationTestingIds.value + target.id
+                val log = try {
+                    withContext(Dispatchers.IO) {
+                        AutomationRuntime.runRuleManually(
+                            context = appCtx,
+                            ruleId = target.id,
+                            bypassConditions = bypassConditions,
+                            bypassRateLimits = true
+                        )
+                    }
+                } finally {
+                    _automationTestingIds.value = _automationTestingIds.value - target.id
+                }
+                if (log == null) {
+                    "Не удалось запустить тест: правило «${target.name}» не найдено."
+                } else {
+                    val durPart = if (log.durationMs > 0L) " (${log.durationMs} мс)" else ""
+                    "Тест правила «${log.ruleName}» завершён: ${log.status.name}$durPart.\n${log.summary}"
+                }
             }
 
             "automation_toggle" -> {
@@ -2997,6 +3078,153 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> "Ошибка: неизвестный инструмент автоматизаций '$toolName'."
         }
     }
+
+    private fun formatMissingPermissionsBlock(context: Context, rule: AutomationRule): String {
+        val diag = AutomationRuntime.collectDiagnostics(context)
+        val missing = AutomationPolicy.detectMissingPermissions(rule, diag.toPermissionFlags())
+        if (missing.isEmpty()) return ""
+        return buildString {
+            appendLine("Внимание (проверь в /auto -> Диагностика фона):")
+            missing.forEach { appendLine("- $it") }
+        }.trimEnd()
+    }
+
+    private suspend fun buildAutomationContextResponse(context: Context, args: JSONObject): String {
+        val appQuery = args.optString("app_query", "").trim()
+        val requestedSections = mutableSetOf<String>()
+        val rawInclude = args.optJSONArray("include")
+        if (rawInclude != null && rawInclude.length() > 0) {
+            for (i in 0 until rawInclude.length()) {
+                val item = rawInclude.optString(i, "").trim().lowercase(java.util.Locale.ROOT)
+                if (item.isNotEmpty()) requestedSections += item
+            }
+        } else {
+            requestedSections += listOf("bluetooth", "macros", "mcp", "permissions")
+        }
+        if (appQuery.isNotEmpty()) {
+            requestedSections += "apps"
+        }
+
+        return withContext(Dispatchers.IO) {
+            buildString {
+                if ("permissions" in requestedSections) {
+                    val diag = AutomationRuntime.collectDiagnostics(context)
+                    fun flag(ok: Boolean) = if (ok) "ВКЛ" else "ВЫКЛ"
+                    appendLine("Системные разрешения (${diag.passedCount}/${diag.totalCount}):")
+                    appendLine("- Без ограничений батареи: ${flag(diag.ignoringBatteryOptimizations)}")
+                    appendLine("- Точные будильники: ${flag(diag.canScheduleExactAlarms)}")
+                    appendLine("- Показ уведомлений: ${flag(diag.notificationsAllowed)}")
+                    appendLine("- Доступ к уведомлениям: ${flag(diag.notificationListenerEnabled)}")
+                    appendLine("- Спецвозможности: ${flag(diag.accessibilityEnabled)}")
+                    appendLine("- Bluetooth-устройства: ${flag(diag.bluetoothConnectGranted)}")
+                }
+
+                if ("apps" in requestedSections) {
+                    val apps = findInstalledLauncherApps(context, appQuery, limit = 15)
+                    if (isNotEmpty()) appendLine()
+                    if (appQuery.isNotEmpty()) {
+                        appendLine("Установленные приложения по запросу «$appQuery» (${apps.size}):")
+                    } else {
+                        appendLine("Установленные приложения (первые ${apps.size}):")
+                    }
+                    if (apps.isEmpty()) {
+                        appendLine("- совпадений не найдено")
+                    } else {
+                        apps.forEach { (pkg, label) -> appendLine("- $label ($pkg)") }
+                    }
+                }
+
+                if ("bluetooth" in requestedSections) {
+                    if (isNotEmpty()) appendLine()
+                    if (!AutomationRuntime.hasBluetoothConnectPermission(context)) {
+                        appendLine("Bluetooth-устройства: нет разрешения BLUETOOTH_CONNECT (имя можно задать вручную).")
+                    } else {
+                        val devices = AutomationRuntime.listPairedBluetoothDevices(context)
+                        appendLine("Сопряжённые Bluetooth-устройства (${devices.size}):")
+                        if (devices.isEmpty()) {
+                            appendLine("- нет сопряжённых устройств или Bluetooth выключен")
+                        } else {
+                            devices.take(20).forEach { (name, addr) ->
+                                val suffix = if (addr.isNotBlank() && addr != name) " ($addr)" else ""
+                                appendLine("- $name$suffix")
+                            }
+                        }
+                    }
+                }
+
+                if ("macros" in requestedSections) {
+                    if (isNotEmpty()) appendLine()
+                    val macros = uiMacros.value
+                    appendLine("UI-макросы (${macros.size}):")
+                    if (macros.isEmpty()) {
+                        appendLine("- записанных макросов нет")
+                    } else {
+                        macros.take(20).forEach { m ->
+                            appendLine("- ${m.name} (id: ${m.id.take(8)}, шагов: ${m.steps.size})")
+                        }
+                    }
+                }
+
+                if ("mcp" in requestedSections) {
+                    if (isNotEmpty()) appendLine()
+                    val tools = McpToolRegistry.activeTools()
+                    appendLine("Активные MCP-инструменты (${tools.size}):")
+                    if (tools.isEmpty()) {
+                        appendLine("- нет активных MCP-инструментов")
+                    } else {
+                        tools.take(25).forEach { entry ->
+                            val desc = entry.tool.description.trim().replace("\n", " ").take(80)
+                            val suffix = if (desc.isNotBlank()) ": $desc" else ""
+                            appendLine("- ${entry.qualifiedName}$suffix")
+                        }
+                    }
+                }
+
+                if ("rules" in requestedSections) {
+                    if (isNotEmpty()) appendLine()
+                    val rules = automationStore.allRules()
+                    appendLine("Текущие правила (${rules.size}):")
+                    if (rules.isEmpty()) {
+                        appendLine("- правил пока нет")
+                    } else {
+                        rules.take(20).forEach { r ->
+                            val st = if (r.enabled) "ВКЛ" else "ВЫКЛ"
+                            appendLine("- [${r.id.take(8)}] «${r.name}» ($st)")
+                        }
+                    }
+                }
+            }.trimEnd()
+        }
+    }
+
+    private fun findInstalledLauncherApps(
+        context: Context,
+        query: String,
+        limit: Int
+    ): List<Pair<String, String>> = runCatching {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(intent, 0)
+        }
+        val all = resolved.mapNotNull { ri ->
+            val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+            val label = ri.loadLabel(pm).toString().trim().ifBlank { pkg }
+            pkg to label
+        }.distinctBy { it.first }.sortedBy { it.second.lowercase(java.util.Locale.getDefault()) }
+
+        val q = query.trim()
+        if (q.isEmpty()) {
+            all.take(limit)
+        } else {
+            all.filter { (pkg, label) ->
+                label.contains(q, ignoreCase = true) || pkg.contains(q, ignoreCase = true)
+            }.take(limit)
+        }
+    }.getOrDefault(emptyList())
 
     // --- Команды истории и контекста ---
 

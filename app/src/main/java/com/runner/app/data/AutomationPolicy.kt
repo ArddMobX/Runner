@@ -27,6 +27,15 @@ object AutomationPolicy {
         val retryAfterSeconds: Long = 0L
     )
 
+    data class PermissionFlags(
+        val ignoringBatteryOptimizations: Boolean,
+        val canScheduleExactAlarms: Boolean,
+        val notificationsAllowed: Boolean,
+        val notificationListenerEnabled: Boolean,
+        val accessibilityEnabled: Boolean,
+        val bluetoothConnectGranted: Boolean
+    )
+
     internal const val TEMPLATE_VAR_PATTERN = """\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}"""
     private val TEMPLATE_VAR_REGEX = Regex(TEMPLATE_VAR_PATTERN)
 
@@ -616,38 +625,373 @@ object AutomationPolicy {
         val triggerObj = root["trigger"] as? Map<*, *>
         val triggerTypeCode = triggerObj?.anyStr("type") ?: root.anyStr("trigger_type", "trigger")
         val triggerType = AutomationTriggerType.fromCode(triggerTypeCode)
-        val timePair = parseHourMinute(
-            triggerObj?.anyStr("time") ?: root.anyStr("time"),
-            defaultHour = triggerObj?.anyInt("hour") ?: root.anyInt("hour") ?: 8,
-            defaultMinute = triggerObj?.anyInt("minute") ?: root.anyInt("minute") ?: 0
-        )
-        val trigger = AutomationTrigger(
-            type = triggerType,
-            hour = timePair.first.coerceIn(0, 23),
-            minute = timePair.second.coerceIn(0, 59),
-            daysOfWeek = parseDaysOfWeek(
-                triggerObj?.get("days_of_week") ?: triggerObj?.get("daysOfWeek") ?: triggerObj?.get("days")
-                    ?: root["days_of_week"] ?: root["days"]
-            ),
-            intervalMinutes = (triggerObj?.anyInt("interval_minutes", "intervalMinutes", "interval")
-                ?: root.anyInt("interval_minutes") ?: AutomationTrigger.DEFAULT_INTERVAL_MINUTES)
-                .coerceIn(AutomationTrigger.MIN_INTERVAL_MINUTES, AutomationTrigger.MAX_INTERVAL_MINUTES),
-            batteryThreshold = (triggerObj?.anyInt("battery_threshold", "batteryThreshold", "threshold")
-                ?: root.anyInt("battery_threshold") ?: 20).coerceIn(1, 100),
-            batteryDirection = (triggerObj?.anyStr("battery_direction", "batteryDirection", "direction")
-                ?: root.anyStr("battery_direction")).ifBlank { "below" }.lowercase(Locale.ROOT),
-            packageName = (triggerObj?.anyStr("package_name", "packageName", "package", "app")
-                ?: root.anyStr("package_name", "app")).trim(),
-            appLabel = (triggerObj?.anyStr("app_label", "appLabel", "label")
-                ?: root.anyStr("app_label")).trim(),
-            notificationFilter = (triggerObj?.anyStr("notification_filter", "notificationFilter", "filter", "keyword")
-                ?: root.anyStr("notification_filter", "filter")).trim(),
-            bluetoothDeviceName = (triggerObj?.anyStr("bluetooth_device_name", "bluetoothDeviceName", "device_name", "device")
-                ?: root.anyStr("bluetooth_device_name", "device_name")).trim()
+        val trigger = parseTriggerFromMap(
+            base = AutomationTrigger(type = triggerType),
+            triggerObj = triggerObj,
+            fallbackRoot = root
         )
 
-        val rawConds = (root["conditions"] as? List<*>).orEmpty()
-        val conditions = rawConds.take(AutomationRule.MAX_CONDITIONS_PER_RULE).mapNotNull { entry ->
+        val conditions = parseConditionsFromList((root["conditions"] as? List<*>).orEmpty())
+        val actions = parseActionsFromList((root["actions"] as? List<*>).orEmpty(), idGenerator)
+
+        val hasAi = actions.any { it.type == AutomationActionType.AI_PROMPT }
+        val rawCooldown = root.anyInt("cooldown_seconds", "cooldownSeconds", "cooldown")
+            ?: if (hasAi) AutomationRule.MIN_AI_COOLDOWN_SECONDS else AutomationRule.DEFAULT_COOLDOWN_SECONDS
+        val safeCooldown = if (hasAi && trigger.type != AutomationTriggerType.MANUAL) {
+            rawCooldown.coerceIn(AutomationRule.MIN_AI_COOLDOWN_SECONDS, AutomationRule.MAX_COOLDOWN_SECONDS)
+        } else {
+            rawCooldown.coerceIn(0, AutomationRule.MAX_COOLDOWN_SECONDS)
+        }
+        val rawDaily = root.anyInt("max_runs_per_day", "maxRunsPerDay") ?: 0
+        val safeDaily = if (hasAi) {
+            if (rawDaily <= 0) AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY else rawDaily.coerceIn(1, 50)
+        } else {
+            rawDaily.coerceAtLeast(0)
+        }
+
+        val rule = AutomationRule(
+            id = idGenerator(),
+            name = name,
+            description = description,
+            enabled = enabled,
+            trigger = trigger,
+            conditions = conditions,
+            actions = actions,
+            cooldownSeconds = safeCooldown,
+            maxRunsPerDay = safeDaily,
+            createdAt = nowMs
+        )
+        val validationError = validateRule(rule)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        return Result.success(rule)
+    }
+
+    /**
+     * Частично обновляет существующее правило из JSON-аргументов инструмента `automation_update`.
+     * Сохраняет ID, историю запусков и нетронутые поля; для новых ИИ-действий принудительно
+     * выставляет read-only (`aiAllowMutations = false`) и безопасные лимиты.
+     */
+    fun applyPatchFromToolArgs(
+        existing: AutomationRule,
+        argsJson: String,
+        idGenerator: () -> String
+    ): Result<AutomationRule> {
+        val root = MiniJson.parseObject(argsJson)
+            ?: return Result.failure(IllegalArgumentException("Некорректный JSON аргументов automation_update"))
+
+        val nextName = if (root.hasAnyKey("name", "title")) {
+            root.anyStr("name", "title").trim()
+        } else {
+            existing.name
+        }
+        val nextDescription = if (root.containsKey("description")) {
+            (root["description"] as? String)?.trim().orEmpty()
+        } else {
+            existing.description
+        }
+        val nextEnabled = root.anyBoolOrNull("enabled") ?: existing.enabled
+
+        val nextTrigger = if (root.containsKey("trigger") || root.hasAnyKey("trigger_type")) {
+            val triggerObj = root["trigger"] as? Map<*, *>
+            val rawTypeCode = triggerObj?.anyStr("type").orEmpty().ifBlank { root.anyStr("trigger_type") }
+            val nextType = if (rawTypeCode.isNotBlank()) {
+                AutomationTriggerType.fromCode(rawTypeCode)
+            } else {
+                existing.trigger.type
+            }
+            val baseTrigger = if (nextType == existing.trigger.type) {
+                existing.trigger
+            } else {
+                AutomationTrigger(type = nextType)
+            }
+            parseTriggerFromMap(base = baseTrigger, triggerObj = triggerObj, fallbackRoot = root)
+        } else {
+            existing.trigger
+        }
+
+        val nextConditions = if (root.containsKey("conditions")) {
+            val rawList = root["conditions"] as? List<*>
+                ?: return Result.failure(IllegalArgumentException("Поле conditions должно быть массивом"))
+            parseConditionsFromList(rawList)
+        } else {
+            existing.conditions
+        }
+
+        val nextActions = if (root.containsKey("actions")) {
+            val rawList = root["actions"] as? List<*>
+                ?: return Result.failure(IllegalArgumentException("Поле actions должно быть массивом"))
+            parseActionsFromList(rawList, idGenerator)
+        } else {
+            existing.actions
+        }
+
+        val hasAi = nextActions.any { it.type == AutomationActionType.AI_PROMPT }
+        val rawCooldown = root.anyInt("cooldown_seconds", "cooldownSeconds", "cooldown")
+            ?: existing.cooldownSeconds
+        val safeCooldown = if (hasAi && nextTrigger.type != AutomationTriggerType.MANUAL) {
+            rawCooldown.coerceIn(AutomationRule.MIN_AI_COOLDOWN_SECONDS, AutomationRule.MAX_COOLDOWN_SECONDS)
+        } else {
+            rawCooldown.coerceIn(0, AutomationRule.MAX_COOLDOWN_SECONDS)
+        }
+
+        val rawDaily = root.anyInt("max_runs_per_day", "maxRunsPerDay") ?: existing.maxRunsPerDay
+        val safeDaily = if (hasAi) {
+            if (rawDaily <= 0) AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY else rawDaily.coerceIn(1, 50)
+        } else {
+            rawDaily.coerceAtLeast(0)
+        }
+
+        val updated = existing.copy(
+            name = nextName,
+            description = nextDescription,
+            enabled = nextEnabled,
+            trigger = nextTrigger,
+            conditions = nextConditions,
+            actions = nextActions,
+            cooldownSeconds = safeCooldown,
+            maxRunsPerDay = safeDaily
+        )
+        val validationError = validateRule(updated)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        return Result.success(updated)
+    }
+
+    /**
+     * Возвращает список предупреждений о выключенных системных разрешениях,
+     * которые реально нужны конкретному правилу [rule].
+     */
+    fun detectMissingPermissions(rule: AutomationRule, flags: PermissionFlags): List<String> {
+        val warnings = mutableListOf<String>()
+        val needsAccessibility = rule.trigger.type == AutomationTriggerType.APP_OPENED ||
+            rule.actions.any { it.type == AutomationActionType.RUN_MACRO }
+        if (needsAccessibility && !flags.accessibilityEnabled) {
+            warnings += "Спецвозможности Runner выключены (нужны для триггера «Открытие приложения» и UI-макросов)"
+        }
+        if (rule.trigger.type == AutomationTriggerType.NOTIFICATION_RECEIVED && !flags.notificationListenerEnabled) {
+            warnings += "Доступ к уведомлениям выключен (нужен для триггера «Уведомление»)"
+        }
+        val needsBt = rule.trigger.type == AutomationTriggerType.BLUETOOTH_CONNECTED ||
+            rule.trigger.type == AutomationTriggerType.BLUETOOTH_DISCONNECTED
+        if (needsBt && !flags.bluetoothConnectGranted) {
+            warnings += "Нет разрешения Bluetooth (нужно для определения имени подключённого устройства)"
+        }
+        val needsExact = rule.trigger.type == AutomationTriggerType.SCHEDULE ||
+            rule.trigger.type == AutomationTriggerType.PERIODIC
+        if (needsExact && !flags.canScheduleExactAlarms) {
+            warnings += "Не выдано разрешение на точные будильники (расписание или интервал могут срабатывать с задержкой)"
+        }
+        val needsPostNotify = rule.actions.any { action ->
+            action.type == AutomationActionType.NOTIFY ||
+                (action.type == AutomationActionType.AI_PROMPT &&
+                    (action.aiDelivery == "notify" || action.aiDelivery == "notify_and_chat"))
+        }
+        if (needsPostNotify && !flags.notificationsAllowed) {
+            warnings += "Показ уведомлений Runner запрещён (пуш-уведомления этого правила не появятся)"
+        }
+        if (rule.trigger.type != AutomationTriggerType.MANUAL && !flags.ignoringBatteryOptimizations) {
+            warnings += "Не сняты ограничения батареи для Runner (Android может останавливать фоновые правила в режиме сна)"
+        }
+        return warnings
+    }
+
+    /**
+     * Формирует читаемый предпросмотр изменений для карточки подтверждения `automation_update`.
+     */
+    fun summarizeUpdatePatchArgs(argsJson: String): String {
+        val root = MiniJson.parseObject(argsJson) ?: return "Некорректный JSON изменений"
+        val lines = mutableListOf<String>()
+        if (root.hasAnyKey("name", "title")) {
+            lines += "Новое название: ${root.anyStr("name", "title").trim()}"
+        }
+        root.anyBoolOrNull("enabled")?.let { en ->
+            lines += "Состояние: ${if (en) "включено" else "выключено"}"
+        }
+        if (root.containsKey("trigger") || root.hasAnyKey("trigger_type")) {
+            val triggerObj = root["trigger"] as? Map<*, *>
+            val typeCode = triggerObj?.anyStr("type").orEmpty().ifBlank { root.anyStr("trigger_type") }
+            if (typeCode.isNotBlank()) {
+                val t = parseTriggerFromMap(
+                    base = AutomationTrigger(type = AutomationTriggerType.fromCode(typeCode)),
+                    triggerObj = triggerObj,
+                    fallbackRoot = root
+                )
+                lines += "Триггер: ${formatTriggerShort(t)}"
+            } else if (triggerObj != null) {
+                val parts = mutableListOf<String>()
+                if (triggerObj.hasAnyKey("time", "hour", "minute")) {
+                    val tp = parseHourMinute(
+                        triggerObj.anyStr("time"),
+                        defaultHour = triggerObj.anyInt("hour") ?: 0,
+                        defaultMinute = triggerObj.anyInt("minute") ?: 0
+                    )
+                    parts += formatTime(tp.first.coerceIn(0, 23), tp.second.coerceIn(0, 59))
+                }
+                if (triggerObj.hasAnyKey("interval_minutes", "intervalMinutes", "interval")) {
+                    triggerObj.anyInt("interval_minutes", "intervalMinutes", "interval")?.let {
+                        parts += "каждые $it мин"
+                    }
+                }
+                if (triggerObj.hasAnyKey("days_of_week", "daysOfWeek", "days")) {
+                    val d = parseDaysOfWeek(triggerObj["days_of_week"] ?: triggerObj["daysOfWeek"] ?: triggerObj["days"])
+                    parts += if (d.isEmpty()) "ежедневно" else formatWeekdaysShort(d)
+                }
+                if (triggerObj.hasAnyKey("battery_threshold", "batteryThreshold", "threshold")) {
+                    triggerObj.anyInt("battery_threshold", "batteryThreshold", "threshold")?.let {
+                        parts += "порог $it%"
+                    }
+                }
+                if (triggerObj.hasAnyKey("package_name", "packageName", "package", "app")) {
+                    parts += triggerObj.anyStr("app_label", "appLabel", "package_name", "packageName", "package", "app")
+                }
+                if (triggerObj.hasAnyKey("notification_filter", "notificationFilter", "filter", "keyword")) {
+                    parts += "фильтр «${triggerObj.anyStr("notification_filter", "notificationFilter", "filter", "keyword")}»"
+                }
+                if (triggerObj.hasAnyKey("bluetooth_device_name", "bluetoothDeviceName", "device_name", "device")) {
+                    parts += "BT «${triggerObj.anyStr("bluetooth_device_name", "bluetoothDeviceName", "device_name", "device")}»"
+                }
+                lines += if (parts.isNotEmpty()) {
+                    "Триггер (правка): ${parts.joinToString(", ")}"
+                } else {
+                    "Триггер: обновлён"
+                }
+            }
+        }
+        if (root.containsKey("conditions")) {
+            val conds = parseConditionsFromList((root["conditions"] as? List<*>).orEmpty())
+            lines += if (conds.isEmpty()) {
+                "Условия: очищены (без ограничений)"
+            } else {
+                "Условия: ${conds.joinToString("; ") { formatConditionShort(it) }}"
+            }
+        }
+        if (root.containsKey("actions")) {
+            val acts = parseActionsFromList((root["actions"] as? List<*>).orEmpty()) { "preview" }
+            if (acts.isNotEmpty()) {
+                lines += "Действия:"
+                acts.forEachIndexed { idx, a ->
+                    lines += "  ${idx + 1}. ${formatActionShort(a)}"
+                }
+            }
+        }
+        root.anyInt("cooldown_seconds", "cooldownSeconds", "cooldown")?.let {
+            lines += "Пауза: ${it}с"
+        }
+        root.anyInt("max_runs_per_day", "maxRunsPerDay")?.let {
+            lines += if (it > 0) "Лимит: $it/день" else "Лимит/день: без ограничений"
+        }
+        return if (lines.isEmpty()) "Параметры правила не указаны" else lines.joinToString("\n")
+    }
+
+    /** Короткое человекочитаемое описание правила (для превью подтверждения и `automation_list`). */
+    fun summarizeRule(rule: AutomationRule): String = buildString {
+        append("Триггер: ").append(formatTriggerShort(rule.trigger))
+        if (rule.conditions.isNotEmpty()) {
+            append("\nУсловия: ").append(rule.conditions.joinToString("; ") { formatConditionShort(it) })
+        }
+        append("\nДействия:")
+        rule.actions.forEachIndexed { idx, a ->
+            append("\n  ").append(idx + 1).append(". ").append(formatActionShort(a))
+        }
+        append("\nЗащита: пауза ${effectiveCooldownSeconds(rule)}с")
+        val daily = effectiveMaxRunsPerDay(rule)
+        if (daily > 0) append(", лимит $daily/день")
+    }
+
+    private fun parseTriggerFromMap(
+        base: AutomationTrigger,
+        triggerObj: Map<*, *>?,
+        fallbackRoot: Map<*, *>
+    ): AutomationTrigger {
+        val hasTime = triggerObj?.hasAnyKey("time", "hour", "minute") == true ||
+            fallbackRoot.hasAnyKey("time", "hour", "minute")
+        val timePair = if (hasTime) {
+            parseHourMinute(
+                triggerObj?.anyStr("time").orEmpty().ifBlank { fallbackRoot.anyStr("time") },
+                defaultHour = triggerObj?.anyInt("hour") ?: fallbackRoot.anyInt("hour") ?: base.hour,
+                defaultMinute = triggerObj?.anyInt("minute") ?: fallbackRoot.anyInt("minute") ?: base.minute
+            )
+        } else {
+            base.hour to base.minute
+        }
+
+        val hasDays = triggerObj?.hasAnyKey("days_of_week", "daysOfWeek", "days") == true ||
+            fallbackRoot.hasAnyKey("days_of_week", "days")
+        val days = if (hasDays) {
+            parseDaysOfWeek(
+                triggerObj?.get("days_of_week") ?: triggerObj?.get("daysOfWeek") ?: triggerObj?.get("days")
+                    ?: fallbackRoot["days_of_week"] ?: fallbackRoot["days"]
+            )
+        } else {
+            base.daysOfWeek
+        }
+
+        val interval = (triggerObj?.anyInt("interval_minutes", "intervalMinutes", "interval")
+            ?: fallbackRoot.anyInt("interval_minutes") ?: base.intervalMinutes)
+            .coerceIn(AutomationTrigger.MIN_INTERVAL_MINUTES, AutomationTrigger.MAX_INTERVAL_MINUTES)
+
+        val batteryThreshold = (triggerObj?.anyInt("battery_threshold", "batteryThreshold", "threshold")
+            ?: fallbackRoot.anyInt("battery_threshold") ?: base.batteryThreshold).coerceIn(1, 100)
+
+        val rawDirection = triggerObj?.anyStr("battery_direction", "batteryDirection", "direction").orEmpty()
+            .ifBlank { fallbackRoot.anyStr("battery_direction") }
+        val batteryDirection = if (rawDirection.isNotBlank()) rawDirection.lowercase(Locale.ROOT) else base.batteryDirection
+
+        val packageName = if (triggerObj?.hasAnyKey("package_name", "packageName", "package", "app") == true ||
+            fallbackRoot.hasAnyKey("package_name", "app")
+        ) {
+            (triggerObj?.anyStr("package_name", "packageName", "package", "app").orEmpty()
+                .ifBlank { fallbackRoot.anyStr("package_name", "app") }).trim()
+        } else {
+            base.packageName
+        }
+
+        val appLabel = if (triggerObj?.hasAnyKey("app_label", "appLabel", "label") == true ||
+            fallbackRoot.hasAnyKey("app_label")
+        ) {
+            (triggerObj?.anyStr("app_label", "appLabel", "label").orEmpty()
+                .ifBlank { fallbackRoot.anyStr("app_label") }).trim()
+        } else {
+            base.appLabel
+        }
+
+        val notifFilter = if (triggerObj?.hasAnyKey("notification_filter", "notificationFilter", "filter", "keyword") == true ||
+            fallbackRoot.hasAnyKey("notification_filter", "filter")
+        ) {
+            (triggerObj?.anyStr("notification_filter", "notificationFilter", "filter", "keyword").orEmpty()
+                .ifBlank { fallbackRoot.anyStr("notification_filter", "filter") }).trim()
+        } else {
+            base.notificationFilter
+        }
+
+        val btName = if (triggerObj?.hasAnyKey("bluetooth_device_name", "bluetoothDeviceName", "device_name", "device") == true ||
+            fallbackRoot.hasAnyKey("bluetooth_device_name", "device_name")
+        ) {
+            (triggerObj?.anyStr("bluetooth_device_name", "bluetoothDeviceName", "device_name", "device").orEmpty()
+                .ifBlank { fallbackRoot.anyStr("bluetooth_device_name", "device_name") }).trim()
+        } else {
+            base.bluetoothDeviceName
+        }
+
+        return base.copy(
+            hour = timePair.first.coerceIn(0, 23),
+            minute = timePair.second.coerceIn(0, 59),
+            daysOfWeek = days,
+            intervalMinutes = interval,
+            batteryThreshold = batteryThreshold,
+            batteryDirection = batteryDirection,
+            packageName = packageName,
+            appLabel = appLabel,
+            notificationFilter = notifFilter,
+            bluetoothDeviceName = btName
+        )
+    }
+
+    private fun parseConditionsFromList(rawConds: List<*>): List<AutomationCondition> {
+        return rawConds.take(AutomationRule.MAX_CONDITIONS_PER_RULE).mapNotNull { entry ->
             val obj = entry as? Map<*, *> ?: return@mapNotNull null
             val cType = AutomationConditionType.fromCode(obj.anyStr("type")) ?: return@mapNotNull null
             val startPair = parseHourMinute(
@@ -674,9 +1018,10 @@ object AutomationPolicy {
                 requireUnlocked = obj.anyBool("require_unlocked", "requireUnlocked", "unlocked", default = true)
             )
         }
+    }
 
-        val rawActions = (root["actions"] as? List<*>).orEmpty()
-        val actions = rawActions.take(AutomationRule.MAX_ACTIONS_PER_RULE).mapNotNull { entry ->
+    private fun parseActionsFromList(rawActions: List<*>, idGenerator: () -> String): List<AutomationAction> {
+        return rawActions.take(AutomationRule.MAX_ACTIONS_PER_RULE).mapNotNull { entry ->
             val obj = entry as? Map<*, *> ?: return@mapNotNull null
             val aType = AutomationActionType.fromCode(obj.anyStr("type")) ?: return@mapNotNull null
             val rawDelivery = obj.anyStr("ai_delivery", "aiDelivery", "delivery").lowercase(Locale.ROOT)
@@ -724,103 +1069,95 @@ object AutomationPolicy {
                 aiAllowMutations = false
             )
         }
-
-        val hasAi = actions.any { it.type == AutomationActionType.AI_PROMPT }
-        val rawCooldown = root.anyInt("cooldown_seconds", "cooldownSeconds", "cooldown")
-            ?: if (hasAi) AutomationRule.MIN_AI_COOLDOWN_SECONDS else AutomationRule.DEFAULT_COOLDOWN_SECONDS
-        val safeCooldown = if (hasAi && trigger.type != AutomationTriggerType.MANUAL) {
-            rawCooldown.coerceIn(AutomationRule.MIN_AI_COOLDOWN_SECONDS, AutomationRule.MAX_COOLDOWN_SECONDS)
-        } else {
-            rawCooldown.coerceIn(0, AutomationRule.MAX_COOLDOWN_SECONDS)
-        }
-        val rawDaily = root.anyInt("max_runs_per_day", "maxRunsPerDay") ?: 0
-        val safeDaily = if (hasAi) {
-            if (rawDaily <= 0) AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY else rawDaily.coerceIn(1, 50)
-        } else {
-            rawDaily.coerceAtLeast(0)
-        }
-
-        val rule = AutomationRule(
-            id = idGenerator(),
-            name = name,
-            description = description,
-            enabled = enabled,
-            trigger = trigger,
-            conditions = conditions,
-            actions = actions,
-            cooldownSeconds = safeCooldown,
-            maxRunsPerDay = safeDaily,
-            createdAt = nowMs
-        )
-        val validationError = validateRule(rule)
-        if (validationError != null) {
-            return Result.failure(IllegalArgumentException(validationError))
-        }
-        return Result.success(rule)
     }
 
-    /** Короткое человекочитаемое описание правила (для превью подтверждения и `automation_list`). */
-    fun summarizeRule(rule: AutomationRule): String = buildString {
-        val trig = when (rule.trigger.type) {
-            AutomationTriggerType.MANUAL -> "вручную"
-            AutomationTriggerType.SCHEDULE -> {
-                val t = formatTime(rule.trigger.hour, rule.trigger.minute)
-                val d = if (rule.trigger.daysOfWeek.isEmpty()) "ежедневно" else "дни ${rule.trigger.daysOfWeek.sorted().joinToString(",")}"
-                "расписание $t ($d)"
-            }
-            AutomationTriggerType.PERIODIC -> "каждые ${rule.trigger.intervalMinutes} мин"
-            AutomationTriggerType.CHARGING_CONNECTED -> "зарядка подключена"
-            AutomationTriggerType.CHARGING_DISCONNECTED -> "зарядка отключена"
-            AutomationTriggerType.BATTERY_LEVEL -> {
-                val op = if (rule.trigger.batteryDirection == "above") ">=" else "<="
-                "батарея $op ${rule.trigger.batteryThreshold}%"
-            }
-            AutomationTriggerType.APP_OPENED -> "открытие ${rule.trigger.appLabel.ifBlank { rule.trigger.packageName }}"
-            AutomationTriggerType.WIFI_CONNECTED -> "Wi-Fi подключён"
-            AutomationTriggerType.WIFI_DISCONNECTED -> "Wi-Fi отключён"
-            AutomationTriggerType.NOTIFICATION_RECEIVED -> {
-                val app = rule.trigger.appLabel.ifBlank { rule.trigger.packageName }.ifBlank { "любое приложение" }
-                val flt = rule.trigger.notificationFilter.takeIf { it.isNotBlank() }?.let { " («$it»)" }.orEmpty()
-                "уведомление: $app$flt"
-            }
-            AutomationTriggerType.BLUETOOTH_CONNECTED -> {
-                val dev = rule.trigger.bluetoothDeviceName.ifBlank { "любое устройство" }
-                "Bluetooth подключён: $dev"
-            }
-            AutomationTriggerType.BLUETOOTH_DISCONNECTED -> {
-                val dev = rule.trigger.bluetoothDeviceName.ifBlank { "любое устройство" }
-                "Bluetooth отключён: $dev"
-            }
-            AutomationTriggerType.SCREEN_UNLOCKED -> "разблокировка экрана"
+    private fun formatTriggerShort(trigger: AutomationTrigger): String = when (trigger.type) {
+        AutomationTriggerType.MANUAL -> "вручную"
+        AutomationTriggerType.SCHEDULE -> {
+            val t = formatTime(trigger.hour, trigger.minute)
+            val d = if (trigger.daysOfWeek.isEmpty()) "ежедневно" else formatWeekdaysShort(trigger.daysOfWeek)
+            "расписание $t ($d)"
         }
-        append("Триггер: ").append(trig)
-        if (rule.conditions.isNotEmpty()) {
-            append("\nУсловий: ").append(rule.conditions.size)
+        AutomationTriggerType.PERIODIC -> "каждые ${trigger.intervalMinutes} мин"
+        AutomationTriggerType.CHARGING_CONNECTED -> "зарядка подключена"
+        AutomationTriggerType.CHARGING_DISCONNECTED -> "зарядка отключена"
+        AutomationTriggerType.BATTERY_LEVEL -> {
+            val op = if (trigger.batteryDirection == "above") ">=" else "<="
+            "батарея $op ${trigger.batteryThreshold}%"
         }
-        append("\nДействия:")
-        rule.actions.forEachIndexed { idx, a ->
-            append("\n  ").append(idx + 1).append(". ")
-            when (a.type) {
-                AutomationActionType.NOTIFY -> append("Уведомление «${a.title.ifBlank { a.text }.take(60)}»")
-                AutomationActionType.SPEAK_TTS -> append("Озвучить «${a.text.take(60)}»")
-                AutomationActionType.DEVICE_SETTING -> append("Настройка ${a.settingKey} = ${a.settingValue}")
-                AutomationActionType.MEDIA_CONTROL -> append("Медиа: ${a.mediaAction}")
-                AutomationActionType.OPEN_APP -> append("Открыть приложение: ${a.appQuery}")
-                AutomationActionType.OPEN_URL -> append("Открыть URL: ${a.url}")
-                AutomationActionType.WAIT_DELAY -> append("Пауза ${a.delaySeconds}с")
-                AutomationActionType.APPEND_FILE -> append("Дописать в ${a.filePath}")
-                AutomationActionType.HTTP_REQUEST -> append("HTTP ${a.httpMethod} ${a.url}")
-                AutomationActionType.RUN_MACRO -> append("UI-макрос: ${a.macroName.ifBlank { a.macroId }}")
-                AutomationActionType.CALL_MCP_TOOL -> append("MCP: ${a.mcpToolName}")
-                AutomationActionType.AI_PROMPT -> {
-                    val mode = if (a.aiAllowMutations) "с записью" else if (a.aiAllowTools) "read-only" else "без тулов"
-                    append("ИИ ($mode, ${a.aiDelivery}): «${a.aiPrompt.take(70)}»")
+        AutomationTriggerType.APP_OPENED -> "открытие ${trigger.appLabel.ifBlank { trigger.packageName }}"
+        AutomationTriggerType.WIFI_CONNECTED -> "Wi-Fi подключён"
+        AutomationTriggerType.WIFI_DISCONNECTED -> "Wi-Fi отключён"
+        AutomationTriggerType.NOTIFICATION_RECEIVED -> {
+            val app = trigger.appLabel.ifBlank { trigger.packageName }.ifBlank { "любое приложение" }
+            val flt = trigger.notificationFilter.takeIf { it.isNotBlank() }?.let { " («$it»)" }.orEmpty()
+            "уведомление: $app$flt"
+        }
+        AutomationTriggerType.BLUETOOTH_CONNECTED -> {
+            val dev = trigger.bluetoothDeviceName.ifBlank { "любое устройство" }
+            "Bluetooth подключён: $dev"
+        }
+        AutomationTriggerType.BLUETOOTH_DISCONNECTED -> {
+            val dev = trigger.bluetoothDeviceName.ifBlank { "любое устройство" }
+            "Bluetooth отключён: $dev"
+        }
+        AutomationTriggerType.SCREEN_UNLOCKED -> "разблокировка экрана"
+    }
+
+    private fun formatConditionShort(c: AutomationCondition): String = when (c.type) {
+        AutomationConditionType.TIME_WINDOW ->
+            "время ${formatTime(c.startHour, c.startMinute)}-${formatTime(c.endHour, c.endMinute)}"
+        AutomationConditionType.DAYS_OF_WEEK ->
+            "дни ${formatWeekdaysShort(c.daysOfWeek)}"
+        AutomationConditionType.CHARGING_STATE ->
+            if (c.requireCharging) "на зарядке" else "от батареи"
+        AutomationConditionType.BATTERY_RANGE -> buildString {
+            append("батарея ")
+            c.minBattery?.let { append(">=$it% ") }
+            c.maxBattery?.let { append("<=$it%") }
+        }.trim()
+        AutomationConditionType.WIFI_REQUIRED ->
+            if (c.requireWifi) "с Wi-Fi" else "без Wi-Fi"
+        AutomationConditionType.SCREEN_UNLOCKED ->
+            if (c.requireUnlocked) "экран разблокирован" else "экран заблокирован"
+    }
+
+    private fun formatActionShort(a: AutomationAction): String = when (a.type) {
+        AutomationActionType.NOTIFY -> "Уведомление «${a.title.ifBlank { a.text }.take(60)}»"
+        AutomationActionType.SPEAK_TTS -> "Озвучить «${a.text.take(60)}»"
+        AutomationActionType.DEVICE_SETTING -> "Настройка ${a.settingKey} = ${a.settingValue}"
+        AutomationActionType.MEDIA_CONTROL -> "Медиа: ${a.mediaAction}"
+        AutomationActionType.OPEN_APP -> "Открыть приложение: ${a.appQuery}"
+        AutomationActionType.OPEN_URL -> "Открыть URL: ${a.url}"
+        AutomationActionType.WAIT_DELAY -> "Пауза ${a.delaySeconds}с"
+        AutomationActionType.APPEND_FILE -> "Дописать в ${a.filePath}"
+        AutomationActionType.HTTP_REQUEST -> "HTTP ${a.httpMethod} ${a.url}"
+        AutomationActionType.RUN_MACRO -> "UI-макрос: ${a.macroName.ifBlank { a.macroId }}"
+        AutomationActionType.CALL_MCP_TOOL -> "MCP: ${a.mcpToolName}"
+        AutomationActionType.AI_PROMPT -> {
+            val mode = if (a.aiAllowMutations) "с записью" else if (a.aiAllowTools) "read-only" else "без тулов"
+            "ИИ ($mode, ${a.aiDelivery}): «${a.aiPrompt.take(70)}»"
+        }
+    }
+
+    private fun formatWeekdaysShort(days: Set<Int>): String {
+        val names = mapOf(1 to "Пн", 2 to "Вт", 3 to "Ср", 4 to "Чт", 5 to "Пт", 6 to "Сб", 7 to "Вс")
+        return days.sorted().mapNotNull { names[it] }.joinToString(",")
+    }
+
+    private fun Map<*, *>.hasAnyKey(vararg keys: String): Boolean = keys.any { this.containsKey(it) }
+
+    private fun Map<*, *>.anyBoolOrNull(vararg keys: String): Boolean? {
+        for (k in keys) {
+            when (val v = this[k]) {
+                is Boolean -> return v
+                is String -> {
+                    if (v.equals("true", ignoreCase = true)) return true
+                    if (v.equals("false", ignoreCase = true)) return false
                 }
             }
         }
-        append("\nЗащита: пауза ${effectiveCooldownSeconds(rule)}с")
-        val daily = effectiveMaxRunsPerDay(rule)
-        if (daily > 0) append(", лимит $daily/день")
+        return null
     }
 
     private fun parseHourMinute(raw: String, defaultHour: Int, defaultMinute: Int): Pair<Int, Int> {

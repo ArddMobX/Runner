@@ -776,4 +776,163 @@ class AutomationPolicyTest {
         )
         assertEquals("Заряд 84% в 09:05 ({{unknown}})", rendered)
     }
+
+    @Test
+    fun applyPatchFromToolArgs_partialUpdatePreservesStatsAndMergesTrigger() {
+        val existing = AutomationRule(
+            id = "rule-morning",
+            name = "Утренний режим",
+            description = "Старт дня",
+            enabled = true,
+            trigger = AutomationTrigger(
+                type = AutomationTriggerType.SCHEDULE,
+                hour = 8,
+                minute = 0,
+                daysOfWeek = setOf(1, 2, 3, 4, 5)
+            ),
+            conditions = listOf(
+                AutomationCondition(type = AutomationConditionType.WIFI_REQUIRED, requireWifi = true)
+            ),
+            actions = listOf(
+                AutomationAction(
+                    id = "a1",
+                    type = AutomationActionType.DEVICE_SETTING,
+                    settingKey = "volume_media",
+                    settingValue = "60"
+                )
+            ),
+            cooldownSeconds = 60,
+            maxRunsPerDay = 0,
+            createdAt = 1_700_000_000_000L,
+            totalRuns = 12,
+            lastTriggeredAt = 1_700_010_000_000L,
+            lastStatus = "OK"
+        )
+
+        // Частичная правка времени без повторения type и days_of_week сохраняет расписание, дни и статистику
+        val patchedTime = AutomationPolicy.applyPatchFromToolArgs(
+            existing = existing,
+            argsJson = """{"id":"rule-morning","trigger":{"hour":9,"minute":30}}"""
+        ) { "new-id" }.getOrThrow()
+
+        assertEquals("rule-morning", patchedTime.id)
+        assertEquals(12, patchedTime.totalRuns)
+        assertEquals(1_700_000_000_000L, patchedTime.createdAt)
+        assertEquals(AutomationTriggerType.SCHEDULE, patchedTime.trigger.type)
+        assertEquals(9, patchedTime.trigger.hour)
+        assertEquals(30, patchedTime.trigger.minute)
+        assertEquals(setOf(1, 2, 3, 4, 5), patchedTime.trigger.daysOfWeek)
+        assertEquals(1, patchedTime.conditions.size)
+        assertEquals("60", patchedTime.actions.first().settingValue)
+
+        // Очистка условий + добавление AI-действия принудительно включает read-only и безопасные лимиты
+        val patchedAi = AutomationPolicy.applyPatchFromToolArgs(
+            existing = patchedTime,
+            argsJson = """
+                {
+                  "id": "rule-morning",
+                  "conditions": [],
+                  "actions": [
+                    {
+                      "type": "ai_prompt",
+                      "ai_prompt": "Сделай план дня",
+                      "ai_delivery": "notify",
+                      "ai_allow_mutations": true
+                    }
+                  ]
+                }
+            """.trimIndent()
+        ) { "ai-act-1" }.getOrThrow()
+
+        assertTrue(patchedAi.conditions.isEmpty())
+        assertEquals(AutomationActionType.AI_PROMPT, patchedAi.actions.first().type)
+        assertFalse(patchedAi.actions.first().aiAllowMutations)
+        assertEquals(AutomationRule.MIN_AI_COOLDOWN_SECONDS, patchedAi.cooldownSeconds)
+        assertEquals(AutomationRule.DEFAULT_AI_MAX_RUNS_PER_DAY, patchedAi.maxRunsPerDay)
+
+        // Смена типа триггера корректно валидирует новый тип
+        val invalidSwitch = AutomationPolicy.applyPatchFromToolArgs(
+            existing = existing,
+            argsJson = """{"id":"rule-morning","trigger":{"type":"app_opened"}}"""
+        ) { "x" }
+        assertTrue(invalidSwitch.isFailure)
+    }
+
+    @Test
+    fun summarizeRuleAndUpdatePreview_includeConditionsAndWeekdays() {
+        val rule = AutomationRule(
+            id = "r-sum",
+            name = "Рабочий режим",
+            trigger = AutomationTrigger(
+                type = AutomationTriggerType.SCHEDULE,
+                hour = 8,
+                minute = 30,
+                daysOfWeek = setOf(1, 3, 5)
+            ),
+            conditions = listOf(
+                AutomationCondition(type = AutomationConditionType.TIME_WINDOW, startHour = 8, endHour = 19),
+                AutomationCondition(type = AutomationConditionType.WIFI_REQUIRED, requireWifi = true)
+            ),
+            actions = listOf(
+                AutomationAction(type = AutomationActionType.DEVICE_SETTING, settingKey = "volume_media", settingValue = "70")
+            )
+        )
+        val summary = AutomationPolicy.summarizeRule(rule)
+        assertTrue(summary.contains("Пн,Ср,Пт"))
+        assertTrue(summary.contains("время 08:00-19:00"))
+        assertTrue(summary.contains("с Wi-Fi"))
+
+        val patchPreview = AutomationPolicy.summarizeUpdatePatchArgs(
+            """{"id":"r-sum","trigger":{"hour":9,"minute":15},"conditions":[]}"""
+        )
+        assertTrue(patchPreview.contains("09:15"))
+        assertTrue(patchPreview.contains("очищены"))
+    }
+
+    @Test
+    fun detectMissingPermissions_reportsOnlyRelevantGaps() {
+        val allOff = AutomationPolicy.PermissionFlags(
+            ignoringBatteryOptimizations = false,
+            canScheduleExactAlarms = false,
+            notificationsAllowed = false,
+            notificationListenerEnabled = false,
+            accessibilityEnabled = false,
+            bluetoothConnectGranted = false
+        )
+        val allOn = AutomationPolicy.PermissionFlags(
+            ignoringBatteryOptimizations = true,
+            canScheduleExactAlarms = true,
+            notificationsAllowed = true,
+            notificationListenerEnabled = true,
+            accessibilityEnabled = true,
+            bluetoothConnectGranted = true
+        )
+
+        val notifRule = AutomationRule(
+            id = "r-n",
+            name = "Важные пуши",
+            trigger = AutomationTrigger(type = AutomationTriggerType.NOTIFICATION_RECEIVED, packageName = "org.telegram.messenger"),
+            actions = listOf(AutomationAction(type = AutomationActionType.NOTIFY, title = "Важно", text = "{{notif_text}}"))
+        )
+        val notifWarnings = AutomationPolicy.detectMissingPermissions(notifRule, allOff)
+        assertEquals(3, notifWarnings.size) // listener + post notify + battery
+        assertTrue(AutomationPolicy.detectMissingPermissions(notifRule, allOn).isEmpty())
+
+        val manualSilentRule = AutomationRule(
+            id = "r-m",
+            name = "Ручной без звука",
+            trigger = AutomationTrigger(type = AutomationTriggerType.MANUAL),
+            actions = listOf(AutomationAction(type = AutomationActionType.DEVICE_SETTING, settingKey = "ringer_mode", settingValue = "vibrate"))
+        )
+        assertTrue(AutomationPolicy.detectMissingPermissions(manualSilentRule, allOff).isEmpty())
+
+        val appMacroRule = AutomationRule(
+            id = "r-a",
+            name = "Авто-макрос",
+            trigger = AutomationTrigger(type = AutomationTriggerType.APP_OPENED, packageName = "com.example.app"),
+            actions = listOf(AutomationAction(type = AutomationActionType.RUN_MACRO, macroName = "Мой макрос"))
+        )
+        val appWarnings = AutomationPolicy.detectMissingPermissions(appMacroRule, allOff)
+        assertEquals(2, appWarnings.size) // accessibility (reported once) + battery
+    }
 }
