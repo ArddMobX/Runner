@@ -150,8 +150,6 @@ fun WorkspaceFolderBar(
 fun WorkspaceFolderSheet(
     workingDir: String,
     autoApprove: Boolean,
-    sandboxFileCount: Int = 0,
-    onOpenSandboxWorkspace: (() -> Unit)? = null,
     onWorkingDirChange: (String) -> Unit,
     onAutoApproveChange: (Boolean) -> Unit,
     onDismiss: () -> Unit
@@ -416,62 +414,6 @@ fun WorkspaceFolderSheet(
                             checkedTrackColor = MaterialTheme.colorScheme.primary
                         )
                     )
-                }
-            }
-
-            if (onOpenSandboxWorkspace != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Surface(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onDismiss()
-                        onOpenSandboxWorkspace()
-                    },
-                    shape = RunnerShapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(
-                        0.6.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = RunnerIcons.Terminal,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = tr("Файлы Python-песочницы (/workspace)", "Python sandbox files (/workspace)"),
-                                fontSize = TypeScale.body,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (sandboxFileCount > 0) {
-                                    tr("Файлов в этом чате: $sandboxFileCount", "Files in this chat: $sandboxFileCount")
-                                } else {
-                                    tr("Открыть input/, work/ и output/ чата", "Browse chat input/, work/, and output/")
-                                },
-                                fontSize = TypeScale.caption,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(
-                            imageVector = RunnerIcons.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
                 }
             }
 

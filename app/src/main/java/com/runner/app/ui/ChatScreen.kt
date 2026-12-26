@@ -202,10 +202,6 @@ import com.runner.app.ui.components.StatusPulsingDot
 import com.runner.app.ui.components.ToolOutputView
 import com.runner.app.ui.components.InlineUiHost
 import com.runner.app.ui.components.LocalInlineUiHost
-import com.runner.app.sandbox.SandboxArtifactCodec
-import com.runner.app.sandbox.SandboxTools
-import com.runner.app.ui.components.SandboxArtifactList
-import com.runner.app.ui.components.SandboxWorkspaceSheet
 import com.runner.app.ui.components.WebPreviewDialog
 import com.runner.app.ui.components.WebPreviewSource
 import com.runner.app.ui.components.attachmentTypeName
@@ -382,8 +378,6 @@ fun ChatScreen(
     }
     var showModelPicker by remember { mutableStateOf(false) }
     var showFolderSheet by remember { mutableStateOf(false) }
-    var showSandboxWorkspaceSheet by remember { mutableStateOf(false) }
-    val sandboxWorkspaceFileCount by viewModel.sandboxWorkspaceFileCount.collectAsState()
     var showContextSheet by remember { mutableStateOf(false) }
     var retryProviderChoices by remember { mutableStateOf<List<com.runner.app.data.Provider>>(emptyList()) }
     var userMessageActionTarget by remember { mutableStateOf<ChatMessage?>(null) }
@@ -720,10 +714,6 @@ fun ChatScreen(
             }
             "auto" -> {
                 onOpenAutomations()
-                true
-            }
-            "workspace" -> {
-                showSandboxWorkspaceSheet = true
                 true
             }
             "status" -> {
@@ -1073,21 +1063,9 @@ fun ChatScreen(
         WorkspaceFolderSheet(
             workingDir = appSettings.defaultWorkingDir,
             autoApprove = appSettings.autoApproveInWorkingDir,
-            sandboxFileCount = sandboxWorkspaceFileCount,
-            onOpenSandboxWorkspace = { showSandboxWorkspaceSheet = true },
             onWorkingDirChange = { viewModel.updateSettings(appSettings.copy(defaultWorkingDir = it)) },
             onAutoApproveChange = { viewModel.updateSettings(appSettings.copy(autoApproveInWorkingDir = it)) },
             onDismiss = { showFolderSheet = false }
-        )
-    }
-
-    if (showSandboxWorkspaceSheet && pendingConfirmation == null) {
-        SandboxWorkspaceSheet(
-            sessionId = currentSessionId ?: "default",
-            onOpenImagePreview = { paths, idx -> lightboxImages = paths to idx },
-            onOpenWebPreview = { source -> previewSource = source },
-            onWorkspaceChanged = { viewModel.refreshSandboxWorkspaceCount() },
-            onDismiss = { showSandboxWorkspaceSheet = false }
         )
     }
 
@@ -1315,54 +1293,6 @@ fun ChatScreen(
                     )
                 },
                 actions = {
-                    val showSandboxBadge = sandboxWorkspaceFileCount > 0 && !appSettings.liveModeEnabled
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showSandboxBadge,
-                        enter = if (MotionSettings.enabled) {
-                            fadeIn(MotionTokens.effectsFast()) + expandHorizontally(MotionTokens.spatialFast())
-                        } else {
-                            EnterTransition.None
-                        },
-                        exit = if (MotionSettings.enabled) {
-                            fadeOut(MotionTokens.effectsFast()) + shrinkHorizontally(MotionTokens.spatialFast())
-                        } else {
-                            ExitTransition.None
-                        }
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = RunnerShapes.pill,
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                modifier = Modifier
-                                    .clip(RunnerShapes.pill)
-                                    .semantics(mergeDescendants = true) { role = Role.Button }
-                                    .bounceClick(scaleDown = 0.92f) {
-                                        showSandboxWorkspaceSheet = true
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = RunnerIcons.Terminal,
-                                        contentDescription = tr("Файлы песочницы", "Sandbox workspace"),
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = sandboxWorkspaceFileCount.toString(),
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        fontSize = TypeScale.micro,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-                    }
                     val showContextPill = !isEmptyChat && shouldShowContextBadge(contextUsage)
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showContextPill,
@@ -1814,7 +1744,6 @@ fun ChatScreen(
                                             onOpenPreview = { previewSource = it },
                                             onOpenSources = { sourcesSheet = it },
                                             onOpenChanges = { changesSheet = it },
-                                            onOpenImagePreview = { paths, idx -> lightboxImages = paths to idx },
                                             onApprovePlan = { viewModel.resolvePlan(true) },
                                             onRejectPlan = { viewModel.resolvePlan(false) }
                                         )
@@ -3676,15 +3605,6 @@ private fun MessageItemContent(
                     )
                 }
 
-                if (message.sandboxArtifacts.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(Spacing.sm))
-                    SandboxArtifactList(
-                        artifacts = message.sandboxArtifacts,
-                        onOpenImagePreview = onOpenImagePreview,
-                        onOpenWebPreview = onOpenPreview
-                    )
-                }
-
                 val hasContent = message.content.isNotBlank()
                 // Кнопки живут только у настоящего финального ответа.
                 // Реплики внутри хода и временный текст стрима их не получают.
@@ -3778,8 +3698,7 @@ private fun MessageItemContent(
             classicLook = classicLook,
             onUndoTrash = onUndoTrash,
             onOpenPreview = onOpenPreview,
-            onOpenSources = onOpenSources,
-            onOpenImagePreview = onOpenImagePreview
+            onOpenSources = onOpenSources
         )
 
         MessageRole.NARRATION -> NarrationRow(text = message.content)
@@ -4984,7 +4903,6 @@ private fun TaskActivityCard(
     onOpenPreview: (WebPreviewSource) -> Unit,
     onOpenSources: (List<WebSource>) -> Unit,
     onOpenChanges: (List<FileChange>) -> Unit,
-    onOpenImagePreview: (List<String>, Int) -> Unit = { _, _ -> },
     onApprovePlan: () -> Unit,
     onRejectPlan: () -> Unit
 ) {
@@ -5001,16 +4919,12 @@ private fun TaskActivityCard(
             onOpenPreview = onOpenPreview,
             onOpenSources = onOpenSources,
             onOpenChanges = onOpenChanges,
-            onOpenImagePreview = onOpenImagePreview,
             onApprovePlan = onApprovePlan,
             onRejectPlan = onRejectPlan
         )
         return
     }
     val toolMessages = remember(messages) { messages.filter { it.role == MessageRole.TOOL_EXECUTION } }
-    val allSandboxArtifacts = remember(toolMessages) {
-        SandboxArtifactCodec.deduplicateLatest(toolMessages.flatMap { it.sandboxArtifacts })
-    }
     val planMessage = remember(messages) { messages.firstOrNull { it.role == MessageRole.PLAN } }
     val planSteps = remember(planMessage?.content) {
         planMessage?.let { parsePlanStepsUi(it.content) }.orEmpty()
@@ -5243,15 +5157,6 @@ private fun TaskActivityCard(
                     onOpenChanges = { onOpenChanges(allChanges) }
                 )
             }
-
-            if (allSandboxArtifacts.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(Spacing.sm))
-                SandboxArtifactList(
-                    artifacts = allSandboxArtifacts,
-                    onOpenImagePreview = onOpenImagePreview,
-                    onOpenWebPreview = onOpenPreview
-                )
-            }
         }
     }
 }
@@ -5391,13 +5296,8 @@ private fun TimelineStepRow(
     onOpenChanges: (List<FileChange>) -> Unit
 ) {
     val context = LocalContext.current
-    val cleanTool = remember(message.toolName) {
-        message.toolName?.substringAfterLast(':')?.trim().orEmpty()
-    }
-    val isSandboxCodeTool = cleanTool == SandboxTools.TOOL_RUN_PYTHON ||
-        cleanTool == SandboxTools.TOOL_WRITE_FILE
     var detailsExpanded by remember(message.id) { mutableStateOf(false) }
-    val hasDetails = (showDetails || isSandboxCodeTool) && (
+    val hasDetails = showDetails && (
             !message.toolArgs.isNullOrBlank() || !message.toolOutput.isNullOrBlank()
             )
     val undoRef = remember(message.toolOutput) {
@@ -5524,59 +5424,55 @@ private fun TimelineStepRow(
             Spacer(modifier = Modifier.height(7.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
             Spacer(modifier = Modifier.height(7.dp))
-            if (isSandboxCodeTool) {
-                SandboxToolExpandedDetails(message = message)
-            } else {
-                if (!message.toolArgs.isNullOrBlank() && message.toolArgs != "{}") {
+            if (!message.toolArgs.isNullOrBlank() && message.toolArgs != "{}") {
+                Text(
+                    text = tr("Аргументы", "Arguments"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = TypeScale.caption,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = message.toolArgs,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = TypeScale.caption,
+                    lineHeight = 15.sp,
+                    color = MaterialTheme.colorScheme.outline
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            if (!message.toolOutput.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = tr("Аргументы", "Arguments"),
+                        text = tr("Результат", "Output"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = TypeScale.caption,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = message.toolArgs,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = TypeScale.caption,
-                        lineHeight = 15.sp,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-                if (!message.toolOutput.isNullOrBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = tr("Результат", "Output"),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = TypeScale.caption,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                manager.setPrimaryClip(
-                                    ClipData.newPlainText(tr("Результат инструмента", "Tool output"), message.toolOutput)
-                                )
-                                Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                imageVector = RunnerIcons.ContentCopy,
-                                contentDescription = tr("Копировать", "Copy"),
-                                tint = MaterialTheme.colorScheme.outline,
-                                modifier = Modifier.size(13.dp)
+                    IconButton(
+                        onClick = {
+                            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            manager.setPrimaryClip(
+                                ClipData.newPlainText(tr("Результат инструмента", "Tool output"), message.toolOutput)
                             )
-                        }
+                            Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = RunnerIcons.ContentCopy,
+                            contentDescription = tr("Копировать", "Copy"),
+                            tint = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.size(13.dp)
+                        )
                     }
-                    Spacer(modifier = Modifier.height(3.dp))
-                    ToolOutputView(output = message.toolOutput)
                 }
+                Spacer(modifier = Modifier.height(3.dp))
+                ToolOutputView(output = message.toolOutput)
             }
         }
     }
@@ -5594,22 +5490,16 @@ private fun ToolCard(
     classicLook: Boolean = false,
     onUndoTrash: (String) -> Unit,
     onOpenPreview: (WebPreviewSource) -> Unit,
-    onOpenSources: (List<WebSource>) -> Unit,
-    onOpenImagePreview: (List<String>, Int) -> Unit = { _, _ -> }
+    onOpenSources: (List<WebSource>) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val cleanTool = remember(message.toolName) {
-        message.toolName?.substringAfterLast(':')?.trim().orEmpty()
-    }
-    val isSandboxCodeTool = cleanTool == SandboxTools.TOOL_RUN_PYTHON ||
-        cleanTool == SandboxTools.TOOL_WRITE_FILE
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.spatialFast(),
         label = "chevron_rotation"
     )
-    val hasDetails = (showDetails || isSandboxCodeTool) && (
+    val hasDetails = showDetails && (
             !message.toolArgs.isNullOrBlank() || !message.toolOutput.isNullOrBlank()
             )
 
@@ -5725,60 +5615,56 @@ private fun ToolCard(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                 Spacer(modifier = Modifier.height(8.dp))
 
-                if (isSandboxCodeTool) {
-                    SandboxToolExpandedDetails(message = message)
-                } else {
-                    if (!message.toolArgs.isNullOrBlank() && message.toolArgs != "{}") {
+                if (!message.toolArgs.isNullOrBlank() && message.toolArgs != "{}") {
+                    Text(
+                        text = tr("Аргументы", "Arguments"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = TypeScale.caption,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = message.toolArgs,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = TypeScale.caption,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                    Spacer(modifier = Modifier.height(9.dp))
+                }
+
+                if (!message.toolOutput.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = tr("Аргументы", "Arguments"),
+                            text = tr("Результат", "Output"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = TypeScale.caption,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = message.toolArgs,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = TypeScale.caption,
-                            lineHeight = 15.sp,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                        Spacer(modifier = Modifier.height(9.dp))
-                    }
-
-                    if (!message.toolOutput.isNullOrBlank()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = tr("Результат", "Output"),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = TypeScale.caption,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = {
-                                    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    manager.setPrimaryClip(
-                                        ClipData.newPlainText(tr("Результат инструмента", "Tool output"), message.toolOutput)
-                                    )
-                                    Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(
-                                    imageVector = RunnerIcons.ContentCopy,
-                                    contentDescription = tr("Копировать", "Copy"),
-                                    tint = MaterialTheme.colorScheme.outline,
-                                    modifier = Modifier.size(13.dp)
+                        IconButton(
+                            onClick = {
+                                val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                manager.setPrimaryClip(
+                                    ClipData.newPlainText(tr("Результат инструмента", "Tool output"), message.toolOutput)
                                 )
-                            }
+                                Toast.makeText(context, tr("Скопировано", "Copied"), Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = RunnerIcons.ContentCopy,
+                                contentDescription = tr("Копировать", "Copy"),
+                                tint = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(13.dp)
+                            )
                         }
-                        Spacer(modifier = Modifier.height(3.dp))
-                        ToolOutputView(output = message.toolOutput)
                     }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    ToolOutputView(output = message.toolOutput)
                 }
             }
 
@@ -5796,15 +5682,6 @@ private fun ToolCard(
                 PreviewButton(
                     label = tr("Открыть превью ${preview.title}", "Preview ${preview.title}"),
                     onClick = { onOpenPreview(preview) }
-                )
-            }
-
-            if (message.sandboxArtifacts.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(Spacing.sm))
-                SandboxArtifactList(
-                    artifacts = message.sandboxArtifacts,
-                    onOpenImagePreview = onOpenImagePreview,
-                    onOpenWebPreview = onOpenPreview
                 )
             }
         }

@@ -22,7 +22,3 @@ captures/
 keystore-backup/
 *.jks
 *.keystore
-
-# Python bytecode cache from local tests
-__pycache__/
-*.pyc

@@ -196,7 +196,6 @@ internal sealed interface SettingsRoute {
     data object Memory : SettingsRoute
     data object Mcp : SettingsRoute
     data object Automations : SettingsRoute
-    data object PythonSandbox : SettingsRoute
     data object Access : SettingsRoute
     data object Security : SettingsRoute
     data object Appearance : SettingsRoute
@@ -278,7 +277,6 @@ fun SettingsScreen(
         SettingsRoute.Memory -> tr("Память о пользователе", "User memory")
         SettingsRoute.Mcp -> tr("MCP-серверы", "MCP servers")
         SettingsRoute.Automations -> tr("Автоматизации", "Automations")
-        SettingsRoute.PythonSandbox -> tr("Python-песочница", "Python sandbox")
         SettingsRoute.Access -> tr("Доступы", "Permissions")
         SettingsRoute.Security -> tr("Безопасность", "Security")
         SettingsRoute.Appearance -> tr("Внешний вид", "Appearance")
@@ -391,7 +389,6 @@ fun SettingsScreen(
                         viewModel = viewModel,
                         onOpenBuilderChat = onBackClick
                     )
-                    SettingsRoute.PythonSandbox -> PythonSandboxScreen()
 
                     SettingsRoute.Access -> AccessSettings(viewModel, onOpenStorageSettings, onOpenAppSettings)
 
@@ -596,14 +593,6 @@ private fun SettingsRoot(
             description = ShizukuBridge.userFacingStatus(context, appSettings.termuxEnabled),
             icon = RunnerIcons.Terminal,
             route = SettingsRoute.AgentTools
-        ),
-        SearchableSetting(
-            title = tr("Python-песочница", "Python sandbox"),
-            section = tr("Агент", "Agent"),
-            description = pythonSandboxSummary(context),
-            keywords = "python chaquopy sandbox песочница питон графики matplotlib pillow excel pdf",
-            icon = RunnerIcons.Code,
-            route = SettingsRoute.PythonSandbox
         ),
         SearchableSetting(
             title = tr("Журнал shell-команд", "Shell command log"),
@@ -1209,13 +1198,6 @@ private fun SettingsRoot(
                 },
                 onClick = { onNavigate(SettingsRoute.Automations) },
                 icon = RunnerIcons.Schedule
-            )
-            SettingsDivider()
-            SettingsRow(
-                label = tr("Python-песочница", "Python sandbox"),
-                value = pythonSandboxSummary(context),
-                onClick = { onNavigate(SettingsRoute.PythonSandbox) },
-                icon = RunnerIcons.Code
             )
         }
 
@@ -4293,13 +4275,6 @@ private fun AgentToolsSettings(viewModel: MainViewModel, onNavigate: (SettingsRo
                 value = tr("выполненные и отклонённые", "executed & blocked"),
                 onClick = { onNavigate(SettingsRoute.ShellLog) },
                 icon = RunnerIcons.Terminal
-            )
-            SettingsDivider()
-            SettingsRow(
-                label = tr("Python-песочница", "Python sandbox"),
-                value = pythonSandboxSummary(LocalContext.current),
-                onClick = { onNavigate(SettingsRoute.PythonSandbox) },
-                icon = RunnerIcons.Code
             )
         }
 

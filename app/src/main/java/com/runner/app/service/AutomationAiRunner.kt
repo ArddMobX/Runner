@@ -21,9 +21,6 @@ import com.runner.app.data.SettingsStore
 import com.runner.app.data.UserMemoryPolicy
 import com.runner.app.data.db.ChatDatabase
 import com.runner.app.data.db.MessageEntity
-import com.runner.app.sandbox.SandboxArtifact
-import com.runner.app.sandbox.SandboxArtifactCodec
-import com.runner.app.sandbox.SandboxWorkspaceManager
 import com.runner.app.tools.ToolDispatcher
 import com.runner.app.ui.MessageRole
 import com.runner.app.util.SecretRedactor
@@ -33,7 +30,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.util.UUID
 
 /**
@@ -132,117 +128,129 @@ object AutomationAiRunner {
 
         val client = OpenAIClient()
         val startedAt = System.currentTimeMillis()
-        val sandboxRunId = "auto_${rule.id}_${UUID.randomUUID().toString().take(8)}"
-        val producedArtifacts = mutableListOf<SandboxArtifact>()
         var finalAnswer: String? = null
         var lastMetrics: GenerationMetrics? = null
         var steps = 0
 
-        try {
-            while (steps < MAX_AI_STEPS) {
-                steps++
-                val metrics = GenerationMetrics()
-                lastMetrics = metrics
-                val result = client.sendChatCompletion(
-                    baseUrl = provider.baseUrl,
-                    apiKey = apiKey,
-                    modelName = model,
-                    messages = messages,
-                    reverseProxyUrl = settings.reverseProxyUrl,
-                    connectTimeoutSeconds = settings.connectTimeoutSeconds.coerceIn(10, 45),
-                    responseTimeoutSeconds = settings.responseTimeoutSeconds.coerceIn(30, 120),
-                    customHeaders = settings.customHeaders,
-                    temperature = 0.25,
-                    maxTokens = if (settings.maxOutputTokens in 256..4096) settings.maxOutputTokens else 1536,
-                    streaming = false,
-                    metrics = metrics,
-                    withTools = allowedTools.isNotEmpty() && steps < MAX_AI_STEPS,
-                    toolNames = allowedTools,
-                    liveMode = false,
-                    providerKind = provider.kind,
-                    officialDeepSeekHost = provider.isOfficialDeepSeekHost,
-                    maxRetries = 1
-                )
+        while (steps < MAX_AI_STEPS) {
+            steps++
+            val metrics = GenerationMetrics()
+            lastMetrics = metrics
+            val result = client.sendChatCompletion(
+                baseUrl = provider.baseUrl,
+                apiKey = apiKey,
+                modelName = model,
+                messages = messages,
+                reverseProxyUrl = settings.reverseProxyUrl,
+                connectTimeoutSeconds = settings.connectTimeoutSeconds.coerceIn(10, 45),
+                responseTimeoutSeconds = settings.responseTimeoutSeconds.coerceIn(30, 120),
+                customHeaders = settings.customHeaders,
+                temperature = 0.25,
+                maxTokens = if (settings.maxOutputTokens in 256..4096) settings.maxOutputTokens else 1536,
+                streaming = false,
+                metrics = metrics,
+                withTools = allowedTools.isNotEmpty() && steps < MAX_AI_STEPS,
+                toolNames = allowedTools,
+                liveMode = false,
+                providerKind = provider.kind,
+                officialDeepSeekHost = provider.isOfficialDeepSeekHost,
+                maxRetries = 1
+            )
 
-                when (result) {
-                    is AIResponseResult.TextResult -> {
-                        finalAnswer = result.text.trim()
-                        break
-                    }
+            when (result) {
+                is AIResponseResult.TextResult -> {
+                    finalAnswer = result.text.trim()
+                    break
+                }
 
-                    is AIResponseResult.ToolCallsResult -> {
-                        messages.put(result.assistantMessageJson)
-                        for (call in result.toolCalls) {
-                            val toolOut = executeAllowedBackgroundTool(
-                                context = appCtx,
-                                repository = repository,
-                                toolName = call.name,
-                                argumentsJson = call.arguments,
-                                allowedTools = allowedTools,
-                                allowMutations = effectiveAllowMutations,
-                                webSearchApiKey = settings.webSearchApiKey,
-                                connectTimeout = settings.connectTimeoutSeconds,
-                                readTimeout = settings.responseTimeoutSeconds.coerceAtLeast(30),
-                                sandboxSessionId = sandboxRunId,
-                                onSandboxArtifacts = { producedArtifacts += it }
-                            )
-                            messages.put(JSONObject().apply {
-                                put("role", "tool")
-                                put("tool_call_id", call.id)
-                                put("name", call.name)
-                                put("content", toolOut)
-                            })
-                        }
-                    }
-
-                    is AIResponseResult.Error -> {
-                        val err = SecretRedactor.redact(result.message).trim()
-                        return@withContext AutomationActionExecutor.ActionOutcome(
-                            tr("ИИ (${provider.name}): $err", "AI (${provider.name}): $err"),
-                            isError = true
+                is AIResponseResult.ToolCallsResult -> {
+                    messages.put(result.assistantMessageJson)
+                    for (call in result.toolCalls) {
+                        val toolOut = executeAllowedBackgroundTool(
+                            context = appCtx,
+                            repository = repository,
+                            toolName = call.name,
+                            argumentsJson = call.arguments,
+                            allowedTools = allowedTools,
+                            allowMutations = effectiveAllowMutations,
+                            webSearchApiKey = settings.webSearchApiKey,
+                            connectTimeout = settings.connectTimeoutSeconds,
+                            readTimeout = settings.responseTimeoutSeconds.coerceAtLeast(30)
                         )
-                    }
-
-                    AIResponseResult.Cancelled -> {
-                        return@withContext AutomationActionExecutor.ActionOutcome(
-                            tr("Запрос ИИ отменён", "AI request cancelled"),
-                            isError = true
-                        )
+                        messages.put(JSONObject().apply {
+                            put("role", "tool")
+                            put("tool_call_id", call.id)
+                            put("name", call.name)
+                            put("content", toolOut)
+                        })
                     }
                 }
-            }
 
-            val answerText = finalAnswer?.take(MAX_OUTPUT_CHARS)?.trim().orEmpty()
-            if (answerText.isEmpty()) {
-                return@withContext AutomationActionExecutor.ActionOutcome(
-                    tr("ИИ не вернул текстовый ответ за $MAX_AI_STEPS шагов", "AI did not return a text answer within $MAX_AI_STEPS steps"),
-                    isError = true
+                is AIResponseResult.Error -> {
+                    val err = SecretRedactor.redact(result.message).trim()
+                    return@withContext AutomationActionExecutor.ActionOutcome(
+                        tr("ИИ (${provider.name}): $err", "AI (${provider.name}): $err"),
+                        isError = true
+                    )
+                }
+
+                AIResponseResult.Cancelled -> {
+                    return@withContext AutomationActionExecutor.ActionOutcome(
+                        tr("Запрос ИИ отменён", "AI request cancelled"),
+                        isError = true
+                    )
+                }
+            }
+        }
+
+        val answerText = finalAnswer?.take(MAX_OUTPUT_CHARS)?.trim().orEmpty()
+        if (answerText.isEmpty()) {
+            return@withContext AutomationActionExecutor.ActionOutcome(
+                tr("ИИ не вернул текстовый ответ за $MAX_AI_STEPS шагов", "AI did not return a text answer within $MAX_AI_STEPS steps"),
+                isError = true
+            )
+        }
+
+        val elapsedMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+        val delivery = action.aiDelivery.lowercase()
+        var createdSessionId: String? = null
+
+        if (delivery == "chat" || delivery == "notify_and_chat") {
+            createdSessionId = runCatching {
+                saveToNewChatSession(
+                    repository = repository,
+                    ruleName = rule.name,
+                    prompt = renderedPrompt,
+                    answer = answerText,
+                    model = model,
+                    durationMs = elapsedMs,
+                    metrics = lastMetrics,
+                    conversationMessages = messages
+                )
+            }.getOrNull()
+        }
+
+        when (delivery) {
+            "notify" -> {
+                TaskNotificationManager.notifyAutomation(
+                    context = appCtx,
+                    ruleId = rule.id,
+                    title = rule.name,
+                    body = answerText
                 )
             }
-
-            val elapsedMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
-            val delivery = action.aiDelivery.lowercase()
-            var createdSessionId: String? = null
-
-            if (delivery == "chat" || delivery == "notify_and_chat") {
-                createdSessionId = runCatching {
-                    saveToNewChatSession(
-                        context = appCtx,
-                        repository = repository,
-                        ruleName = rule.name,
-                        prompt = renderedPrompt,
-                        answer = answerText,
-                        model = model,
-                        durationMs = elapsedMs,
-                        metrics = lastMetrics,
-                        conversationMessages = messages,
-                        sandboxArtifacts = SandboxArtifactCodec.deduplicateLatest(producedArtifacts)
-                    )
-                }.getOrNull()
+            "chat" -> {
+                TaskNotificationManager.notifyAutomation(
+                    context = appCtx,
+                    ruleId = rule.id,
+                    title = rule.name,
+                    body = tr("Готово, открой чат: ", "Ready, open chat: ") + answerText.replace('\n', ' ').take(120),
+                    sessionId = createdSessionId
+                )
             }
-
-            when (delivery) {
-                "notify" -> {
+            "speak" -> {
+                val spoken = AutomationActionExecutor.speakOneShot(appCtx, answerText.replace('\n', ' ').take(500))
+                if (!spoken) {
                     TaskNotificationManager.notifyAutomation(
                         context = appCtx,
                         ruleId = rule.id,
@@ -250,44 +258,20 @@ object AutomationAiRunner {
                         body = answerText
                     )
                 }
-                "chat" -> {
-                    TaskNotificationManager.notifyAutomation(
-                        context = appCtx,
-                        ruleId = rule.id,
-                        title = rule.name,
-                        body = tr("Готово, открой чат: ", "Ready, open chat: ") + answerText.replace('\n', ' ').take(120),
-                        sessionId = createdSessionId
-                    )
-                }
-                "speak" -> {
-                    val spoken = AutomationActionExecutor.speakOneShot(appCtx, answerText.replace('\n', ' ').take(500))
-                    if (!spoken) {
-                        TaskNotificationManager.notifyAutomation(
-                            context = appCtx,
-                            ruleId = rule.id,
-                            title = rule.name,
-                            body = answerText
-                        )
-                    }
-                }
-                else -> { // notify_and_chat
-                    TaskNotificationManager.notifyAutomation(
-                        context = appCtx,
-                        ruleId = rule.id,
-                        title = rule.name,
-                        body = answerText,
-                        sessionId = createdSessionId
-                    )
-                }
             }
-
-            val preview = answerText.replace('\n', ' ').trim().take(120)
-            AutomationActionExecutor.ActionOutcome("ИИ ($model): $preview")
-        } finally {
-            runCatching {
-                SandboxWorkspaceManager(appCtx).clearSession(sandboxRunId)
+            else -> { // notify_and_chat
+                TaskNotificationManager.notifyAutomation(
+                    context = appCtx,
+                    ruleId = rule.id,
+                    title = rule.name,
+                    body = answerText,
+                    sessionId = createdSessionId
+                )
             }
         }
+
+        val preview = answerText.replace('\n', ' ').trim().take(120)
+        AutomationActionExecutor.ActionOutcome("ИИ ($model): $preview")
     }
 
     private fun resolveProvider(store: ProviderStore, requestedId: String): Provider? {
@@ -351,10 +335,7 @@ object AutomationAiRunner {
         } else if (!allowMutations) {
             appendLine("Режим безопасности: ТОЛЬКО ЧТЕНИЕ (read-only). Ты можешь вызывать только доступные инструменты чтения и вернуть текстовый результат.")
         } else {
-            appendLine(
-                "Разрешены инструменты чтения, встроенная Python-песочница (sandbox_run_python, OUTPUT_DIR) " +
-                    "и безопасная запись (write_file, календарь, non-destructive MCP). Деструктивные операции в фоне запрещены."
-            )
+            appendLine("Разрешены инструменты чтения и безопасная запись (write_file, календарь, non-destructive MCP). Деструктивные операции в фоне запрещены.")
         }
         if (memorySection.isNotBlank()) {
             appendLine()
@@ -371,9 +352,7 @@ object AutomationAiRunner {
         allowMutations: Boolean,
         webSearchApiKey: String,
         connectTimeout: Int,
-        readTimeout: Int,
-        sandboxSessionId: String,
-        onSandboxArtifacts: (List<SandboxArtifact>) -> Unit
+        readTimeout: Int
     ): String {
         val cleanName = toolName.substringAfterLast(":").trim()
         if (cleanName !in allowedTools) {
@@ -429,14 +408,11 @@ object AutomationAiRunner {
             liveConfirmEveryStep = false,
             webSearchApiKey = webSearchApiKey,
             termuxEnabled = false,
-            shizukuEnabled = false,
-            sandboxSessionId = sandboxSessionId,
-            onSandboxArtifacts = onSandboxArtifacts
+            shizukuEnabled = false
         )
     }
 
     private suspend fun saveToNewChatSession(
-        context: Context,
         repository: ChatRepository,
         ruleName: String,
         prompt: String,
@@ -444,12 +420,10 @@ object AutomationAiRunner {
         model: String,
         durationMs: Long,
         metrics: GenerationMetrics?,
-        conversationMessages: JSONArray,
-        sandboxArtifacts: List<SandboxArtifact> = emptyList()
+        conversationMessages: JSONArray
     ): String {
         val now = System.currentTimeMillis()
         val session = repository.createSession(title = tr("Авто: ", "Auto: ") + ruleName.take(42))
-        val transferredArtifacts = transferArtifactsToSession(context, session.id, sandboxArtifacts)
         repository.saveMessage(
             MessageEntity(
                 id = UUID.randomUUID().toString(),
@@ -468,8 +442,7 @@ object AutomationAiRunner {
                 createdAt = now + 1L,
                 durationMs = durationMs,
                 promptTokens = metrics?.promptTokens,
-                completionTokens = metrics?.completionTokens,
-                sandboxArtifactsJson = SandboxArtifactCodec.encode(transferredArtifacts)
+                completionTokens = metrics?.completionTokens
             )
         )
         repository.updateSessionModel(session.id, model)
@@ -482,34 +455,5 @@ object AutomationAiRunner {
         }
         repository.updateContext(session.id, ctxCopy.toString())
         return session.id
-    }
-
-    private fun transferArtifactsToSession(
-        context: Context,
-        targetSessionId: String,
-        artifacts: List<SandboxArtifact>
-    ): List<SandboxArtifact> {
-        if (artifacts.isEmpty()) return emptyList()
-        val mgr = SandboxWorkspaceManager(context)
-        val targetWorkspace = mgr.workspaceForSession(targetSessionId)
-        val out = mutableListOf<SandboxArtifact>()
-        for (art in artifacts) {
-            val source = File(art.absolutePath)
-            if (!source.isFile) continue
-            val relPath = art.relativePath.ifBlank { "output/${art.name}" }
-            val dest = runCatching { mgr.resolveSafePath(targetWorkspace, relPath) }.getOrNull() ?: continue
-            runCatching {
-                dest.parentFile?.mkdirs()
-                source.copyTo(dest, overwrite = true)
-                out.add(
-                    art.copy(
-                        absolutePath = dest.absolutePath,
-                        sizeBytes = dest.length(),
-                        lastModifiedMs = dest.lastModified()
-                    )
-                )
-            }
-        }
-        return out
     }
 }

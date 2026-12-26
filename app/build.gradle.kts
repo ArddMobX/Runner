@@ -7,7 +7,6 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.devtools.ksp")
-    id("com.chaquo.python")
 }
 
 // ---------------------------------------------------------------------------
@@ -100,15 +99,6 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
-        ndk {
-            // Chaquopy с Python 3.12+ поддерживает 64-битные ABI.
-            // По умолчанию включаем arm64-v8a для компактного APK;
-            // для эмулятора x86_64 можно передать -PrunnerIncludeX86_64=true.
-            abiFilters += listOf("arm64-v8a")
-            if ((findProperty("runnerIncludeX86_64") as? String)?.equals("true", ignoreCase = true) == true) {
-                abiFilters += "x86_64"
-            }
-        }
     }
 
     signingConfigs {
@@ -170,24 +160,6 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
-        }
-    }
-}
-
-chaquopy {
-    defaultConfig {
-        // Python 3.12 совпадает с системным Python на Ubuntu 24.04 (CI и локальная сборка).
-        version = "3.12"
-        pip {
-            // Базовый набор «из коробки» для графиков, изображений, Excel, PDF и разбора данных.
-            install("pillow")
-            install("matplotlib")
-            install("openpyxl")
-            install("pypdf")
-            install("beautifulsoup4")
-            install("requests")
-            install("pyyaml")
-            install("tabulate")
         }
     }
 }

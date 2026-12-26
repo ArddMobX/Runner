@@ -306,11 +306,7 @@ object AutomationPolicy {
      */
     val BACKGROUND_OPTIONAL_MUTATING_TOOLS: Set<String> = setOf(
         "write_file",
-        "calendar_create_event",
-        "sandbox_run_python",
-        "sandbox_list_files",
-        "sandbox_read_file",
-        "sandbox_write_file"
+        "calendar_create_event"
     )
 
     /**

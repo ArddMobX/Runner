@@ -63,11 +63,6 @@ import com.runner.app.data.McpServerConfig
 import com.runner.app.data.McpServerStore
 import com.runner.app.data.McpToolRegistry
 import com.runner.app.data.MemoryCategory
-import com.runner.app.sandbox.PythonSandboxClient
-import com.runner.app.sandbox.SandboxArtifact
-import com.runner.app.sandbox.SandboxArtifactCodec
-import com.runner.app.sandbox.SandboxTools
-import com.runner.app.sandbox.SandboxWorkspaceManager
 import com.runner.app.data.MemorySavedBanner
 import com.runner.app.data.ModelCatalog
 import com.runner.app.data.UiMacro
@@ -847,9 +842,7 @@ private val UNTRUSTED_OUTPUT_TOOLS: Set<String> = setOf(
     "web_fetch",
     "termux_run",
     "shizuku_run",
-    "calendar_list_events",
-    SandboxTools.TOOL_RUN_PYTHON,
-    SandboxTools.TOOL_READ_FILE
+    "calendar_list_events"
 )
 
 /**
@@ -932,9 +925,7 @@ internal fun looksLikeToolError(output: String): Boolean {
     // Shell не бросает исключение на ненулевой код: он возвращает
     // «Выполнено (код 127)». Такую строку тоже считаем ошибкой, иначе
     // упавшая команда выглядит зелёной.
-    val trimmedStart = output.trimStart()
-    if (SHELL_NONZERO_EXIT.containsMatchIn(trimmedStart)) return true
-    if (PYTHON_SANDBOX_ERROR.containsMatchIn(trimmedStart)) return true
+    if (SHELL_NONZERO_EXIT.containsMatchIn(output.trimStart())) return true
     var inUntrusted = false
     var inFencedCode = false
     for (raw in output.lineSequence()) {
@@ -963,7 +954,6 @@ internal fun looksLikeToolError(output: String): Boolean {
 }
 
 private val SHELL_NONZERO_EXIT = Regex("""^(?:Выполнено \(код|Done \(exit) [1-9]\d*\)""")
-private val PYTHON_SANDBOX_ERROR = Regex("""^Python sandbox:\s*(?:ошибка|таймаут|error|timeout)""", RegexOption.IGNORE_CASE)
 
 /**
  * Аргумент похож на строку из недоверенного вывода?
@@ -1125,8 +1115,6 @@ data class ChatMessage(
     val sources: List<WebSource> = emptyList(),
     /** Файловые изменения шага: карточки «создан/изменён/удалён». */
     val fileChanges: List<FileChange> = emptyList(),
-    /** Артефакты из /workspace/output/, созданные в Python-песочнице. */
-    val sandboxArtifacts: List<SandboxArtifact> = emptyList(),
     /** Полное время ответа агента на задачу. */
     val durationMs: Long? = null,
     /** Время работы конкретного инструмента. */
@@ -1270,21 +1258,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _currentSessionTitle = MutableStateFlow("")
     val currentSessionTitle: StateFlow<String> = _currentSessionTitle.asStateFlow()
-
-    private val _sandboxWorkspaceFileCount = MutableStateFlow(0)
-    val sandboxWorkspaceFileCount: StateFlow<Int> = _sandboxWorkspaceFileCount.asStateFlow()
-
-    fun refreshSandboxWorkspaceCount(sessionIdOverride: String? = null) {
-        val targetId = sessionIdOverride ?: _currentSessionId.value ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val count = runCatching {
-                SandboxWorkspaceManager(getApplication<Application>()).countSessionFiles(targetId)
-            }.getOrDefault(0)
-            if (_currentSessionId.value == targetId) {
-                _sandboxWorkspaceFileCount.value = count
-            }
-        }
-    }
 
     // --- Диалог ---
 
@@ -2406,11 +2379,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sessionSwitchLock.withLock {
                 if (_isRunning.value && _currentSessionId.value == sessionId) return@withLock
                 repository.deleteSession(sessionId)
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        SandboxWorkspaceManager(getApplication<Application>()).clearSession(sessionId)
-                    }
-                }
                 if (_currentSessionId.value == sessionId) {
                     val remaining = repository.observeSessions().first()
                     val next = remaining.firstOrNull() ?: repository.createSession()
@@ -4038,7 +4006,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val switchedSession = _currentSessionId.value != session.id
         _currentSessionId.value = session.id
         _currentSessionTitle.value = session.title
-        refreshSandboxWorkspaceCount(session.id)
         if (_automationBuilderSessionId.value != null && _automationBuilderSessionId.value != session.id) {
             _automationBuilderSessionId.value = null
             _automationBuilderTargetRuleId.value = null
@@ -5035,9 +5002,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         voiceManager.stopSpeaking()
         LiveAgentManager.stop(tr("Остановлено пользователем", "Stopped by user"))
         viewModelScope.launch { releaseVirtualDisplayIfActive() }
-        // Обрыв текущего HTTP-запроса и активного Python-скрипта в :sandbox.
+        // Обрыв текущего HTTP-запроса.
         apiClient.cancelActive()
-        PythonSandboxClient.getInstance(getApplication()).cancelIfRunning()
         // Корутину хода намеренно НЕ отменяем. Отмена может прервать запись
         // ответа инструмента в историю, а assistant с tool_calls без ответа
         // провайдер отклоняет. Вместо этого флаг stopRequested проверяется в
@@ -5213,27 +5179,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                val stagedInputs = if (finalAttachments.isEmpty() && cachedImagePaths.isEmpty()) {
-                    emptyList()
-                } else {
-                    withContext(Dispatchers.IO) {
-                        SandboxTools.stageAttachmentsForSession(
-                            context = getApplication(),
-                            sessionId = sessionId,
-                            attachments = finalAttachments,
-                            cachedImagePaths = cachedImagePaths
-                        )
-                    }
-                }
-                if (stagedInputs.isNotEmpty()) {
-                    refreshSandboxWorkspaceCount(sessionId)
-                }
                 val fileContext = buildAttachmentContext(preparedFiles)
-                val sandboxInputNote = SandboxTools.formatStagedAttachmentsNote(stagedInputs)
-                val combinedAttachmentContext = listOf(fileContext, sandboxInputNote)
-                    .filter { it.isNotBlank() }
-                    .joinToString("\n\n")
-                val modelText = withAttachmentContext(effectiveText, combinedAttachmentContext)
+                val modelText = withAttachmentContext(effectiveText, fileContext)
 
                 repository.saveMessage(
                     MessageEntity(
@@ -6937,8 +6884,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         call: ToolCall,
         info: ToolDispatcher.CriticalActionInfo,
         decision: ConfirmationDecision,
-        onWebSources: (List<WebSource>) -> Unit = {},
-        onSandboxArtifacts: (List<SandboxArtifact>) -> Unit = {}
+        onWebSources: (List<WebSource>) -> Unit = {}
     ): String {
         val cleanName = call.name.substringAfterLast(":")
         if (cleanName in ToolDispatcher.MEMORY_TOOL_NAMES) {
@@ -6972,9 +6918,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             termuxEnabled = _settings.value.termuxEnabled,
             shizukuEnabled = _settings.value.shizukuEnabled,
             shouldStop = { stopRequested },
-            onWebSources = onWebSources,
-            sandboxSessionId = _currentSessionId.value ?: "default",
-            onSandboxArtifacts = onSandboxArtifacts
+            onWebSources = onWebSources
         )
     }
 
@@ -7003,8 +6947,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var toolDurationMs: Long? = null
         // Источники, найденные web_search/web_fetch: приклеиваются к карточке.
         val webSources = mutableListOf<WebSource>()
-        // Артефакты из /workspace/output/, созданные Python-песочницей.
-        val sandboxArtifacts = mutableListOf<SandboxArtifact>()
         // Снимок файла ДО операции: для diff перезаписи нужен старый текст.
         val changeProbe = withContext(Dispatchers.IO) {
             FileChangeTracker.prepare(call.name, call.arguments)
@@ -7357,13 +7299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _currentStatus.value = title
                 val startedAt = System.currentTimeMillis()
-                val result = runConfirmedOperation(
-                    call = call,
-                    info = info,
-                    decision = decision,
-                    onWebSources = { webSources += it },
-                    onSandboxArtifacts = { sandboxArtifacts += it }
-                )
+                val result = runConfirmedOperation(call, info, decision) { webSources += it }
                 toolDurationMs = System.currentTimeMillis() - startedAt
                 result
             }
@@ -7392,9 +7328,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     shizukuEnabled = _settings.value.shizukuEnabled,
                     shouldStop = { stopRequested },
                     onWebSources = { webSources += it },
-                    onSomScreenshot = onSomScreenshot,
-                    sandboxSessionId = sessionId,
-                    onSandboxArtifacts = { sandboxArtifacts += it }
+                    onSomScreenshot = onSomScreenshot
                 )
             }
             toolDurationMs = System.currentTimeMillis() - startedAt
@@ -7442,11 +7376,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             emptyList()
         }
-        val cleanSandboxArtifacts = if (!declined) {
-            SandboxArtifactCodec.deduplicateLatest(sandboxArtifacts)
-        } else {
-            emptyList()
-        }
         val baseSummary = ToolDispatcher.summarizeResult(output)
         val summary = if (autoApprovedUntrusted && baseSummary.isNotBlank()) {
             "⚠ $baseSummary"
@@ -7467,8 +7396,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isError = isError,
                     isDeclined = declined,
                     sources = webSources.toList(),
-                    fileChanges = fileChanges,
-                    sandboxArtifacts = cleanSandboxArtifacts
+                    fileChanges = fileChanges
                 )
             } else {
                 message
@@ -7489,8 +7417,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 createdAt = System.currentTimeMillis(),
                 toolDurationMs = toolDurationMs,
                 sourcesJson = sourcesToJson(webSources),
-                changesJson = changesToJson(fileChanges),
-                sandboxArtifactsJson = SandboxArtifactCodec.encode(cleanSandboxArtifacts)
+                changesJson = changesToJson(fileChanges)
             )
         )
 
@@ -7509,9 +7436,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // изменился, а не на каждом вызове инструмента.
         if (TrashStore.undoRefFromOutput(output) != null) {
             refreshTrash()
-        }
-        if (cleanToolNameForGate in ToolDispatcher.SANDBOX_TOOL_NAMES) {
-            refreshSandboxWorkspaceCount(sessionId)
         }
     }
 
@@ -7794,7 +7718,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!_settings.value.liveModeEnabled) {
             content = content.trimEnd() + "\n\n" + WebAppRuntimePolicy.SYSTEM_PROMPT_GUIDANCE
-            content = content.trimEnd() + "\n\n" + SandboxTools.SYSTEM_PROMPT_GUIDANCE
         }
         val mcpNote = McpToolRegistry.systemPromptNote()
         if (mcpNote.isNotBlank()) {
@@ -7871,7 +7794,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "запрещены"
                 }
             )
-            appendLine("- Python-песочница: встроенная (Python 3.12 в :sandbox, sandbox_run_python / sandbox_* готовы из коробки)")
             appendLine("- Termux: $termuxStatus")
             appendLine("- Shizuku: $shizukuStatus")
             appendLine("- Спецвозможности: ${if (hasAccessibility) "включены" else "выключены"}")
@@ -8189,8 +8111,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tokensPerSecond = tokensPerSecond,
         sourcesJson = sourcesToJson(sources),
         changesJson = changesToJson(fileChanges),
-        attachmentsJson = attachmentsToJson(attachments),
-        sandboxArtifactsJson = SandboxArtifactCodec.encode(sandboxArtifacts)
+        attachmentsJson = attachmentsToJson(attachments)
     )
 
     private fun attachmentsToJson(attachments: List<ChatAttachment>): String? {
@@ -8335,7 +8256,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tokensPerSecond = tokensPerSecond,
         sources = parseSources(sourcesJson),
         fileChanges = parseChanges(changesJson),
-        attachments = parseAttachments(attachmentsJson),
-        sandboxArtifacts = SandboxArtifactCodec.decode(sandboxArtifactsJson)
+        attachments = parseAttachments(attachmentsJson)
     )
 }
