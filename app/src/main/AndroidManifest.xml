@@ -164,6 +164,12 @@
             android:foregroundServiceType="dataSync"
             android:exported="false" />
 
+        <!-- Изолированный процесс для встроенной Python-песочницы (Chaquopy) -->
+        <service
+            android:name=".sandbox.SandboxWorkerService"
+            android:process=":sandbox"
+            android:exported="false" />
+
         <!-- Результат RUN_COMMAND из Termux. PendingIntent приходит от Termux. -->
         <receiver
             android:name=".service.TermuxResultReceiver"
